@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api, saveGuestState } from '../lib/api.js';
+import { sourceLabel, workTypeLabel } from '../lib/jobLabels.js';
 import { AlertIcon, CheckIcon, ExternalIcon, PlayIcon, SearchIcon } from '../lib/icons.jsx';
 
 export const BOARDS = [
@@ -78,9 +79,13 @@ export default function Jobs({ user, onApplied }) {
     load({ query, location, workType: workType === 'Any' ? undefined : workType });
   };
 
+  // Board sources arrive from the server as lowercase ids ('linkedin',
+  // 'dice', …) — compare by display label so the board chips and the
+  // board filter actually match the jobs (a previous version compared the
+  // raw id against the display name and hid every job).
   const visible = jobs
-    .filter((j) => activeBoards.has(j.source || 'Company pages'))
-    .filter((j) => boardFilter === 'All boards' || (j.source || 'Company pages') === boardFilter)
+    .filter((j) => activeBoards.has(sourceLabel(j.source)))
+    .filter((j) => boardFilter === 'All boards' || sourceLabel(j.source) === boardFilter)
     .filter((j) => (filter === 'strong' ? (j.matchScore ?? j.match ?? 0) >= 70 : filter === 'saved' ? saved.has(j.id) : true));
 
   const toggle = (id) => {
@@ -141,7 +146,6 @@ export default function Jobs({ user, onApplied }) {
               {board}
             </button>
           ))}
-          <span className="small muted" style={{ alignSelf: 'center' }}>+ company career pages</span>
         </div>
         <form onSubmit={scan}>
           <div className="grid-2">
@@ -219,8 +223,9 @@ export default function Jobs({ user, onApplied }) {
         <div className="card" style={{ marginBottom: 20 }}>
           <h3>Confirm bulk application</h3>
           <p>
-            Apply to <strong>{selected.size} job{selected.size === 1 ? '' : 's'}</strong> for{' '}
-            <strong>{selected.size * CREDITS_PER_APPLICATION} credits</strong>
+            Apply to <strong>{selected.size} job{selected.size === 1 ? '' : 's'}</strong>
+            {autoJobs.length > 0 && <> — <strong>{autoJobs.length * CREDITS_PER_APPLICATION} credits</strong> for the {autoJobs.length} submitted automatically</>}
+            {needsAccount.length > 0 && <> · {needsAccount.length} need your board account (no charge — Jobfinda prepares the packet)</>}
             {user ? ` (balance: ${user.credits ?? 0})` : ''}?
           </p>
           {autoJobs.length > 0 && (
@@ -242,10 +247,16 @@ export default function Jobs({ user, onApplied }) {
       {loading && jobs.length === 0 ? (
         <p className="muted">Scanning LinkedIn, Indeed, ZipRecruiter and more…</p>
       ) : visible.length === 0 ? (
-        <p className="muted">No jobs here yet</p>
+        <div className="card">
+          <p style={{ marginBottom: 4 }}><strong>No matching jobs yet</strong></p>
+          <p className="small muted" style={{ marginBottom: 0 }}>
+            Try a different job title, location or keywords above, then tap “Scan for jobs”.
+            {jobs.length > 0 ? ' Some jobs are hidden by the board or match filters — try “All” and “All boards”.' : ''}
+          </p>
+        </div>
       ) : (
         visible.map((job) => {
-          const match = job.matchScore ?? job.match ?? 90;
+          const match = job.matchScore ?? job.match ?? null;
           return (
             <div key={job.id} className="job-row">
               <input
@@ -259,7 +270,7 @@ export default function Jobs({ user, onApplied }) {
                   <strong>{job.title}</strong>
                   {postedLabel(job) && <span className="small muted job-posted">{postedLabel(job)}</span>}
                 </div>
-                <span className="small muted">{job.company} · {job.location} · {job.workType || job.type || ''}</span>
+                <span className="small muted">{job.company} · {job.location}{workTypeLabel(job.workType || job.type) ? ` · ${workTypeLabel(job.workType || job.type)}` : ''}</span>
                 {job.description && (
                   <ul className="job-points">
                     {String(job.description).split(';').map((s) => s.trim()).filter(Boolean).slice(0, 3).map((point, idx) => (
@@ -268,8 +279,8 @@ export default function Jobs({ user, onApplied }) {
                   </ul>
                 )}
                 <div style={{ marginTop: 6, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  <span className="pill pill-green">{match}% match</span>
-                  <span className="pill">{job.source || job.board || 'Company pages'}</span>
+                  {match != null && <span className="pill pill-green">{match}% match</span>}
+                  <span className="pill">{sourceLabel(job.source)}</span>
                   {salary(job) && <span className="pill pill-grey">{salary(job)}</span>}
                   {(job.applyType || '') === 'board' && <span className="pill pill-amber">Needs your board account</span>}
                 </div>

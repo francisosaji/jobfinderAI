@@ -246,8 +246,6 @@ p { margin: 0 0 1em; }
   padding: 12px 16px; display: flex; flex-direction: column; gap: 2px;
   position: sticky; top: 65px; height: calc(100vh - 65px); overflow-y: auto;
 }
-.sidebar-brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 16px; color: var(--navy); font-size: 1.1rem; }
-.sidebar-brand strong { white-space: nowrap; font-family: 'Plus Jakarta Sans', 'Public Sans', sans-serif; font-weight: 800; letter-spacing: -0.02em; }
 .sidebar-user { padding: 14px; background: var(--section); border-radius: 12px; margin-top: auto; overflow-wrap: anywhere; }
 .sidebar-user strong { display: block; color: var(--navy); }
 .sidebar-user span { font-size: 0.88rem; color: var(--muted); word-break: break-all; }
@@ -352,6 +350,7 @@ th { color: var(--navy); font-size: 0.88rem; text-transform: uppercase; letter-s
 .job-meta strong { color: var(--navy); display: block; }
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
 .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+.grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; }
 .pack { text-align: center; }
 .pack strong { font-size: 1.6rem; color: var(--navy); display: block; }
 .pack .price { font-size: 1.9rem; font-weight: 800; color: var(--blue); }
@@ -437,6 +436,7 @@ th { color: var(--navy); font-size: 0.88rem; text-transform: uppercase; letter-s
   .mobile-tabs button .tab-icon svg { width: 18px; height: 18px; }
   .mobile-tabs button.active { color: var(--blue); background: var(--blue-soft); }
   .grid-2, .grid-3 { grid-template-columns: 1fr; }
+  .grid-4 { grid-template-columns: 1fr 1fr; }
   .section { padding: 44px 0; }
   .hero { padding: 48px 0 36px; }
   .search-pill { flex-direction: column; border-radius: var(--radius); padding: 10px; }
@@ -445,7 +445,7 @@ th { color: var(--navy); font-size: 0.88rem; text-transform: uppercase; letter-s
   .how-timeline::before { left: 28px; }
   .how-step { justify-content: flex-start; }
   .how-node { left: 28px; top: 20px; width: 48px; height: 48px; }
-  .how-card { width: 100%; margin-left: 72px; }
+  .how-card { width: calc(100% - 72px); margin-left: 72px; }
   .how-assurance { margin-top: 32px; }
 }
 
@@ -475,7 +475,7 @@ th { color: var(--navy); font-size: 0.88rem; text-transform: uppercase; letter-s
 .job-title-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .job-posted { white-space: nowrap; }
 .job-points { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; }
-.job-points li { display: flex; align-items: flex-start; gap: 6px; font-size: 0.92rem; color: var(--text); }
+.job-points li { display: flex; align-items: flex-start; gap: 6px; font-size: 0.92rem; color: var(--ink); }
 .job-points li svg { color: var(--blue); margin-top: 2px; }
 .job-actions { display: flex; flex-direction: column; gap: 8px; align-items: stretch; flex-shrink: 0; }
 .job-view-link { justify-content: center; color: var(--blue); font-weight: 600; text-decoration: none; }

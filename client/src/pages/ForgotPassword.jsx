@@ -28,11 +28,14 @@ export default function ForgotPassword() {
       <Link to="/" className="back-link"><ArrowLeftIcon size={14} /> Back to home</Link>
       <div className="card">
         <h1>Forgot password</h1>
-        <p className="muted">Enter the email you signed up with and we&apos;ll send you a reset link.</p>
+        <p className="muted">Enter the email you signed up with and we&apos;ll email you a 6-digit reset code (valid 15 minutes).</p>
         {sent ? (
           <div className="success" role="status">
-            If an account exists for <strong>{email}</strong>, a password reset link is on its way.
-            Check your inbox (and spam folder).
+            If an account exists for <strong>{email}</strong>, a 6-digit reset code is on its way.
+            Check your inbox (and spam folder), then enter the code on the reset page.
+            <div style={{ marginTop: 12 }}>
+              <Link to="/reset-password" className="btn btn-sm">Enter your reset code</Link>
+            </div>
           </div>
         ) : (
           <>
@@ -42,7 +45,7 @@ export default function ForgotPassword() {
                 <label htmlFor="forgot-email">Email</label>
                 <input id="forgot-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" placeholder="you@example.com" />
               </div>
-              <button type="submit" className="btn btn-block" disabled={busy}>{busy ? 'Sending…' : 'Send reset link'}</button>
+              <button type="submit" className="btn btn-block" disabled={busy}>{busy ? 'Sending…' : 'Send reset code'}</button>
             </form>
           </>
         )}

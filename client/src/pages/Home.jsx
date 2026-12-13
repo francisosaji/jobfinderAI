@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ArrowRightIcon, PlayIcon, SparkleIcon } from '../lib/icons.jsx';
 import { Link, useNavigate } from 'react-router-dom';
+import { saveGuestState } from '../lib/api.js';
 import BrandLogo from '../lib/logo.jsx';
 import SampleDemo from '../components/SampleDemo.jsx';
 
@@ -13,6 +14,10 @@ export default function Home() {
 
   const startChatting = (e) => {
     e.preventDefault();
+    // Save the query to guest state too: guests are redirected to /login
+    // first, which would otherwise drop the navigation state — the agent
+    // picks the saved query up after login so nothing is lost.
+    if (query.trim()) saveGuestState({ guestQuery: query.trim() });
     navigate('/dashboard', { state: { guestQuery: query } });
   };
 

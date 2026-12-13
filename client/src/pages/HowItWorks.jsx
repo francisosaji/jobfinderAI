@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowLeftIcon, CheckIcon } from '../lib/icons.jsx';
+import { ArrowLeftIcon, CalendarIcon, ChatIcon, CheckIcon, ClipboardIcon, CoinsIcon, PlayIcon, SearchIcon, UploadIcon } from '../lib/icons.jsx';
 import { Link } from 'react-router-dom';
 
 // How it works — matches the Muse-hosted Jobfinda AI page (v34) exactly:
@@ -8,28 +8,16 @@ import { Link } from 'react-router-dom';
 // wording, detail visuals, assurance cards and "Ready when you are." section.
 // It is a SEPARATE page; it does NOT appear as a section on the homepage.
 
+// Step icons come from the shared icon library (lib/icons.jsx), not
+// duplicated inline SVGs — one source of truth for every icon on the site.
 const ICONS = {
-  chat: (
-    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" /></svg>
-  ),
-  clipboard: (
-    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="8" y="2" width="8" height="4" rx="1" ry="1" /><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" /><path d="M12 11h4" /><path d="M12 16h4" /><path d="M8 11h.01" /><path d="M8 16h.01" /></svg>
-  ),
-  upload: (
-    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="17 8 12 3 7 8" /><line x1="12" y1="3" x2="12" y2="15" /></svg>
-  ),
-  search: (
-    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" /></svg>
-  ),
-  play: (
-    <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3" /></svg>
-  ),
-  calendar: (
-    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2" ry="2" /><line x1="16" y1="2" x2="16" y2="6" /><line x1="8" y1="2" x2="8" y2="6" /><line x1="3" y1="10" x2="21" y2="10" /><path d="M16 14v2.5l1.5 1" /></svg>
-  ),
-  coins: (
-    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6" /><path d="M18.09 10.37A6 6 0 1 1 10.34 18" /><path d="M7 6h1v4" /><path d="m16.71 13.88.7.71-2.82 2.82" /></svg>
-  ),
+  chat: <ChatIcon size={22} />,
+  clipboard: <ClipboardIcon size={22} />,
+  upload: <UploadIcon size={22} />,
+  search: <SearchIcon size={22} />,
+  play: <PlayIcon size={22} />,
+  calendar: <CalendarIcon size={22} />,
+  coins: <CoinsIcon size={22} />,
 };
 
 const BOARDS = ['LinkedIn', 'Indeed', 'ZipRecruiter', 'Glassdoor', 'Monster', 'SimplyHired', 'Snagajob', 'CareerBuilder', 'Dice', 'USAJOBS'];

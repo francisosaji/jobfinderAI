@@ -167,7 +167,7 @@ export default function Settings({ user, onLogout, onSelectTab }) {
 
   return (
     <div>
-      <h1>{isSuperAdmin ? 'Settings · Admin dashboard' : isAdmin ? 'Settings · Admin dashboard' : 'Settings'}</h1>
+      <h1>{isAdmin ? 'Settings · Admin dashboard' : 'Settings'}</h1>
       {isSuperAdmin && (
         <p className="muted">
           <strong>{user?.name || 'Super Admin'}</strong> <span className="pill">Super Admin</span><br />
@@ -189,7 +189,7 @@ export default function Settings({ user, onLogout, onSelectTab }) {
       </div>
 
       {isAdmin && stats && (
-        <div className="grid-3" style={{ marginBottom: 20, gridTemplateColumns: 'repeat(4, 1fr)' }}>
+        <div className="grid-4" style={{ marginBottom: 20 }}>
           <div className="card stat-card"><strong>{stats.users}</strong><span>User accounts</span></div>
           <div className="card stat-card"><strong>{stats.guestSessions}</strong><span>Guest sessions</span></div>
           <div className="card stat-card"><strong>{stats.admins}</strong><span>Admins</span></div>
@@ -280,7 +280,6 @@ export default function Settings({ user, onLogout, onSelectTab }) {
                   </div>
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                     <button type="button" className="btn btn-outline btn-sm" onClick={() => creditUser(a)}><CoinsIcon size={15} /> Add credits</button>
-                    <button type="button" className="btn btn-outline btn-sm" onClick={() => creditUser(a)}><CoinsIcon size={15} /> Grant credits</button>
                     <button type="button" className="btn btn-outline btn-sm" onClick={() => resendInvite(a)}><SendIcon size={15} /> Resend invite email</button>
                     {a.role === 'admin' && <button type="button" className="btn btn-outline btn-sm" onClick={() => makeSuperAdmin(a)}><GearIcon size={15} /> Make Super Admin</button>}
                     {a.role === 'admin' && <button type="button" className="btn-ghost btn-sm" onClick={() => removeAdmin(a)}><TrashIcon size={15} /> Remove</button>}

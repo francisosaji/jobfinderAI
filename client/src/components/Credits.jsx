@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { CheckIcon } from '../lib/icons.jsx';
+import { BoltIcon, CheckIcon } from '../lib/icons.jsx';
 import { api } from '../lib/api.js';
-import { BoltIcon } from '../lib/icons.jsx';
 
 const PACKS = [
   { id: 'starter', name: 'Starter', credits: 50, price: 19 },

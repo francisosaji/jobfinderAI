@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { api, saveGuestState } from '../lib/api.js';
+import { api, getGuestState, saveGuestState } from '../lib/api.js';
 import BrandLogo from '../lib/logo.jsx';
 import { ArrowRightIcon, CheckIcon, CompassIcon, FileIcon, HistoryIcon, PaperclipIcon, PlayIcon, SearchIcon, SendIcon, SparkleIcon, UploadIcon } from '../lib/icons.jsx';
 
@@ -37,7 +37,7 @@ function cleanRoleTitle(raw) {
   return t.replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
-export default function Chat({ user, onSelectTab }) {
+export default function Chat({ user, onSelectTab, guestQuery }) {
   // Muse v34 returning-user greeting, personalised with what we know
   // (first name + credit balance); guests get the generic greeting.
   const firstName = (user?.name || '').trim().split(/\s+/)[0];
@@ -116,6 +116,20 @@ export default function Chat({ user, onSelectTab }) {
     setInput('');
     sendText(text);
   };
+
+  // Hero search query: when the user typed a job on the homepage ("Search"
+  // or "start chatting"), send it as the first message once — including
+  // for guests, whose query was saved to guest state before the login
+  // redirect. Without this the homepage search was silently dropped.
+  const guestSentRef = useRef(false);
+  useEffect(() => {
+    const q = (guestQuery || getGuestState().guestQuery || '').trim();
+    if (!q || guestSentRef.current) return;
+    guestSentRef.current = true;
+    saveGuestState({ guestQuery: '' });
+    sendText(q);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const role = answers.role || '';
   const cleanRole = cleanRoleTitle(role);

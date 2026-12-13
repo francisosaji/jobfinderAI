@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../lib/api.js';
+import { sourceLabel } from '../lib/jobLabels.js';
 import { ChevronDownIcon, ChevronUpIcon, ExternalIcon } from '../lib/icons.jsx';
 
 // Job History (Muse v34) — summary pills, desktop table (Job / Date
@@ -38,7 +39,6 @@ export default function Applications() {
   useEffect(() => { load(); }, []);
 
   const submitted = history.filter((h) => h.status === 'submitted');
-  const scheduled = history.filter((h) => h.origin === 'scheduled' || h.scheduled);
   const interviewing = history.filter((h) => stageOf(h) === 'Interviewing').length;
   const offers = history.filter((h) => stageOf(h) === 'Offer').length;
   const totalCredits = history.reduce((sum, h) => sum + (h.creditsCharged ?? h.creditsUsed ?? h.credits ?? 0), 0);
@@ -59,8 +59,8 @@ export default function Applications() {
       <p className="muted">Every application Jobfinda AI has submitted for you — and one confirmation email per submitted job.</p>
 
       <div className="stats-strip" style={{ justifyContent: 'flex-start' }}>
-        <div className="stat"><strong>{submitted.length}</strong><span>Applications: {submitted.length}</span></div>
-        <div className="stat"><strong>{totalCredits}</strong><span>Credits used: {totalCredits}</span></div>
+        <div className="stat"><strong>{submitted.length}</strong><span>Applications</span></div>
+        <div className="stat"><strong>{totalCredits}</strong><span>Credits used</span></div>
         {interviewing > 0 && <div className="stat"><strong>{interviewing}</strong><span>Interviewing</span></div>}
         {offers > 0 && <div className="stat"><strong>{offers}</strong><span>Offers</span></div>}
       </div>
@@ -85,7 +85,7 @@ export default function Applications() {
                   <tr key={h.id || `${h.jobId}-${h.createdAt}`}>
                     <td>
                       <strong>{h.job?.title || h.title || h.jobTitle}</strong>
-                      <br /><span className="small muted">{h.job?.company || h.company} · {h.job?.source || h.source || ''}</span>
+                      <br /><span className="small muted">{h.job?.company || h.company} · {sourceLabel(h.job?.source || h.source)}</span>
                       {h.origin === 'scheduled' && <><br /><span className="pill">Scheduled</span></>}
                     </td>
                     <td>{h.submittedAt ? new Date(h.submittedAt).toLocaleDateString() : h.createdAt ? new Date(h.createdAt).toLocaleDateString() : '—'}</td>
@@ -117,7 +117,7 @@ export default function Applications() {
               <div style={{ flex: '1 1 240px' }}>
                 <strong>{a.job?.title || a.title || a.jobTitle}</strong>
                 <p className="small muted" style={{ margin: '4px 0' }}>
-                  {a.job?.company || a.company} · {a.job?.source || a.source || 'Company pages'}
+                  {a.job?.company || a.company} · {sourceLabel(a.job?.source || a.source)}
                   {(a.origin === 'scheduled' || a.scheduled) && <> · <span className="pill">Scheduled</span></>}
                 </p>
                 <p className="small muted" style={{ margin: 0 }}>

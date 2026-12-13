@@ -9,6 +9,7 @@ import HowItWorks from './pages/HowItWorks.jsx';
 import Login from './pages/Login.jsx';
 import Signup from './pages/Signup.jsx';
 import ForgotPassword from './pages/ForgotPassword.jsx';
+import ResetPassword from './pages/ResetPassword.jsx';
 import Dashboard from './pages/Dashboard.jsx';
 import { api, getToken, setToken } from './lib/api.js';
 
@@ -127,6 +128,7 @@ export default function App() {
           <Route path="/login" element={user ? <Navigate to="/dashboard" replace /> : <Login onAuth={handleAuth} />} />
           <Route path="/signup" element={user ? <Navigate to="/dashboard" replace /> : <Signup onAuth={handleAuth} />} />
           <Route path="/forgot-password" element={<ForgotPassword />} />
+          <Route path="/reset-password" element={<ResetPassword />} />
           <Route path="/dashboard/*" element={user ? <Dashboard user={user} /> : <Navigate to="/login" replace />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

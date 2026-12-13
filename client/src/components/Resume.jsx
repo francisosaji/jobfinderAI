@@ -175,8 +175,8 @@ export default function Resume({ user }) {
               Accepted formats: MS Word (.doc / .docx), PDF. Your original resume is never overwritten — each application keeps its own tailored copy.
             </p>
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 16 }}>
-              <button type="button" className="btn btn-outline btn-sm" onClick={() => download('pdf')}><DownloadIcon size={15} /> Download as PDF</button>
-              <button type="button" className="btn btn-outline btn-sm" onClick={() => download('docx')}><DownloadIcon size={15} /> Download as Word (.docx)</button>
+              <button type="button" className="btn btn-outline btn-sm" disabled={!latest} title={latest ? '' : 'Upload a resume first'} onClick={() => download('pdf')}><DownloadIcon size={15} /> Download as PDF</button>
+              <button type="button" className="btn btn-outline btn-sm" disabled={!latest} title={latest ? '' : 'Upload a resume first'} onClick={() => download('docx')}><DownloadIcon size={15} /> Download as Word (.docx)</button>
             </div>
           </div>
 

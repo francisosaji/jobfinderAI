@@ -1,5 +1,5 @@
 import React from 'react';
-import { BriefcaseIcon, CalendarIcon, ChatIcon, CoinsIcon, GearIcon, HistoryIcon, SparkleIcon, WalletIcon } from '../lib/icons.jsx';
+import { BoltIcon, BriefcaseIcon, CalendarIcon, ChatIcon, CoinsIcon, GearIcon, HistoryIcon, SparkleIcon, WalletIcon } from '../lib/icons.jsx';
 
 // Muse v34 sidebar: sticky left column (248px), seven tab buttons with
 // icons, active tab in a blue tint with a blue dot. Below the tabs, the user
@@ -65,7 +65,7 @@ export default function Sidebar({ user, activeTab, onSelect, counts = {} }) {
         <div className="sidebar-avatar" aria-hidden="true">{initial}</div>
         <strong>{user?.name || 'Job seeker'}</strong>
         <span>{user?.email || ''}</span>
-        <div className="credits-line"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" style={{ verticalAlign: '-3px', marginRight: 4 }}><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" /></svg>{Number(user?.credits ?? 0).toLocaleString()} credits</div>
+        <div className="credits-line"><BoltIcon size={16} /> {Number(user?.credits ?? 0).toLocaleString()} credits</div>
         <p className="small muted" style={{ margin: '4px 0 10px' }}>5 credits per job application form</p>
         <button type="button" className="btn btn-block btn-sm" onClick={() => onSelect('credits')}>
           <WalletIcon size={16} /> Top up credits

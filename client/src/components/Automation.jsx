@@ -67,9 +67,10 @@ export default function Automation({ user }) {
 
   const act = async (id, action) => {
     setError('');
+    const pastTense = { 'run-now': 'ran now', pause: 'paused', resume: 'resumed', cancel: 'cancelled' }[action] || `${action}d`;
     try {
       await api.automationAction(id, action);
-      setNotice(`Schedule ${action === 'run-now' ? 'ran now' : `${action}d`}.`);
+      setNotice(`Schedule ${pastTense}.`);
       load();
     } catch (err) {
       setError(err.message || `Could not ${action} the schedule.`);
