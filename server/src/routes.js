@@ -9,7 +9,7 @@ const { getDb, uid, nowIso } = require('./db');
 const auth = require('./auth');
 const { asyncHandler } = require('./middleware');
 const { chatTurn, startChat, publicProfile, getProfileFor } = require('./agent');
-const { BOARDS, scanJobs, listJobs, serializeJob } = require('./jobs');
+const { BOARDS, scanJobs, listJobs, serializeJob, getLastScanStatus } = require('./jobs');
 const { prepareApplication, submitApplication, listJobHistory } = require('./apply');
 const { getBalance, listTransactions } = require('./credits');
 const stripeMod = require('./stripe');
@@ -120,7 +120,7 @@ router.get('/jobs', asyncHandler(async (req, res) => {
       profile = { roleTitle: p.role_title, location: p.location, workType: p.work_type, dealbreakers: JSON.parse(p.dealbreakers || '[]'), mustHaves: JSON.parse(p.must_haves || '[]'), salaryMin: p.salary_min, salaryMax: p.salary_max };
     }
     const jobs = await scanJobs({ query: q || '', location: location || '', workType: workType || 'any', minMatch: minMatch ? Number(minMatch) : 0 }, profile);
-    return res.json({ jobs, scanned: true });
+    return res.json({ jobs, scanned: true, boardStatus: getLastScanStatus() });
   }
   res.json({ jobs: listJobs({ source: req.query.source, minMatch: req.query.minMatch ? Number(req.query.minMatch) : undefined, limit: Number(req.query.limit) || 50 }) });
 }));

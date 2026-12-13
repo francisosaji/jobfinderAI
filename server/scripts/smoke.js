@@ -12,6 +12,9 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'jobfinda-smoke-'));
 process.env.DATA_DIR = tmp;
 process.env.JWT_SECRET = 'smoke-test-secret';
 process.env.EMAIL_MODE = 'test';
+// Deterministic sample provider so the scan assertions below are stable;
+// production default is live board scanning.
+process.env.JOB_PROVIDER = 'demo';
 
 const { initDb, getDb } = require('../src/db');
 initDb();

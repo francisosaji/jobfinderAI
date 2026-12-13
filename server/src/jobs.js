@@ -9,10 +9,14 @@
  * credential-less submission, which is exactly why board postings return
  * `needs_account` at apply time (see apply.js).
  *
- * Out of the box the server ships a deterministic demo/sample provider
- * (DemoBoardProvider) so the app works end-to-end with no keys. It is
- * clearly labelled sample data; swap `getProvider()` to a real adapter
- * implementation when board access is configured.
+ * Out of the box the server scans the live public boards (LinkedIn guest
+ * search, Dice, SimplyHired — see LIVE_PROVIDERS below) with no keys. If
+ * every live board fails or returns nothing for a query, it falls back to
+ * the deterministic demo/sample provider (DemoBoardProvider), whose jobs
+ * are clearly labelled sample data (isSample: true). Swap in real adapters
+ * for the blocked boards (Indeed, ZipRecruiter, Glassdoor, Monster,
+ * Snagajob, CareerBuilder, USAJOBS) when their API keys are configured —
+ * see BOARD_ACCESS for exactly what each one needs.
  */
 const { getDb, uid, nowIso } = require('./db');
 
@@ -66,9 +70,211 @@ class DemoBoardProvider extends BoardAdapter {
   }
 }
 
+// ---------------------------------------------------------------------------
+// LIVE board providers — real public job search pages, no API key needed.
+// Verified 2026-12-12 from this server (HTTP 200 + real job listings):
+//   LinkedIn — guest search API (jobs-guest/jobs/api/seeMoreJobPostings/search)
+//   Dice     — public search page (job-search-job-card-link cards)
+//   SimplyHired — public search page (/job/<id> links)
+// Boards that CANNOT be scanned without credentials (verified: bot-blocked
+// 403 / 401 / connection refused from this server):
+//   Indeed, ZipRecruiter, Glassdoor, Monster, Snagajob, CareerBuilder —
+//   Cloudflare / bot checks block unauthenticated scraping. They need an
+//   official API key or a paid aggregator (see BOARD_ACCESS below).
+//   USAJOBS — official API, but requires a free API key
+//   (USAJOBS_API_KEY env, from https://developer.usajobs.gov/).
+// Company career pages — no single public aggregator; each company ATS
+// needs its own connector.
+// Nothing here invents jobs: every returned job is parsed from the board's
+// own live page and carries its real source + posting URL.
+// ---------------------------------------------------------------------------
+const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36';
+const BOARD_ACCESS = {
+  linkedin: { live: true, needs: null },
+  dice: { live: true, needs: null },
+  simplyhired: { live: true, needs: null },
+  indeed: { live: false, needs: 'Official Indeed API key (or a paid aggregator such as SerpApi) — public pages return 403 bot-block.' },
+  ziprecruiter: { live: false, needs: 'Official ZipRecruiter API key — public pages refuse the connection from this server.' },
+  glassdoor: { live: false, needs: 'Official Glassdoor API key — public pages return 403 Cloudflare bot-block.' },
+  monster: { live: false, needs: 'Official Monster API key — public pages return 403 bot-block.' },
+  snagajob: { live: false, needs: 'Official Snagajob API key — public pages return 403 bot-block.' },
+  careerbuilder: { live: false, needs: 'Official CareerBuilder API key — public pages return 403.' },
+  usajobs: { live: false, needs: 'Free USAJOBS API key (USAJOBS_API_KEY env) from https://developer.usajobs.gov/ — API returns 401 without one.' },
+  company: { live: false, needs: 'Per-company ATS connectors (Greenhouse/Lever/Workday) — no public aggregator.' },
+};
+
+async function fetchText(url, retries = 1) {
+  try {
+    const r = await fetch(url, {
+      headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9', Accept: 'text/html,application/xhtml+xml' },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.text();
+  } catch (e) {
+    // One retry on rate-limit / transient errors.
+    if (retries > 0 && /429|5\d\d|timeout|timed out|fetch failed/i.test(String(e && e.message))) {
+      await new Promise((res) => setTimeout(res, 1500));
+      return fetchText(url, retries - 1);
+    }
+    throw e;
+  }
+}
+
+function decodeEntities(s) {
+  return String(s || '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#x27;/g, "'").replace(/\s+/g, ' ').trim();
+}
+
+function workTypeFromText(t) {
+  const s = (t || '').toLowerCase();
+  if (s.includes('remote')) return 'remote';
+  if (s.includes('hybrid')) return 'hybrid';
+  if (s.includes('on-site') || s.includes('onsite')) return 'onsite';
+  return null;
+}
+
+class LinkedInProvider extends BoardAdapter {
+  async search({ query, location, limit = 20 } = {}) {
+    const q = encodeURIComponent(query || '');
+    const loc = encodeURIComponent(location && !/remote/i.test(location) ? location : '');
+    let html = await fetchText(`https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=${q}&location=${loc}&start=0`);
+    // LinkedIn sometimes returns the markup with backslash-escaped quotes.
+    html = html.replace(/\\"/g, '"');
+    const jobs = [];
+    for (const chunk of html.split('<li')) {
+      const title = chunk.match(/base-search-card__title[^>]*>([^<]+)</);
+      const link = chunk.match(/href="(https:\/\/www\.linkedin\.com\/jobs\/view\/[^"]+)"/);
+      if (!title || !link) continue;
+      const company = chunk.match(/base-search-card__subtitle[\s\S]*?<a[^>]*>([^<]+)</);
+      const locM = chunk.match(/job-search-card__location[^>]*>([^<]+)</);
+      const locText = locM ? decodeEntities(locM[1]) : '';
+      jobs.push({
+        title: decodeEntities(title[1]), company: company ? decodeEntities(company[1]) : 'LinkedIn posting',
+        location: locText || 'See posting', workType: workTypeFromText(locText),
+        salaryMin: null, salaryMax: null, source: 'linkedin', applyType: 'board',
+        url: link[1].split('?')[0], description: `${decodeEntities(title[1])} — ${company ? decodeEntities(company[1]) : ''} (${locText})`.trim(), isSample: false,
+      });
+      if (jobs.length >= limit) break;
+    }
+    return jobs;
+  }
+}
+
+class DiceProvider extends BoardAdapter {
+  async search({ query, location, limit = 20 } = {}) {
+    const q = encodeURIComponent(query || '');
+    const loc = encodeURIComponent(location || '');
+    const html = await fetchText(`https://www.dice.com/jobs?q=${q}&location=${loc}`);
+    const jobs = [];
+    for (const chunk of html.split('role="listitem"')) {
+      const link = chunk.match(/data-testid="job-search-job-detail-link"[^>]*aria-label="([^"]+)"[^>]*href="(\/job-detail\/[a-f0-9-]+)"/)
+        || chunk.match(/href="(\/job-detail\/[a-f0-9-]+)"[^>]*>\s*([^<]{3,90})/);
+      if (!link) continue;
+      const title = decodeEntities(link[1].startsWith('/') ? link[2] : link[1]);
+      const id = link[1].startsWith('/') ? link[1] : link[2];
+      const company = chunk.match(/data-testid="job-card-company-name"[^>]*title="([^"]+)"/);
+      const locM = chunk.match(/class="mb-0 text-sm font-normal text-foreground-light">([^<]+)<!--/);
+      const salM = chunk.match(/salary-label"[^>]*>([^<]+)</);
+      let salaryMin = null, salaryMax = null;
+      if (salM) {
+        const nums = salM[1].replace(/,/g, '').match(/(\d+(?:\.\d+)?)/g);
+        if (nums && nums.length >= 2) {
+          salaryMin = Math.round(Number(nums[0]));
+          salaryMax = Math.round(Number(nums[1]));
+          // Dice sometimes lists hourly rates ("$20.00 - $100.00 per hour");
+          // convert those to annual so they are not mistaken for $20/year.
+          if (/hour/i.test(salM[1])) { salaryMin *= 2080; salaryMax *= 2080; }
+        }
+      }
+      const locText = locM ? decodeEntities(locM[1]) : '';
+      jobs.push({
+        title, company: company ? decodeEntities(company[1]) : 'Dice posting',
+        location: locText || 'See posting', workType: workTypeFromText(locText),
+        salaryMin, salaryMax, source: 'dice', applyType: 'board',
+        url: `https://www.dice.com${id}`, description: `${title} — ${company ? decodeEntities(company[1]) : ''} (${locText})`.trim(), isSample: false,
+      });
+      if (jobs.length >= limit) break;
+    }
+    return jobs;
+  }
+}
+
+class SimplyHiredProvider extends BoardAdapter {
+  async search({ query, location, limit = 20 } = {}) {
+    const q = encodeURIComponent(query || '');
+    const loc = encodeURIComponent(location || '');
+    const html = await fetchText(`https://www.simplyhired.com/search?q=${q}&l=${loc}`);
+    const jobs = [];
+    const seen = new Set();
+    for (const m of html.matchAll(/href="(\/job\/[A-Za-z0-9_-]+)"[^>]*>([^<]{3,90})/g)) {
+      const id = m[1];
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const title = decodeEntities(m[2]);
+      const tail = html.slice(m.index, m.index + 5000);
+      const company = tail.match(/searchSerpJobCompany[^>]*>([^<]+)</);
+      const locM = tail.match(/SerpJobLocation[^>]*>([^<]+)</);
+      const locText = locM ? decodeEntities(locM[1]) : '';
+      jobs.push({
+        title, company: company ? decodeEntities(company[1]) : 'SimplyHired posting',
+        location: locText || 'See posting', workType: workTypeFromText(locText),
+        salaryMin: null, salaryMax: null, source: 'simplyhired', applyType: 'board',
+        url: `https://www.simplyhired.com${id}`, description: `${title} — ${company ? decodeEntities(company[1]) : ''} (${locText})`.trim(), isSample: false,
+      });
+      if (jobs.length >= limit) break;
+    }
+    return jobs;
+  }
+}
+
+const LIVE_PROVIDERS = [
+  new LinkedInProvider({ id: 'linkedin', name: 'LinkedIn' }),
+  new DiceProvider({ id: 'dice', name: 'Dice' }),
+  new SimplyHiredProvider({ id: 'simplyhired', name: 'SimplyHired' }),
+];
+
+let lastScanStatus = [];
+function getLastScanStatus() { return lastScanStatus; }
+
 function getProvider() {
-  // Swap this factory for real adapters when board access is configured.
-  return new DemoBoardProvider({ id: 'demo', name: 'Demo provider' });
+  // Default is live scanning (see LIVE_PROVIDERS); JOB_PROVIDER=demo forces
+  // the deterministic sample provider (used by the smoke test).
+  if (process.env.JOB_PROVIDER === 'demo') return new DemoBoardProvider({ id: 'demo', name: 'Demo provider' });
+  return { search: async (params) => scanLive(params) };
+}
+
+/** Run every live board provider in parallel; returns { jobs, status }. */
+async function scanLive(params = {}) {
+  const settled = await Promise.allSettled(
+    LIVE_PROVIDERS.map(async (p) => {
+      try {
+        return { board: p.board.id, jobs: await p.search(params) };
+      } catch (e) {
+        const err = e instanceof Error ? e : new Error(String(e));
+        err.board = p.board.id;
+        throw err;
+      }
+    }),
+  );
+  const jobs = [];
+  const status = [];
+  for (const r of settled) {
+    if (r.status === 'fulfilled') {
+      jobs.push(...r.value.jobs);
+      status.push({ board: r.value.board, status: 'live', count: r.value.jobs.length });
+    } else {
+      const board = (r.reason && r.reason.board) || 'unknown';
+      status.push({ board, status: 'error', count: 0, error: String((r.reason && r.reason.message) || r.reason) });
+    }
+  }
+  // Boards that cannot be scanned without credentials are reported, not
+  // silently skipped, so the caller can see what is missing.
+  for (const [id, info] of Object.entries(BOARD_ACCESS)) {
+    if (!info.live && !status.some((s) => s.board === id)) {
+      status.push({ board: id, status: 'unavailable', count: 0, needs: info.needs });
+    }
+  }
+  return { jobs, status };
 }
 
 /** Match score 0-100. Any dealbreaker hit => score 0 and excluded. */
@@ -91,8 +297,22 @@ function scoreJob(job, profile = {}) {
 
 /** Scan boards, dedupe by posting URL / external job ID, persist, return jobs. */
 async function scanJobs(params = {}, profile = {}) {
-  const provider = getProvider();
-  const found = await provider.search(params);
+  let found;
+  if (process.env.JOB_PROVIDER === 'demo') {
+    found = await new DemoBoardProvider({ id: 'demo', name: 'Demo provider' }).search(params);
+    lastScanStatus = [{ board: 'demo', status: 'sample', count: found.length }];
+  } else {
+    const live = await scanLive(params);
+    found = live.jobs;
+    lastScanStatus = live.status;
+    if (found.length === 0) {
+      // Every live board failed or returned nothing for this query — fall
+      // back to the clearly-labelled sample provider so the app still
+      // works offline instead of showing a dead end.
+      found = await new DemoBoardProvider({ id: 'demo', name: 'Demo provider' }).search(params);
+      lastScanStatus = [...live.status, { board: 'demo', status: 'sample-fallback', count: found.length }];
+    }
+  }
   const d = getDb();
   const seen = new Set();
   const out = [];
@@ -126,12 +346,14 @@ async function scanJobs(params = {}, profile = {}) {
 
 function serializeJob(row) {
   if (!row) return null;
+  let isSample = false;
+  try { isSample = !!JSON.parse(row.raw_json || '{}').isSample; } catch { /* ignore */ }
   return {
     id: row.id, externalId: row.external_id, source: row.source, title: row.title,
     company: row.company, location: row.location, workType: row.work_type,
     salaryMin: row.salary_min, salaryMax: row.salary_max, description: row.description,
     url: row.url, applyType: row.apply_type, applyEmail: row.apply_email,
-    matchScore: row.match_score, postedAt: row.posted_at, createdAt: row.created_at,
+    matchScore: row.match_score, postedAt: row.posted_at, createdAt: row.created_at, isSample,
   };
 }
 
@@ -146,4 +368,4 @@ function listJobs({ limit = 50, offset = 0, source, minMatch } = {}) {
   return rows.map(serializeJob);
 }
 
-module.exports = { BOARDS, BoardAdapter, DemoBoardProvider, getProvider, scoreJob, scanJobs, listJobs, serializeJob, SAMPLE_JOBS };
+module.exports = { BOARDS, BoardAdapter, DemoBoardProvider, getProvider, scoreJob, scanJobs, listJobs, serializeJob, SAMPLE_JOBS, getLastScanStatus, BOARD_ACCESS };

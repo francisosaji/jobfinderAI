@@ -20,6 +20,29 @@ const QUESTIONS = [
   { key: 'dealbreakers', prompt: 'Any dealbreakers I should never match you with? (comma-separated, or "none")' },
 ];
 
+/** A "role" that is not a real job title — the agent must ask once for the
+ * actual title instead of scanning with it (which returns 0 jobs). */
+function isVagueRole(text) {
+  const t = String(text || '').toLowerCase().replace(/[.!?]+/g, '').trim();
+  if (!t) return true;
+  const vague = [
+    'find me a job', 'find me jobs', 'find a job', 'find me a job for me',
+    'get me a job', 'i need a job', 'i want a job', 'looking for a job',
+    'looking for work', 'find me work', 'any job', 'a job', 'job', 'work',
+    'anything', 'something', 'help me find a job', 'job search', 'find job',
+    'find me something', 'i need work', 'i want work', 'any work',
+  ];
+  if (vague.includes(t)) return true;
+  if (/find me (a )?jobs?/.test(t) || /get me (a )?job/.test(t) || /need (a )?job/.test(t)) return true;
+  return false;
+}
+
+/** Best search query when the role title is missing/vague: use the industry. */
+function queryFromIndustry(industry) {
+  const t = String(industry || '').replace(/jobs?/gi, '').split(/\s+and\s+/i)[0].trim();
+  return t;
+}
+
 function getProfileFor(userId, guestId) {
   const d = getDb();
   if (userId) {
@@ -68,21 +91,65 @@ const COLUMN = {
   location: 'location', workType: 'work_type',
 };
 
-/** One chat turn. Returns { reply, done, profile, jobs? }. */
+/** One chat turn. Returns { reply, done, profile, jobs? }.
+ * Never repeats a question: before answering, the current step is advanced
+ * past any question already answered (tracked in state.answered), inferred
+ * answers are filled in (remote location => remote work type, and vice
+ * versa), and a vague role ("find me a job") is clarified once instead of
+ * being accepted as a job title. */
 async function chatTurn({ userId = null, guestId = null, message }) {
   const d = getDb();
   const profile = getProfileFor(userId, guestId);
   const state = JSON.parse(profile.chat_state || '{}');
-  const step = state.step || 0;
+  state.answered = state.answered || {};
+  let step = state.step || 0;
+
+  const fieldAnswered = (key, p) => {
+    if (state.answered[key]) return true;
+    const v = {
+      roleTitle: p.role_title, industry: p.industry, experienceYears: p.experience_years,
+      location: p.location, workType: p.work_type, salary: p.salary_min,
+      mustHaves: JSON.parse(p.must_haves || '[]'), dealbreakers: JSON.parse(p.dealbreakers || '[]'),
+    }[key];
+    if (key === 'mustHaves' || key === 'dealbreakers') return Array.isArray(v) && v.length > 0;
+    return v !== null && v !== undefined && String(v).trim() !== '';
+  };
+
+  // Skip questions already answered — never ask the same thing twice, even
+  // if the user returns mid-intake or re-sends an answer.
+  const skipAnswered = (p, fromStep) => {
+    let s = fromStep;
+    while (s < QUESTIONS.length && fieldAnswered(QUESTIONS[s].key, p)) s++;
+    return s;
+  };
+  step = skipAnswered(profile, step);
+  state.step = step;
 
   if (step >= QUESTIONS.length) {
     // Already profiled: treat the message as a new search / command.
     if (/apply all/i.test(message || '')) return { reply: 'To bulk-apply, pick up to 10 jobs from your matches and confirm — I will never apply to the same job twice, and each application uses 5 credits.', done: true, profile: publicProfile(profile) };
-    const jobs = await scanJobs({ query: message || profile.role_title || '', location: profile.location || '', workType: profile.work_type || 'any' }, profileForScoring(profile));
-    return { reply: `I found ${jobs.length} matching job${jobs.length === 1 ? '' : 's'}.`, done: true, jobs, profile: publicProfile(profile) };
+    const query = (message || '').trim() || profile.role_title || queryFromIndustry(profile.industry) || '';
+    const jobs = await scanJobs({ query, location: profile.location || '', workType: profile.work_type || 'any' }, profileForScoring(profile));
+    return { reply: jobs.length ? `I found ${jobs.length} matching job${jobs.length === 1 ? '' : 's'}.` : `I couldn't find matching jobs for "${query}" right now — try a different title or location, or check the Jobs tab.`, done: true, jobs, profile: publicProfile(profile) };
   }
 
   const q = QUESTIONS[step];
+
+  // Vague role: ask ONCE for the real title; never scan with "find me a job".
+  if (q.key === 'roleTitle' && isVagueRole(message)) {
+    if (!state.roleClarified) {
+      state.roleClarified = true;
+      d.prepare('UPDATE profiles SET chat_state=?, updated_at=? WHERE id=?').run(JSON.stringify(state), nowIso(), profile.id);
+      return {
+        reply: 'Got it — which job title should I look for? For example: Cybersecurity Analyst, Registered Nurse, or Data Analyst. Just the title is enough.',
+        done: false, profile: publicProfile(profile),
+      };
+    }
+    // Still vague after one clarification: move on and use the industry
+    // (asked next) as the search query instead of the nonsense title.
+    state.answered.roleTitle = true;
+  }
+
   const answer = parseAnswer(q.key, message || '');
   const updates = [];
   const args = [];
@@ -92,19 +159,43 @@ async function chatTurn({ userId = null, guestId = null, message }) {
     const col = q.key === 'mustHaves' ? 'must_haves' : 'dealbreakers';
     updates.push(`${col}=?`); args.push(JSON.stringify(answer || []));
   } else if (COLUMN[q.key]) {
-    updates.push(`${COLUMN[q.key]}=?`); args.push(answer);
+    // Never store a vague role as the job title — keep it empty so the
+    // industry is used as the search query instead.
+    updates.push(`${COLUMN[q.key]}=?`); args.push(q.key === 'roleTitle' && isVagueRole(message) ? null : answer);
   }
+  state.answered[q.key] = true;
   state.step = step + 1;
   updates.push('chat_state=?', 'updated_at=?'); args.push(JSON.stringify(state), nowIso());
   d.prepare(`UPDATE profiles SET ${updates.join(', ')} WHERE id=?`).run(...args, profile.id);
-  const updated = d.prepare('SELECT * FROM profiles WHERE id=?').get(profile.id);
+  let updated = d.prepare('SELECT * FROM profiles WHERE id=?').get(profile.id);
+
+  // Infer what can be inferred instead of asking a near-identical question:
+  // "remote" as the location means remote work type, and vice versa.
+  const inferred = [];
+  const iargs = [];
+  if (!updated.work_type && /remote/i.test(updated.location || '')) { inferred.push('work_type=?'); iargs.push('remote'); state.answered.workType = true; }
+  if (!updated.location && updated.work_type === 'remote') { inferred.push('location=?'); iargs.push('Remote'); state.answered.location = true; }
+  if (inferred.length) {
+    inferred.push('chat_state=?', 'updated_at=?'); iargs.push(JSON.stringify(state), nowIso());
+    d.prepare(`UPDATE profiles SET ${inferred.join(', ')} WHERE id=?`).run(...iargs, profile.id);
+    updated = d.prepare('SELECT * FROM profiles WHERE id=?').get(profile.id);
+  }
+
+  // Advance past anything now answered or inferable, then ask the next
+  // genuinely unanswered question.
+  state.step = skipAnswered(updated, state.step);
+  d.prepare('UPDATE profiles SET chat_state=?, updated_at=? WHERE id=?').run(JSON.stringify(state), nowIso(), profile.id);
+  updated = d.prepare('SELECT * FROM profiles WHERE id=?').get(profile.id);
 
   if (state.step >= QUESTIONS.length) {
+    const query = updated.role_title || queryFromIndustry(updated.industry) || '';
     const jobs = await scanJobs(
-      { query: updated.role_title || '', location: updated.location || '', workType: updated.work_type || 'any' },
+      { query, location: updated.location || '', workType: updated.work_type || 'any' },
       profileForScoring(updated));
     return {
-      reply: `Thanks — that's everything I need. I found ${jobs.length} matching job${jobs.length === 1 ? '' : 's'} for you. Review them, then I can apply live while you watch.`,
+      reply: jobs.length
+        ? `Thanks — that's everything I need. I found ${jobs.length} matching job${jobs.length === 1 ? '' : 's'} for you. Review them, then I can apply live while you watch.`
+        : `Thanks — that's everything I need. I couldn't find matching jobs for "${query || 'that search'}" right now — try a different title or location, or check the Jobs tab.`,
       done: true, jobs, profile: publicProfile(updated),
     };
   }
@@ -141,4 +232,4 @@ function startChat({ userId = null, guestId = null }) {
   };
 }
 
-module.exports = { QUESTIONS, chatTurn, startChat, getProfileFor, publicProfile, profileForScoring };
+module.exports = { QUESTIONS, chatTurn, startChat, getProfileFor, publicProfile, profileForScoring, isVagueRole };

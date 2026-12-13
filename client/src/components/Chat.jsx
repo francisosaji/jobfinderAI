@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { api, saveGuestState } from '../lib/api.js';
 import BrandLogo from '../lib/logo.jsx';
 import { ArrowRightIcon, CheckIcon, CompassIcon, FileIcon, HistoryIcon, PaperclipIcon, PlayIcon, SearchIcon, SendIcon, SparkleIcon, UploadIcon } from '../lib/icons.jsx';
@@ -22,6 +22,21 @@ const PROMPTS = [
 
 const ACCEPTED = '.pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
+/** Clean job title for chip labels: strip "find me… / get me… / I want…"
+ * phrasing and generic words, so chips never read "Find me fresh find me
+ * a job jobs". Returns null when there is no real title to show. */
+function cleanRoleTitle(raw) {
+  let t = String(raw || '').trim().toLowerCase();
+  t = t.replace(/^(please\s+)?(find|get|search for|look for|looking for)\s+(me\s+)?(a\s+|an\s+|some\s+|fresh\s+|new\s+)?/, '');
+  t = t.replace(/^(i\s+want|i\s+need|i'?m\s+looking for|help me find)\s+(a\s+|an\s+|the\s+)?/, '');
+  t = t.replace(/\s+(jobs?|positions?|roles?|work|vacancies)\s*$/, '');
+  t = t.replace(/\s+/g, ' ').trim();
+  const generic = new Set(['', 'a job', 'job', 'any job', 'anything', 'something', 'work', 'a', 'find', 'me']);
+  if (generic.has(t) || t.length < 3) return null;
+  // Title-case for display, e.g. "cybersecurity analyst" -> "Cybersecurity Analyst".
+  return t.replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
 export default function Chat({ user, onSelectTab }) {
   // Muse v34 returning-user greeting, personalised with what we know
   // (first name + credit balance); guests get the generic greeting.
@@ -41,6 +56,14 @@ export default function Chat({ user, onSelectTab }) {
   const [notice, setNotice] = useState('');
   const [showUpload, setShowUpload] = useState(false);
   const fileRef = useRef(null);
+  const messagesEndRef = useRef(null);
+
+  // Auto-scroll: whenever a message arrives, the agent starts typing, or
+  // the upload area opens, move the latest message into view so the user
+  // never has to scroll down manually to see the agent's response.
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages, busy, showUpload]);
 
   const push = (from, text) => setMessages((m) => [...m, { from, text, at: Date.now() }]);
 
@@ -55,6 +78,23 @@ export default function Chat({ user, onSelectTab }) {
     setBusy(true);
     try {
       const data = await api.chatMessage({ message: clean, answers: nextAnswers });
+      // Sync from the server profile (source of truth): this keeps the
+      // local answers/prompt step in step with the server's no-repeat
+      // logic, so a question answered once is never asked again.
+      if (data.profile) {
+        const p = data.profile;
+        setAnswers({
+          ...(p.roleTitle ? { role: p.roleTitle } : {}),
+          ...(p.industry ? { industry: p.industry } : {}),
+          ...(p.experienceYears != null ? { experience: String(p.experienceYears) } : {}),
+          ...(p.location ? { location: p.location } : {}),
+          ...(p.workType ? { workType: p.workType } : {}),
+          ...(p.salaryMin != null ? { salary: p.salaryMax ? `${p.salaryMin}–${p.salaryMax}` : `${p.salaryMin} and above` } : {}),
+          ...(Array.isArray(p.mustHaves) && p.mustHaves.length ? { mustHaves: p.mustHaves.join(', ') } : {}),
+          ...(Array.isArray(p.dealbreakers) && p.dealbreakers.length ? { dealbreakers: p.dealbreakers.join(', ') } : {}),
+        });
+        if (typeof p.step === 'number') setPromptIndex(Math.min(p.step, PROMPTS.length));
+      }
       push('agent', data.reply || data.message || 'Got it.');
       if (/resume/i.test(data.reply || '')) setShowUpload(true);
     } catch {
@@ -78,10 +118,11 @@ export default function Chat({ user, onSelectTab }) {
   };
 
   const role = answers.role || '';
+  const cleanRole = cleanRoleTitle(role);
   const chips = [
     { label: 'Upload my resume', icon: <UploadIcon />, action: () => setShowUpload(true) },
-    { label: role ? `Find me fresh ${role} jobs` : 'Find me fresh jobs', icon: <SearchIcon />, action: () => sendText(role ? `Find me fresh ${role} jobs` : 'Find me fresh jobs') },
-    { label: role ? `Tailor my resume for ${role}` : 'Tailor my resume', icon: <SparkleIcon />, action: () => sendText(role ? `Tailor my resume for ${role}` : 'Tailor my resume') },
+    { label: cleanRole ? `Find me fresh ${cleanRole} jobs` : 'Find me fresh jobs', icon: <SearchIcon />, action: () => sendText(cleanRole ? `Find me fresh ${cleanRole} jobs` : 'Find me fresh jobs') },
+    { label: cleanRole ? `Tailor my resume for ${cleanRole}` : 'Tailor my resume', icon: <SparkleIcon />, action: () => sendText(cleanRole ? `Tailor my resume for ${cleanRole}` : 'Tailor my resume') },
     { label: 'Apply all jobs', icon: <PlayIcon />, action: () => sendText('apply all jobs') },
     { label: 'How are my applications doing?', icon: <HistoryIcon />, action: () => sendText('How are my applications doing?') },
     { label: 'What should I do next?', icon: <CompassIcon />, action: () => sendText('What should I do next?') },
@@ -136,6 +177,7 @@ export default function Chat({ user, onSelectTab }) {
                 <div className="msg msg-agent">Jobfinda is thinking…</div>
               </div>
             )}
+            <div ref={messagesEndRef} aria-hidden="true" />
           </div>
 
           {showUpload && (
