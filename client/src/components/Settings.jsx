@@ -356,23 +356,25 @@ export default function Settings({ user, onLogout, onSelectTab }) {
           {users.length === 0 ? (
             <p className="small muted">No users loaded yet.</p>
           ) : (
-            <div className="table-wrap">
+            <div className="table-wrap stacked-table">
               <table>
                 <thead><tr><th>User</th><th>Role</th><th>Credits</th><th>Actions</th></tr></thead>
                 <tbody>
                   {users.map((u) => (
                     <tr key={u.id || u.email}>
-                      <td><strong>{u.name || '—'}</strong><br /><span className="small muted">{u.email}</span></td>
-                      <td>{u.role || 'user'}</td>
-                      <td>{u.credits ?? 0}</td>
-                      <td>
-                        <button type="button" className="btn btn-outline btn-sm" onClick={() => creditUser(u)} style={{ marginRight: 6 }}><CoinsIcon size={15} /> Credits</button>
-                        {u.role !== 'super_admin' && u.status === 'active' && (
-                          <button type="button" className="btn-ghost btn-sm" onClick={() => suspendUser(u, true)}><BanIcon size={15} /> Suspend</button>
-                        )}
-                        {u.status === 'suspended' && (
-                          <button type="button" className="btn-ghost btn-sm" onClick={() => suspendUser(u, false)}><CheckIcon size={15} /> Unsuspend</button>
-                        )}
+                      <td data-label="User"><strong>{u.name || '—'}</strong><br /><span className="small muted">{u.email}</span></td>
+                      <td data-label="Role">{u.role || 'user'}</td>
+                      <td data-label="Credits">{u.credits ?? 0}</td>
+                      <td data-label="Actions">
+                        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                          <button type="button" className="btn btn-outline btn-sm" onClick={() => creditUser(u)}><CoinsIcon size={15} /> Credits</button>
+                          {u.role !== 'super_admin' && u.status === 'active' && (
+                            <button type="button" className="btn-ghost btn-sm" onClick={() => suspendUser(u, true)}><BanIcon size={15} /> Suspend</button>
+                          )}
+                          {u.status === 'suspended' && (
+                            <button type="button" className="btn-ghost btn-sm" onClick={() => suspendUser(u, false)}><CheckIcon size={15} /> Unsuspend</button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))}
