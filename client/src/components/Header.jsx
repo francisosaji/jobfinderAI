@@ -29,8 +29,8 @@ export default function Header({ user, onLogout }) {
             </>
           ) : (
             <>
-              <Link to="/login">Log in</Link>
-              <Link to="/signup" className="btn btn-sm" style={{ color: '#fff' }}>Sign up</Link>
+              <Link to="/login" className="btn btn-outline btn-sm">👤 Log in</Link>
+              <Link to="/signup" className="btn btn-sm" style={{ color: '#fff' }}>✦ Sign up</Link>
             </>
           )}
         </nav>
@@ -58,8 +58,8 @@ export default function Header({ user, onLogout }) {
           </>
         ) : (
           <>
-            <Link to="/login" onClick={close}>Log in</Link>
-            <Link to="/signup" onClick={close}>Sign up</Link>
+            <Link to="/login" className="btn btn-outline btn-sm" onClick={close}>👤 Log in</Link>
+            <Link to="/signup" className="btn btn-sm" onClick={close}>✦ Sign up</Link>
           </>
         )}
       </nav>
