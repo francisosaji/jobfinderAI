@@ -26,6 +26,7 @@ export default function Header({ user, onLogout }) {
           <Link to="/how-it-works">How it works</Link>
           {user ? (
             <>
+              <Link to="/dashboard">Dashboard</Link>
               <button type="button" onClick={onLogout}><LogOutIcon /> Log out</button>
             </>
           ) : (
@@ -51,6 +52,7 @@ export default function Header({ user, onLogout }) {
         <Link to="/how-it-works" onClick={close}>How it works</Link>
         {user ? (
           <>
+            <Link to="/dashboard" onClick={close}>Dashboard</Link>
             <button type="button" onClick={() => { close(); onLogout(); }}><LogOutIcon /> Log out</button>
           </>
         ) : (
