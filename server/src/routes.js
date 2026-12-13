@@ -1,0 +1,252 @@
+'use strict';
+/**
+ * Jobfinda AI — API routes under /api/*.
+ * Auth: Bearer JWT (see auth.requireAuth). Guest endpoints accept guestId.
+ */
+const express = require('express');
+const multer = require('multer');
+const { getDb, uid, nowIso } = require('./db');
+const auth = require('./auth');
+const { asyncHandler } = require('./middleware');
+const { chatTurn, startChat, publicProfile, getProfileFor } = require('./agent');
+const { BOARDS, scanJobs, listJobs, serializeJob } = require('./jobs');
+const { prepareApplication, submitApplication, listJobHistory } = require('./apply');
+const { getBalance, listTransactions } = require('./credits');
+const stripeMod = require('./stripe');
+const { saveResume, tailorResume, downloadResume } = require('./resume');
+const admin = require('./admin');
+const automation = require('./automation');
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const ok = ['application/pdf', 'application/msword',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document'].includes(file.mimetype)
+      || /\.(pdf|doc|docx)$/i.test(file.originalname);
+    cb(ok ? null : new Error('resume must be PDF or Word (.doc/.docx)'), ok);
+  },
+});
+
+function guestId(req) { return req.body?.guestId || req.query?.guestId || req.headers['x-guest-id'] || null; }
+
+const router = express.Router();
+
+// ---- Health / meta ----
+router.get('/health', (_req, res) => res.json({ ok: true, service: 'jobfinda-ai', time: nowIso() }));
+router.get('/boards', (_req, res) => res.json({ boards: BOARDS }));
+
+// ---- Auth ----
+router.post('/auth/signup', asyncHandler(async (req, res) => {
+  const { email, password, name } = req.body || {};
+  if (!email || !password) return res.status(400).json({ error: 'email and password are required' });
+  const user = await auth.signup({ email, password, name, guestId: guestId(req) });
+  const token = auth.createSession(user.id, req);
+  res.status(201).json({ token, user });
+}));
+router.post('/auth/login', asyncHandler(async (req, res) => {
+  const { email, password } = req.body || {};
+  if (!email || !password) return res.status(400).json({ error: 'email and password are required' });
+  res.json(await auth.login({ email, password, guestId: guestId(req) }, req));
+}));
+router.post('/auth/logout', auth.requireAuth, asyncHandler(async (req, res) => {
+  auth.revokeSession(req.token);
+  res.json({ ok: true });
+}));
+router.post('/auth/forgot-password', asyncHandler(async (req, res) => {
+  await auth.requestPasswordReset(req.body?.email || '');
+  res.json({ ok: true, message: 'If an account exists for that email, a reset code was sent (valid 15 minutes).' });
+}));
+router.post('/auth/reset-password', asyncHandler(async (req, res) => {
+  const { email, code, newPassword } = req.body || {};
+  await auth.confirmPasswordReset(email, code, newPassword);
+  res.json({ ok: true });
+}));
+router.post('/auth/change-password', auth.requireAuth, asyncHandler(async (req, res) => {
+  await auth.changePassword(req.user.id, req.body?.currentPassword, req.body?.newPassword);
+  res.json({ ok: true });
+}));
+router.post('/auth/close-account', auth.requireAuth, asyncHandler(async (req, res) => {
+  await auth.closeAccount(req.user.id, req.body?.password);
+  res.json({ ok: true });
+}));
+router.get('/auth/me', auth.requireAuth, (req, res) => res.json({ user: req.user }));
+
+// ---- Agent chat ----
+router.post('/agent/start', asyncHandler(async (req, res) => {
+  const userId = req.user?.id || null;
+  res.json(startChat({ userId, guestId: guestId(req) }));
+}));
+router.post('/agent/chat', asyncHandler(async (req, res) => {
+  // Optional auth: if a Bearer token is present and valid, attach the user.
+  let userId = null;
+  const h = req.headers.authorization || '';
+  if (h.startsWith('Bearer ')) userId = auth.verifyToken(h.slice(7));
+  const { message } = req.body || {};
+  if (!message) return res.status(400).json({ error: 'message is required' });
+  res.json(await chatTurn({ userId, guestId: guestId(req), message }));
+}));
+router.get('/profile', auth.requireAuth, (req, res) => {
+  res.json({ profile: publicProfile(getProfileFor(req.user.id, null)) });
+});
+router.put('/profile', auth.requireAuth, asyncHandler(async (req, res) => {
+  const d = getDb();
+  const p = getProfileFor(req.user.id, null);
+  const map = { roleTitle: 'role_title', industry: 'industry', experienceYears: 'experience_years', location: 'location', workType: 'work_type', salaryMin: 'salary_min', salaryMax: 'salary_max', summary: 'summary' };
+  const fields = []; const args = [];
+  for (const [k, col] of Object.entries(map)) if (req.body?.[k] !== undefined) { fields.push(`${col}=?`); args.push(req.body[k]); }
+  if (req.body?.mustHaves !== undefined) { fields.push('must_haves=?'); args.push(JSON.stringify(req.body.mustHaves)); }
+  if (req.body?.dealbreakers !== undefined) { fields.push('dealbreakers=?'); args.push(JSON.stringify(req.body.dealbreakers)); }
+  if (req.body?.skills !== undefined) { fields.push('skills=?'); args.push(JSON.stringify(req.body.skills)); }
+  if (fields.length) { fields.push('updated_at=?'); args.push(nowIso()); d.prepare(`UPDATE profiles SET ${fields.join(', ')} WHERE id=?`).run(...args, p.id); }
+  res.json({ profile: publicProfile(d.prepare('SELECT * FROM profiles WHERE id=?').get(p.id)) });
+}));
+
+// ---- Jobs ----
+router.get('/jobs', asyncHandler(async (req, res) => {
+  const { q, location, workType, minMatch } = req.query;
+  if (q || location || workType) {
+    let userId = null;
+    const h = req.headers.authorization || '';
+    if (h.startsWith('Bearer ')) userId = auth.verifyToken(h.slice(7));
+    let profile = {};
+    if (userId) {
+      const p = getProfileFor(userId, null);
+      profile = { roleTitle: p.role_title, location: p.location, workType: p.work_type, dealbreakers: JSON.parse(p.dealbreakers || '[]'), mustHaves: JSON.parse(p.must_haves || '[]'), salaryMin: p.salary_min, salaryMax: p.salary_max };
+    }
+    const jobs = await scanJobs({ query: q || '', location: location || '', workType: workType || 'any', minMatch: minMatch ? Number(minMatch) : 0 }, profile);
+    return res.json({ jobs, scanned: true });
+  }
+  res.json({ jobs: listJobs({ source: req.query.source, minMatch: req.query.minMatch ? Number(req.query.minMatch) : undefined, limit: Number(req.query.limit) || 50 }) });
+}));
+router.get('/jobs/:id', (req, res) => {
+  const row = getDb().prepare('SELECT * FROM jobs WHERE id=?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'job not found' });
+  res.json({ job: serializeJob(row) });
+});
+
+// ---- Applications ----
+router.post('/applications/:jobId/prepare', auth.requireAuth, asyncHandler(async (req, res) => {
+  res.json(prepareApplication(req.user.id, req.params.jobId, 'manual'));
+}));
+router.post('/applications/:jobId/submit', auth.requireAuth, asyncHandler(async (req, res) => {
+  res.json(await submitApplication(req.user.id, req.params.jobId));
+}));
+router.post('/applications/bulk', auth.requireAuth, asyncHandler(async (req, res) => {
+  const jobIds = req.body?.jobIds || [];
+  if (!Array.isArray(jobIds) || !jobIds.length) return res.status(400).json({ error: 'jobIds is required' });
+  if (jobIds.length > 10) return res.status(400).json({ error: 'bulk apply is limited to 10 jobs at a time' });
+  const results = [];
+  for (const jobId of jobIds) {
+    try {
+      prepareApplication(req.user.id, jobId, 'bulk');
+      results.push({ jobId, ...(await submitApplication(req.user.id, jobId)) });
+    } catch (err) { results.push({ jobId, error: err.message, status: err.status || 500 }); }
+  }
+  res.json({ results });
+}));
+router.get('/applications', auth.requireAuth, (req, res) => {
+  res.json({ applications: listJobHistory(req.user.id, { limit: Number(req.query.limit) || 50, offset: Number(req.query.offset) || 0 }) });
+});
+
+// ---- Resumes ----
+router.post('/resumes/upload', upload.single('resume'), asyncHandler(async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'resume file is required (PDF or Word)' });
+  let userId = null;
+  const h = req.headers.authorization || '';
+  if (h.startsWith('Bearer ')) userId = auth.verifyToken(h.slice(7));
+  const row = await saveResume({ userId, guestId: userId ? null : guestId(req), file: req.file });
+  res.status(201).json({ resume: { id: row.id, originalName: row.original_name, sizeBytes: row.size_bytes, textLength: (row.text_content || '').length } });
+}));
+router.post('/resumes/:id/tailor', auth.requireAuth, asyncHandler(async (req, res) => {
+  const out = tailorResume(req.user.id, req.params.id, req.body?.jobId);
+  res.json({ resume: { id: out.id, tailoredForJobId: out.tailored_for_job_id, tailoredText: out.tailored_text } });
+}));
+router.get('/resumes/:id/download', auth.requireAuth, asyncHandler(async (req, res) => {
+  const format = req.query.format === 'docx' ? 'docx' : 'pdf';
+  const { buffer, mime, filename } = await downloadResume(req.user.id, req.params.id, format);
+  res.setHeader('Content-Type', mime);
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.send(buffer);
+}));
+router.get('/resumes', auth.requireAuth, (req, res) => {
+  const rows = getDb().prepare('SELECT id, original_name, mime_type, size_bytes, created_at FROM resumes WHERE user_id=? ORDER BY created_at DESC').all(req.user.id);
+  res.json({ resumes: rows });
+});
+
+// ---- Credits & Stripe ----
+router.get('/credits', auth.requireAuth, (req, res) => {
+  res.json({ balance: getBalance(req.user.id), transactions: listTransactions(req.user.id) });
+});
+router.get('/credits/packs', (_req, res) => {
+  res.json({ packs: Object.entries(stripeMod.PACKS).map(([id, p]) => ({ id, name: p.name, credits: p.credits, amountCents: p.amountCents })) });
+});
+router.post('/stripe/checkout', auth.requireAuth, asyncHandler(async (req, res) => {
+  res.json(await stripeMod.createCheckoutSession(req.user, req.body?.pack));
+}));
+router.get('/stripe/verify', auth.requireAuth, asyncHandler(async (req, res) => {
+  res.json(await stripeMod.verifyPayment(req.user.id, req.query.sessionId));
+}));
+router.get('/payments', auth.requireAuth, (req, res) => {
+  const rows = getDb().prepare('SELECT id, pack, credits, amount_cents, currency, status, created_at, paid_at FROM payments WHERE user_id=? ORDER BY created_at DESC').all(req.user.id);
+  res.json({ payments: rows });
+});
+
+// ---- Notifications ----
+router.get('/notifications', auth.requireAuth, (req, res) => {
+  const rows = getDb().prepare('SELECT * FROM notifications WHERE user_id=? ORDER BY created_at DESC LIMIT 50').all(req.user.id);
+  res.json({ notifications: rows });
+});
+router.post('/notifications/:id/read', auth.requireAuth, (req, res) => {
+  getDb().prepare('UPDATE notifications SET read_at=? WHERE id=? AND user_id=?').run(nowIso(), req.params.id, req.user.id);
+  res.json({ ok: true });
+});
+
+// ---- Automation ----
+router.get('/automations', auth.requireAuth, (req, res) => res.json({ automations: automation.listAutomations(req.user.id) }));
+router.post('/automations', auth.requireAuth, asyncHandler(async (req, res) => {
+  res.status(201).json({ automation: automation.createAutomation(req.user.id, req.body || {}) });
+}));
+router.put('/automations/:id', auth.requireAuth, asyncHandler(async (req, res) => {
+  res.json({ automation: automation.updateAutomation(req.user.id, req.params.id, req.body || {}) });
+}));
+router.post('/automations/:id/run-now', auth.requireAuth, asyncHandler(async (req, res) => {
+  const row = getDb().prepare('SELECT * FROM automations WHERE id=? AND user_id=?').get(req.params.id, req.user.id);
+  if (!row) return res.status(404).json({ error: 'automation not found' });
+  res.json(await automation.runAutomation(automation.serializeAutomation(row)));
+}));
+router.post('/automations/run-due', auth.requireAuth, admin.requireAdmin, asyncHandler(async (req, res) => {
+  res.json({ results: await automation.runDueAutomations() });
+}));
+
+// ---- Admin ----
+router.get('/admin/users', auth.requireAuth, admin.requireAdmin, (req, res) => {
+  res.json({ users: admin.listUsers({ limit: Number(req.query.limit) || 100, offset: Number(req.query.offset) || 0 }) });
+});
+router.post('/admin/invite', auth.requireAuth, admin.requireSuperAdmin, asyncHandler(async (req, res) => {
+  res.status(201).json(await admin.inviteAdmin(req.user, req.body?.email, req.body?.role || 'admin'));
+}));
+router.post('/admin/users/:id/credit', auth.requireAuth, admin.requireSuperAdmin, asyncHandler(async (req, res) => {
+  const amount = Number(req.body?.amount);
+  if (!Number.isInteger(amount) || amount <= 0) return res.status(400).json({ error: 'amount must be a positive integer' });
+  res.json(admin.manualCredit(req.user, req.params.id, amount, req.body?.reason));
+}));
+router.post('/admin/users/:id/suspend', auth.requireAuth, admin.requireSuperAdmin, asyncHandler(async (req, res) => {
+  res.json(admin.suspendUser(req.user, req.params.id, req.body?.suspend !== false));
+}));
+router.post('/admin/users/:id/role', auth.requireAuth, admin.requireSuperAdmin, asyncHandler(async (req, res) => {
+  res.json(admin.setRole(req.user, req.params.id, req.body?.role));
+}));
+router.delete('/admin/users/:id', auth.requireAuth, admin.requireSuperAdmin, asyncHandler(async (req, res) => {
+  res.json(admin.removeAdmin(req.user, req.params.id));
+}));
+router.get('/admin/history', auth.requireAuth, admin.requireAdmin, (req, res) => {
+  if (!admin.hasPermission(req.user.id, 'view_all_history')) return res.status(403).json({ error: 'view_all_history permission required' });
+  res.json({ applications: admin.allUsersJobHistory({ limit: Number(req.query.limit) || 100, offset: Number(req.query.offset) || 0 }) });
+});
+router.get('/admin/audit', auth.requireAuth, admin.requireSuperAdmin, (req, res) => {
+  const rows = getDb().prepare('SELECT * FROM audit_log ORDER BY created_at DESC LIMIT 100').all();
+  res.json({ audit: rows });
+});
+
+module.exports = router;

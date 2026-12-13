@@ -1,0 +1,55 @@
+import React, { useState } from 'react';
+import { Link } from 'react-router-dom';
+import { api } from '../lib/api.js';
+
+export default function ForgotPassword() {
+  const [email, setEmail] = useState('');
+  const [sent, setSent] = useState(false);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e) => {
+    e.preventDefault();
+    setError('');
+    setBusy(true);
+    try {
+      await api.forgot(email);
+      setSent(true);
+    } catch (err) {
+      setError(err.message || 'Could not send the reset email. Please try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="auth-page">
+      <Link to="/" className="back-link">← Back to home</Link>
+      <div className="card">
+        <h1>Forgot password</h1>
+        <p className="muted">Enter the email you signed up with and we&apos;ll send you a reset link.</p>
+        {sent ? (
+          <div className="success" role="status">
+            If an account exists for <strong>{email}</strong>, a password reset link is on its way.
+            Check your inbox (and spam folder).
+          </div>
+        ) : (
+          <>
+            {error && <div className="error" role="alert">{error}</div>}
+            <form onSubmit={submit}>
+              <div className="field">
+                <label htmlFor="forgot-email">Email</label>
+                <input id="forgot-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" placeholder="you@example.com" />
+              </div>
+              <button type="submit" className="btn btn-block" disabled={busy}>{busy ? 'Sending…' : 'Send reset link'}</button>
+            </form>
+          </>
+        )}
+        <div className="auth-links">
+          <Link to="/login">Back to Log in</Link>
+          <span>New here? <Link to="/signup">Sign up</Link></span>
+        </div>
+      </div>
+    </div>
+  );
+}

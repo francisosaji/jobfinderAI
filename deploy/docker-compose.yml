@@ -1,0 +1,40 @@
+# Jobfinda AI — docker-compose.
+# SQLite is the default store (volume ./data). If you later move to Postgres,
+# add a `db` service and set DATABASE_URL in the server — the app code would
+# need a Postgres driver swap; the schema in src/db.js is the reference.
+services:
+  app:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: jobfinda-ai
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      PORT: "3000"
+      NODE_ENV: production
+      # Fill in from the repo-root .env.example (never commit real values):
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
+      APP_URL: ${APP_URL:-https://jobfinda.app}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      STRIPE_PRICE_STARTER: ${STRIPE_PRICE_STARTER:-}
+      STRIPE_PRICE_PRO: ${STRIPE_PRICE_PRO:-}
+      STRIPE_PRICE_MAX: ${STRIPE_PRICE_MAX:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      EMAIL_FROM: ${EMAIL_FROM:-Jobfinda AI <no-reply@jobfinda.app>}
+    volumes:
+      - jobfinda-data:/app/server/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  jobfinda-data:

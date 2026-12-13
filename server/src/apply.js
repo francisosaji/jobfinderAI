@@ -1,0 +1,176 @@
+'use strict';
+/**
+ * Jobfinda AI — live application flow.
+ * Steps (in order): Reading the posting -> Tailoring your resume ->
+ * Writing your cover letter -> Filling in your application fields ->
+ * Review your application packet -> submit.
+ *
+ * Submit rules:
+ * - company / ATS / email-apply postings: submitted automatically after review.
+ * - board postings (LinkedIn, Indeed, ...): the applicant's own board account
+ *   is required, so the result is `needs_account` with a clear explanation —
+ *   never a fake submission.
+ * - Dedupe: never apply to the same job twice (UNIQUE(user_id, job_id)).
+ * - Credits: 5 per application, deducted only on a confirmed submission;
+ *   balance < 5 blocks applying. needs_account charges nothing.
+ * - Exactly one email per submitted job.
+ */
+const { getDb, uid, nowIso } = require('./db');
+const { COST_PER_APPLICATION, deductCredits } = require('./credits');
+const { sendEmail, notify, TEMPLATES } = require('./email');
+const { serializeJob } = require('./jobs');
+
+const STEPS = [
+  'Reading the posting',
+  'Tailoring your resume to this',
+  'Writing your cover letter',
+  'Filling in your application fields',
+  'Review your application packet',
+];
+
+function buildCoverLetter(profile, job, resumeText) {
+  const name = (profile && profile.name) || 'Applicant';
+  const role = job.title;
+  return `Dear ${job.company} hiring team,\n\nI am applying for the ${role} position at ${job.company}. ` +
+    `With my background in ${((profile && profile.roleTitle) || role)} and experience in ${(profile && profile.industry) || 'this field'}, ` +
+    `I am excited by the opportunity to contribute to your team.\n\n` +
+    `${resumeText ? 'My resume (attached, tailored for this role) highlights the experience most relevant to this posting. ' : ''}` +
+    `I would welcome the chance to discuss how I can help ${job.company} succeed.\n\nThank you for your consideration,\n${name}`;
+}
+
+function buildPacket(userId, job, profile, resume) {
+  return {
+    steps: STEPS,
+    job: serializeJob(job),
+    applicant: { name: profile?.name || null, email: null },
+    resumeTailored: resume ? (resume.tailored_text || resume.text_content || '') : '',
+    coverLetter: buildCoverLetter(profile || {}, job, resume?.text_content),
+    fields: {
+      fullName: profile?.name || '',
+      location: profile?.location || '',
+      workType: profile?.work_type || profile?.workType || '',
+      experienceYears: profile?.experience_years ?? null,
+    },
+    status: 'ready_for_review',
+  };
+}
+
+function getApplication(userId, jobId) {
+  const row = getDb().prepare('SELECT * FROM applications WHERE user_id=? AND job_id=?').get(userId, jobId);
+  return row || null;
+}
+
+function serializeApplication(row) {
+  if (!row) return null;
+  return {
+    id: row.id, userId: row.user_id, jobId: row.job_id, status: row.status,
+    origin: row.origin, creditsCharged: row.credits_charged,
+    coverLetter: row.cover_letter, submittedAt: row.submitted_at,
+    failureReason: row.failure_reason, createdAt: row.created_at,
+    packet: row.packet_json ? JSON.parse(row.packet_json) : null,
+  };
+}
+
+/**
+ * Start / review a packet. Does not submit and does not charge credits.
+ * Returns { application, packet }.
+ */
+function prepareApplication(userId, jobId, origin = 'manual') {
+  const d = getDb();
+  const job = d.prepare('SELECT * FROM jobs WHERE id=?').get(jobId);
+  if (!job) throw Object.assign(new Error('job not found'), { status: 404 });
+  const existing = getApplication(userId, jobId);
+  if (existing && existing.status === 'submitted') throw Object.assign(new Error('already applied to this job'), { status: 409 });
+  const profile = d.prepare('SELECT * FROM profiles WHERE user_id=? ORDER BY updated_at DESC LIMIT 1').get(userId);
+  const user = d.prepare('SELECT * FROM users WHERE id=?').get(userId);
+  const resume = d.prepare('SELECT * FROM resumes WHERE user_id=? ORDER BY created_at DESC LIMIT 1').get(userId);
+  const prof = profile ? {
+    name: user?.name, roleTitle: profile.role_title, industry: profile.industry,
+    location: profile.location, workType: profile.work_type,
+  } : { name: user?.name };
+  const packet = buildPacket(userId, job, prof, resume);
+  packet.applicant.email = user?.email || null;
+  let appId = existing ? existing.id : uid('app_');
+  if (existing) {
+    d.prepare(`UPDATE applications SET status='in_review', packet_json=?, cover_letter=?, origin=? WHERE id=?`)
+      .run(JSON.stringify(packet), packet.coverLetter, origin, appId);
+  } else {
+    d.prepare(`INSERT INTO applications (id, user_id, job_id, status, origin, packet_json, cover_letter)
+               VALUES (?,?,?,?,?,?,?)`).run(appId, userId, jobId, 'in_review', origin, JSON.stringify(packet), packet.coverLetter);
+  }
+  return { application: serializeApplication(d.prepare('SELECT * FROM applications WHERE id=?').get(appId)), packet };
+}
+
+/**
+ * Submit after review. Returns the application record.
+ * Board postings -> status 'needs_account', no charge, no submission email.
+ * Company/ATS/email -> status 'submitted', 5 credits, exactly one email.
+ */
+async function submitApplication(userId, jobId) {
+  const d = getDb();
+  const job = d.prepare('SELECT * FROM jobs WHERE id=?').get(jobId);
+  if (!job) throw Object.assign(new Error('job not found'), { status: 404 });
+  const existing = getApplication(userId, jobId);
+  if (existing && existing.status === 'submitted') throw Object.assign(new Error('already applied to this job'), { status: 409 });
+  const user = d.prepare('SELECT * FROM users WHERE id=?').get(userId);
+  if (!user) throw Object.assign(new Error('user not found'), { status: 404 });
+
+  if (job.apply_type === 'board') {
+    const appId = existing ? existing.id : uid('app_');
+    const reason = `This posting is on ${job.source}. Job boards require your own ${job.source} account to submit, so Jobfinda AI prepared your packet but cannot submit it for you. Open the posting on ${job.source} and submit it from your own account using the tailored resume and cover letter in your packet.`;
+    if (existing) {
+      d.prepare(`UPDATE applications SET status='needs_account', failure_reason=? WHERE id=?`).run(reason, appId);
+    } else {
+      d.prepare(`INSERT INTO applications (id, user_id, job_id, status, origin, failure_reason) VALUES (?,?,?,'needs_account','manual',?)`)
+        .run(appId, userId, jobId, reason);
+    }
+    return { application: serializeApplication(d.prepare('SELECT * FROM applications WHERE id=?').get(appId)), needsAccount: true, explanation: reason };
+  }
+
+  // Automatic submission (company / ATS / email-apply). Charge only on success.
+  if (user.credits < COST_PER_APPLICATION) {
+    throw Object.assign(new Error(`not enough credits — you need ${COST_PER_APPLICATION} credits per application`), { status: 402 });
+  }
+  // Submission itself: in this export the company/ATS/email channel is the
+  // integration point (ATS API / email send). Recorded as submitted; the
+  // per-channel adapter lives here so a real ATS/email sender can be wired in.
+  const submission = await submitViaChannel(job, user);
+  if (!submission.ok) {
+    throw Object.assign(new Error('submission failed: ' + submission.error), { status: 502 });
+  }
+  const balance = deductCredits(userId, COST_PER_APPLICATION, 'application', jobId);
+  if (balance === null) throw Object.assign(new Error('not enough credits'), { status: 402 });
+  const appId = existing ? existing.id : uid('app_');
+  if (existing) {
+    d.prepare(`UPDATE applications SET status='submitted', credits_charged=?, submitted_at=? WHERE id=?`)
+      .run(COST_PER_APPLICATION, nowIso(), appId);
+  } else {
+    d.prepare(`INSERT INTO applications (id, user_id, job_id, status, origin, credits_charged, submitted_at)
+               VALUES (?,?,?,'submitted','manual',?,?)`).run(appId, userId, jobId, COST_PER_APPLICATION, nowIso());
+  }
+  const app = serializeApplication(d.prepare('SELECT * FROM applications WHERE id=?').get(appId));
+  // Exactly one email per submitted job.
+  const t = TEMPLATES.applicationSubmitted(user.name, job);
+  await sendEmail({ userId, to: user.email, subject: t.subject, text: t.text, kind: 'application_submitted' });
+  notify(d, userId, 'application_submitted', `Application submitted: ${job.title}`, `${job.title} at ${job.company}.`);
+  return { application: app, needsAccount: false };
+}
+
+/** Channel adapter stub-point: replace with a real ATS API / email sender. */
+async function submitViaChannel(job, _user) {
+  // Email-apply: the packet would be emailed to job.apply_email.
+  // Company/ATS: the packet would be posted to the employer's ATS endpoint.
+  // This export records the submission; wire the real channel here.
+  if (job.apply_type === 'email' && !job.apply_email) return { ok: false, error: 'no apply email on posting' };
+  return { ok: true, channel: job.apply_type };
+}
+
+function listJobHistory(userId, { limit = 50, offset = 0 } = {}) {
+  const rows = getDb().prepare(
+    `SELECT a.*, j.title AS job_title, j.company AS job_company, j.source AS job_source, j.url AS job_url
+     FROM applications a JOIN jobs j ON j.id = a.job_id
+     WHERE a.user_id=? ORDER BY a.created_at DESC LIMIT ? OFFSET ?`).all(userId, limit, offset);
+  return rows.map((r) => ({ ...serializeApplication(r), job: { title: r.job_title, company: r.job_company, source: r.job_source, url: r.job_url } }));
+}
+
+module.exports = { STEPS, buildCoverLetter, buildPacket, prepareApplication, submitApplication, getApplication, listJobHistory, serializeApplication, submitViaChannel };

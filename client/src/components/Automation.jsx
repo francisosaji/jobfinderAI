@@ -1,0 +1,161 @@
+import React, { useEffect, useState } from 'react';
+import { api } from '../lib/api.js';
+
+const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+// Automation — schedule daily job applications: days, time/timezone,
+// applications per day, saved search or profile, caps and minimum match.
+export default function Automation() {
+  const [schedules, setSchedules] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [form, setForm] = useState({
+    days: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
+    time: '09:00',
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/New_York',
+    applicationsPerDay: 3,
+    savedSearch: '',
+    maxCreditsPerDay: 15,
+    minMatch: 80,
+  });
+  const [busy, setBusy] = useState(false);
+
+  const load = () => {
+    api.getAutomation()
+      .then((data) => setSchedules(data.automation || data.schedules || data || []))
+      .catch((err) => setError(err.message || 'Could not load automation schedules.'))
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(() => { load(); }, []);
+
+  const set = (key, value) => setForm((f) => ({ ...f, [key]: value }));
+
+  const toggleDay = (day) => {
+    setForm((f) => ({
+      ...f,
+      days: f.days.includes(day) ? f.days.filter((d) => d !== day) : [...f.days, day],
+    }));
+  };
+
+  const save = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await api.saveAutomation(form);
+      setNotice('✓ Automation schedule saved. Jobfinda will prepare applications on your schedule, within your caps — and never applies to the same job twice.');
+      load();
+    } catch (err) {
+      setError(err.message || 'Could not save the schedule.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const act = async (id, action) => {
+    setError('');
+    try {
+      await api.automationAction(id, action);
+      setNotice(`✓ Schedule ${action === 'run-now' ? 'ran now' : `${action}d`}.`);
+      load();
+    } catch (err) {
+      setError(err.message || `Could not ${action} the schedule.`);
+    }
+  };
+
+  return (
+    <div>
+      <h1>Automation</h1>
+      <p className="muted">
+        Schedule daily job applications and let Jobfinda work for you. A checker prepares
+        applications within your caps, respecting your dealbreakers and credits — and never
+        applies to the same job twice.
+      </p>
+
+      {notice && <div className="success">{notice}</div>}
+      {error && <div className="error">{error}</div>}
+
+      <div className="card" style={{ marginBottom: 20 }}>
+        <h3>New schedule</h3>
+        <form onSubmit={save}>
+          <div className="field">
+            <label>Days</label>
+            <div className="chip-row">
+              {DAYS.map((day) => (
+                <button
+                  key={day}
+                  type="button"
+                  className={`chip ${form.days.includes(day) ? 'selected' : ''}`}
+                  onClick={() => toggleDay(day)}
+                >
+                  {day}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="grid-2">
+            <div className="field">
+              <label htmlFor="auto-time">Time</label>
+              <input id="auto-time" type="time" value={form.time} onChange={(e) => set('time', e.target.value)} required />
+            </div>
+            <div className="field">
+              <label htmlFor="auto-tz">Timezone</label>
+              <input id="auto-tz" type="text" value={form.timezone} onChange={(e) => set('timezone', e.target.value)} required />
+            </div>
+            <div className="field">
+              <label htmlFor="auto-per-day">Applications per day</label>
+              <input id="auto-per-day" type="number" min={1} max={10} value={form.applicationsPerDay} onChange={(e) => set('applicationsPerDay', Number(e.target.value))} required />
+            </div>
+            <div className="field">
+              <label htmlFor="auto-max-credits">Max credits per day</label>
+              <input id="auto-max-credits" type="number" min={5} step={5} value={form.maxCreditsPerDay} onChange={(e) => set('maxCreditsPerDay', Number(e.target.value))} required />
+            </div>
+            <div className="field">
+              <label htmlFor="auto-min-match">Minimum match (%)</label>
+              <input id="auto-min-match" type="number" min={0} max={100} value={form.minMatch} onChange={(e) => set('minMatch', Number(e.target.value))} required />
+            </div>
+            <div className="field">
+              <label htmlFor="auto-search">Saved search / profile preferences</label>
+              <input id="auto-search" type="text" value={form.savedSearch} onChange={(e) => set('savedSearch', e.target.value)} placeholder="e.g. Registered Nurse, New York, full-time" />
+            </div>
+          </div>
+          <button type="submit" className="btn" disabled={busy}>{busy ? 'Saving…' : 'Save schedule'}</button>
+        </form>
+      </div>
+
+      <h2>Your schedules</h2>
+      {loading ? (
+        <p className="muted">Loading schedules…</p>
+      ) : schedules.length === 0 ? (
+        <p className="muted">No schedules yet — create one above.</p>
+      ) : (
+        schedules.map((s) => (
+          <div key={s.id} className="card" style={{ marginBottom: 12 }}>
+            <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+              <div style={{ flex: '1 1 220px' }}>
+                <strong>{(s.days || []).join(', ')} at {s.time} {s.timezone ? `(${s.timezone})` : ''}</strong>
+                <p className="small muted" style={{ margin: '4px 0 0' }}>
+                  {s.applicationsPerDay} applications/day · max {s.maxCreditsPerDay} credits/day ·
+                  min {s.minMatch}% match {s.savedSearch ? `· “${s.savedSearch}”` : ''}
+                </p>
+                <span className={`pill ${s.status === 'paused' ? 'pill-amber' : 'pill-green'}`}>{s.status || 'Active'}</span>
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button type="button" className="btn btn-outline btn-sm" onClick={() => act(s.id, 'run-now')}>Run now</button>
+                {s.status === 'paused' ? (
+                  <button type="button" className="btn btn-outline btn-sm" onClick={() => act(s.id, 'resume')}>Resume</button>
+                ) : (
+                  <button type="button" className="btn btn-outline btn-sm" onClick={() => act(s.id, 'pause')}>Pause</button>
+                )}
+                <button type="button" className="btn-ghost btn-sm" onClick={() => { if (window.confirm('Cancel this schedule?')) act(s.id, 'cancel'); }}>Cancel</button>
+              </div>
+            </div>
+          </div>
+        ))
+      )}
+    </div>
+  );
+}

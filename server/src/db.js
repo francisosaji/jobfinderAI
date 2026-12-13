@@ -1,0 +1,256 @@
+'use strict';
+/**
+ * Jobfinda AI — database layer (node:sqlite, built into Node 22+).
+ * WAL mode. Migrations 0001-0010, applied in order, tracked in `migrations`.
+ * Data dir: env DATA_DIR (default ./data, relative to server root).
+ * No secrets or real user data are seeded. The only seeded account-adjacent
+ * fact is the Super Admin email (donfrancis89@gmail.com) from the product
+ * spec; no password/credentials are created for it here.
+ */
+const fs = require('fs');
+const path = require('path');
+const { DatabaseSync } = require('node:sqlite');
+
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
+fs.mkdirSync(DATA_DIR, { recursive: true });
+const DB_PATH = process.env.DATABASE_PATH || path.join(DATA_DIR, 'jobfinda.db');
+
+let db = null;
+
+const MIGRATIONS = [
+  // 0001 users
+  [`0001_users`, `
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      email TEXT NOT NULL UNIQUE,
+      password_hash TEXT NOT NULL,
+      name TEXT,
+      role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user','admin','super_admin')),
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','suspended','closed')),
+      credits INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      last_seen_at TEXT,
+      closed_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
+    CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
+  `],
+  // 0002 sessions (12h idle expiry; bound to user; explicit logout)
+  [`0002_sessions`, `
+    CREATE TABLE IF NOT EXISTS sessions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      token_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      last_seen_at TEXT NOT NULL DEFAULT (datetime('now')),
+      expires_at TEXT NOT NULL,
+      revoked_at TEXT,
+      user_agent TEXT,
+      ip TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+    CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token_hash);
+  `],
+  // 0003 profiles + guest data (guest progress carries into account on signup/login)
+  [`0003_profiles`, `
+    CREATE TABLE IF NOT EXISTS profiles (
+      id TEXT PRIMARY KEY,
+      user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+      guest_id TEXT,
+      role_title TEXT, industry TEXT, experience_years INTEGER,
+      location TEXT, work_type TEXT, salary_min INTEGER, salary_max INTEGER,
+      must_haves TEXT DEFAULT '[]', dealbreakers TEXT DEFAULT '[]',
+      summary TEXT, skills TEXT DEFAULT '[]',
+      chat_state TEXT DEFAULT '{}',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_profiles_user ON profiles(user_id);
+    CREATE INDEX IF NOT EXISTS idx_profiles_guest ON profiles(guest_id);
+  `],
+  // 0004 resumes
+  [`0004_resumes`, `
+    CREATE TABLE IF NOT EXISTS resumes (
+      id TEXT PRIMARY KEY,
+      user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+      guest_id TEXT,
+      original_name TEXT NOT NULL,
+      mime_type TEXT, size_bytes INTEGER,
+      storage_path TEXT, text_content TEXT,
+      tailored_text TEXT, tailored_for_job_id TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_resumes_user ON resumes(user_id);
+  `],
+  // 0005 jobs (scanned postings, deduped by posting URL / job ID)
+  [`0005_jobs`, `
+    CREATE TABLE IF NOT EXISTS jobs (
+      id TEXT PRIMARY KEY,
+      external_id TEXT,
+      source TEXT NOT NULL,
+      title TEXT NOT NULL, company TEXT NOT NULL,
+      location TEXT, work_type TEXT, salary_min INTEGER, salary_max INTEGER,
+      description TEXT, url TEXT NOT NULL UNIQUE,
+      apply_type TEXT NOT NULL DEFAULT 'company' CHECK (apply_type IN ('company','ats','email','board')),
+      apply_email TEXT, posted_at TEXT, match_score INTEGER,
+      raw_json TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_jobs_source ON jobs(source);
+    CREATE INDEX IF NOT EXISTS idx_jobs_url ON jobs(url);
+  `],
+  // 0006 applications / job history
+  [`0006_applications`, `
+    CREATE TABLE IF NOT EXISTS applications (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      job_id TEXT NOT NULL REFERENCES jobs(id),
+      status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','in_review','submitted','needs_account','failed','cancelled')),
+      origin TEXT NOT NULL DEFAULT 'manual' CHECK (origin IN ('manual','scheduled','bulk')),
+      credits_charged INTEGER NOT NULL DEFAULT 0,
+      packet_json TEXT, cover_letter TEXT, tailored_resume_id TEXT,
+      submitted_at TEXT, failure_reason TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_apps_user_job ON applications(user_id, job_id);
+    CREATE INDEX IF NOT EXISTS idx_apps_user ON applications(user_id);
+  `],
+  // 0007 credits ledger + payments
+  [`0007_credits_payments`, `
+    CREATE TABLE IF NOT EXISTS credit_transactions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      amount INTEGER NOT NULL, balance_after INTEGER NOT NULL,
+      reason TEXT NOT NULL, ref_id TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_credits_user ON credit_transactions(user_id);
+    CREATE TABLE IF NOT EXISTS payments (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      stripe_session_id TEXT UNIQUE, stripe_payment_intent_id TEXT,
+      pack TEXT NOT NULL, credits INTEGER NOT NULL, amount_cents INTEGER NOT NULL,
+      currency TEXT NOT NULL DEFAULT 'usd', status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending','paid','failed','refunded')),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      paid_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_payments_user ON payments(user_id);
+    CREATE INDEX IF NOT EXISTS idx_payments_session ON payments(stripe_session_id);
+  `],
+  // 0008 notifications + email outbox (fallback when no SMTP is configured)
+  [`0008_notifications_emails`, `
+    CREATE TABLE IF NOT EXISTS notifications (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      type TEXT NOT NULL, title TEXT NOT NULL, body TEXT,
+      read_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_notifs_user ON notifications(user_id);
+    CREATE TABLE IF NOT EXISTS emails (
+      id TEXT PRIMARY KEY,
+      user_id TEXT, to_email TEXT NOT NULL,
+      subject TEXT NOT NULL, body_text TEXT, body_html TEXT,
+      kind TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued'
+        CHECK (status IN ('queued','sent','failed')),
+      provider_message_id TEXT, error TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      sent_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_emails_to ON emails(to_email);
+    CREATE INDEX IF NOT EXISTS idx_emails_status ON emails(status);
+    CREATE TABLE IF NOT EXISTS password_resets (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      code_hash TEXT NOT NULL, expires_at TEXT NOT NULL,
+      used_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_resets_user ON password_resets(user_id);
+  `],
+  // 0009 admins / invites
+  [`0009_admins`, `
+    CREATE TABLE IF NOT EXISTS admin_invites (
+      id TEXT PRIMARY KEY,
+      email TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'admin' CHECK (role IN ('admin','super_admin')),
+      invited_by TEXT REFERENCES users(id), token_hash TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','accepted','revoked','expired')),
+      expires_at TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_invites_email ON admin_invites(email);
+    CREATE TABLE IF NOT EXISTS admin_permissions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      permission TEXT NOT NULL,
+      granted_by TEXT REFERENCES users(id),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(user_id, permission)
+    );
+  `],
+  // 0010 automations + audit
+  [`0010_automation_audit`, `
+    CREATE TABLE IF NOT EXISTS automations (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT, days TEXT NOT NULL DEFAULT '[]',
+      time_of_day TEXT NOT NULL DEFAULT '09:00', timezone TEXT NOT NULL DEFAULT 'America/New_York',
+      applications_per_day INTEGER NOT NULL DEFAULT 3,
+      max_credits_per_day INTEGER NOT NULL DEFAULT 15,
+      min_match INTEGER NOT NULL DEFAULT 60,
+      saved_search_json TEXT DEFAULT '{}',
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','paused','cancelled')),
+      last_run_at TEXT, next_run_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_automations_user ON automations(user_id);
+    CREATE TABLE IF NOT EXISTS audit_log (
+      id TEXT PRIMARY KEY,
+      actor_id TEXT, action TEXT NOT NULL, target_type TEXT, target_id TEXT,
+      detail TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_audit_actor ON audit_log(actor_id);
+    CREATE TABLE IF NOT EXISTS migrations (
+      id TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `],
+];
+
+function getDb() {
+  if (db) return db;
+  db = new DatabaseSync(DB_PATH);
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+  return db;
+}
+
+function initDb() {
+  const d = getDb();
+  d.exec('CREATE TABLE IF NOT EXISTS migrations (id TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT (datetime(\'now\')));');
+  for (const [id, sql] of MIGRATIONS) {
+    const row = d.prepare('SELECT id FROM migrations WHERE id = ?').get(id);
+    if (row) continue;
+    d.exec(sql);
+    d.prepare('INSERT INTO migrations (id) VALUES (?)').run(id);
+  }
+  return d;
+}
+
+function uid(prefix = '') {
+  return prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+}
+function nowIso() { return new Date().toISOString(); }
+
+/** node:sqlite has no .transaction() helper — run fn inside BEGIN/COMMIT. */
+function withTransaction(d, fn) {
+  d.exec('BEGIN IMMEDIATE');
+  try {
+    const result = fn();
+    d.exec('COMMIT');
+    return result;
+  } catch (err) {
+    try { d.exec('ROLLBACK'); } catch { /* already rolled back */ }
+    throw err;
+  }
+}
+
+module.exports = { getDb, initDb, uid, nowIso, withTransaction, DB_PATH, DATA_DIR };

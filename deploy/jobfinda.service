@@ -1,0 +1,29 @@
+# Jobfinda AI — systemd service (example, Hostinger VPS / Ubuntu 24.04).
+# Install:
+#   sudo cp deploy/jobfinda.service /etc/systemd/system/jobfinda.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now jobfinda
+# Logs: journalctl -u jobfinda -f
+# Environment: put real values in /etc/jobfinda/env (0600, root-owned),
+# following the repo-root .env.example. Never put secrets in this file.
+[Unit]
+Description=Jobfinda AI server
+After=network.target
+
+[Service]
+Type=simple
+User=jobfinda
+Group=jobfinda
+WorkingDirectory=/opt/jobfinda-ai/server
+EnvironmentFile=/etc/jobfinda/env
+ExecStart=/usr/bin/node src/index.js
+Restart=on-failure
+RestartSec=5
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/jobfinda-ai/server/data
+
+[Install]
+WantedBy=multi-user.target
