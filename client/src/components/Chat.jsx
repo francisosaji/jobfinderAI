@@ -178,7 +178,7 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
             {messages.map((m, i) => (
               <div key={i} className={`msg-wrap msg-wrap-${m.from}`}>
                 {m.from === 'agent' ? (
-                  <span className="msg-label"><BrandLogo size={22} showWordmark={false} /> Jobfinda AI agent{m.at ? <span className="msg-time">{new Date(m.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span> : null}</span>
+                  <span className="msg-label">Jobfinda AI agent{m.at ? <span className="msg-time">{new Date(m.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span> : null}</span>
                 ) : (
                   m.at ? <span className="msg-label msg-label-user"><span className="msg-time">{new Date(m.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span></span> : null
                 )}
@@ -187,7 +187,7 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
             ))}
             {busy && (
               <div className="msg-wrap msg-wrap-agent">
-                <span className="msg-label"><BrandLogo size={22} showWordmark={false} /> Jobfinda AI agent</span>
+                <span className="msg-label">Jobfinda AI agent</span>
                 <div className="msg msg-agent">Jobfinda is thinking…</div>
               </div>
             )}
