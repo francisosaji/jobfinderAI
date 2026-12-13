@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import BrandLogo from '../lib/logo.jsx';
-import { BoltIcon, CloseIcon, GearIcon, LogInIcon, LogOutIcon, MenuIcon, UserPlusIcon } from '../lib/icons.jsx';
+import { CloseIcon, LogInIcon, LogOutIcon, MenuIcon, UserPlusIcon } from '../lib/icons.jsx';
 
 // Header (Muse v34): "Jobfinda AI" with the tagline "Your AI agent for job
 // applications" underneath. Log in is PLAIN TEXT with an arrow icon — never
@@ -10,7 +10,6 @@ import { BoltIcon, CloseIcon, GearIcon, LogInIcon, LogOutIcon, MenuIcon, UserPlu
 
 export default function Header({ user, onLogout }) {
   const [menuOpen, setMenuOpen] = useState(false);
-  const navigate = useNavigate();
 
   const close = () => setMenuOpen(false);
 
@@ -27,16 +26,6 @@ export default function Header({ user, onLogout }) {
           <Link to="/how-it-works">How it works</Link>
           {user ? (
             <>
-              <button type="button" className="pill" onClick={() => navigate('/dashboard/credits')} title="Credit balance — top up">
-                <BoltIcon /> {user.credits ?? 0} credits · Top up
-              </button>
-              <button
-                type="button"
-                aria-label={user.role === 'super_admin' ? 'Settings — Super Admin' : 'Settings'}
-                onClick={() => navigate('/dashboard/settings')}
-              >
-                <GearIcon /> Settings{user.role === 'super_admin' ? ' · Super Admin' : ''}
-              </button>
               <button type="button" onClick={onLogout}><LogOutIcon /> Log out</button>
             </>
           ) : (
@@ -62,12 +51,6 @@ export default function Header({ user, onLogout }) {
         <Link to="/how-it-works" onClick={close}>How it works</Link>
         {user ? (
           <>
-            <button type="button" onClick={() => { close(); navigate('/dashboard/credits'); }}>
-              <BoltIcon /> {user.credits ?? 0} credits · Top up
-            </button>
-            <button type="button" onClick={() => { close(); navigate('/dashboard/settings'); }}>
-              <GearIcon /> Settings{user.role === 'super_admin' ? ' · Super Admin' : ''}
-            </button>
             <button type="button" onClick={() => { close(); onLogout(); }}><LogOutIcon /> Log out</button>
           </>
         ) : (
