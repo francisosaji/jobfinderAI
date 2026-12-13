@@ -481,6 +481,11 @@ th { color: var(--navy); font-size: 0.88rem; text-transform: uppercase; letter-s
   .toolbar select { max-width: 100%; }
   .toolbar.bulk-bar .spacer { display: none; }
   .toolbar.bulk-bar .btn { flex: 1 1 100%; width: 100%; }
+  /* Mobile only (user request 2026-12-13): hide the whole agent header
+     card (J logo + "Jobfinda AI agent" + "online · replies instantly") at
+     the top of the chat — too much logo/header on phones. Desktop keeps
+     it. Chat messages stay, with their "Jobfinda AI agent" text labels. */
+  .agent-head { display: none; }
   /* History tables become stacked cards on phones: each row is a card
      with a small label above every value, so nothing is truncated or
      runs off the right edge. */

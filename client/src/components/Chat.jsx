@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api, getGuestState, saveGuestState } from '../lib/api.js';
+import BrandLogo from '../lib/logo.jsx';
 import { ArrowRightIcon, CheckIcon, CompassIcon, FileIcon, HistoryIcon, PaperclipIcon, PlayIcon, SearchIcon, SendIcon, SparkleIcon, UploadIcon } from '../lib/icons.jsx';
 
 // Agent tab (Muse v34) — chat card with the agent header ("online · replies
@@ -160,8 +161,12 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
     <div>
       <div className="card agent-card">
         <div className="agent-head">
-          {/* User request 2026-12-13: no J logo in the agent header card —
-              too many logos on mobile. Text only; the site header logo stays. */}
+          {/* Muse: square blue J logo (not a round circle) with a small blue
+              online dot at its lower-right corner. */}
+          <span className="agent-logo-wrap" aria-hidden="true">
+            <BrandLogo size={44} showWordmark={false} />
+            <span className="online-dot" />
+          </span>
           <div>
             <strong>Jobfinda AI agent</strong>
             <span className="small muted" style={{ display: 'block' }}>{busy ? 'typing…' : 'online · replies instantly'}</span>
