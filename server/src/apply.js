@@ -64,6 +64,7 @@ function serializeApplication(row) {
   if (!row) return null;
   return {
     id: row.id, userId: row.user_id, jobId: row.job_id, status: row.status,
+    stage: row.stage || null,
     origin: row.origin, creditsCharged: row.credits_charged,
     coverLetter: row.cover_letter, submittedAt: row.submitted_at,
     failureReason: row.failure_reason, createdAt: row.created_at,

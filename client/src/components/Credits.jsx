@@ -4,14 +4,16 @@ import { api } from '../lib/api.js';
 const PACKS = [
   { id: 'starter', name: 'Starter', credits: 50, price: 19 },
   { id: 'pro', name: 'Pro', credits: 150, price: 49, popular: true },
-  { id: 'max', name: 'Max', credits: 400, price: 99 },
+  { id: 'max', name: 'Max', credits: 400, price: 99, best: true },
 ];
 
-// Credits — balance, top-up packs (Stripe test mode), credit/payment/
-// notification history and account emails.
+// Credits (Muse v34) — "Your credits" card, Top up packs, Notifications,
+// "What credits pay for", Credit history, Payment history, Account emails.
 export default function Credits({ user, refreshUser }) {
   const [balance, setBalance] = useState(user?.credits ?? 0);
   const [history, setHistory] = useState([]);
+  const [payments, setPayments] = useState([]);
+  const [emails, setEmails] = useState([]);
   const [notifications, setNotifications] = useState([]);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -21,12 +23,38 @@ export default function Credits({ user, refreshUser }) {
     api.getCredits()
       .then((data) => {
         if (data.balance != null) setBalance(data.balance);
-        setHistory(data.history || data.transactions || []);
+        setHistory(data.transactions || data.history || []);
       })
       .catch(() => { /* keep the sidebar balance */ });
     api.getNotifications()
       .then((data) => setNotifications(data.notifications || data || []))
       .catch(() => {});
+    api.getPayments()
+      .then((data) => setPayments(data.payments || data || []))
+      .catch(() => {});
+    api.getEmails()
+      .then((data) => setEmails(data.emails || data || []))
+      .catch(() => {});
+    // Coming back from Stripe Checkout — verify the payment.
+    const params = new URLSearchParams(window.location.search);
+    const sessionId = params.get('session_id');
+    if (params.get('checkout') === 'success' && sessionId) {
+      api.verifyCheckout(sessionId)
+        .then((data) => {
+          if (data.status === 'paid') {
+            setNotice(`✓ Payment confirmed — ${data.credits} credits added.`);
+            return api.getCredits();
+          }
+          setNotice(`Payment status: ${data.status}.`);
+          return null;
+        })
+        .then((fresh) => {
+          if (fresh?.balance != null) setBalance(fresh.balance);
+          refreshUser?.();
+        })
+        .catch((err) => setError(err.message || 'Could not verify that payment.'));
+      window.history.replaceState({}, '', '/dashboard/credits');
+    }
   }, []);
 
   const topUp = async (pack) => {
@@ -34,19 +62,13 @@ export default function Credits({ user, refreshUser }) {
     setNotice('');
     setError('');
     try {
-      const data = await api.checkout({ pack: pack.id });
-      if (data.checkoutUrl) {
+      const data = await api.checkout(pack.id);
+      if (data.url) {
         // Stripe Checkout (test mode) — completes in Stripe, then verify.
-        window.location.href = data.checkoutUrl;
+        window.location.href = data.url;
         return;
       }
-      if (data.sessionId) {
-        await api.verifyCheckout({ sessionId: data.sessionId });
-      }
-      setNotice(`✓ ${pack.credits} credits added — ${pack.name} pack ($${pack.price}). A confirmation email and dashboard notification were sent.`);
-      const fresh = await api.getCredits();
-      if (fresh.balance != null) setBalance(fresh.balance);
-      refreshUser?.();
+      setError('Stripe Checkout could not be started. Please try again.');
     } catch (err) {
       setError(err.message || 'Top-up failed. Please try again.');
     } finally {
@@ -54,35 +76,93 @@ export default function Credits({ user, refreshUser }) {
     }
   };
 
+  const dismissNotification = async (n) => {
+    setNotifications((list) => list.filter((x) => x.id !== n.id));
+    try { await api.markNotificationRead(n.id); } catch { /* already dismissed locally */ }
+  };
+
+  const checkPayment = async (p) => {
+    setError('');
+    setNotice('');
+    if (!p.stripe_session_id) return;
+    try {
+      const data = await api.verifyCheckout(p.stripe_session_id);
+      if (data.status === 'paid') {
+        setNotice(`✓ Payment confirmed — ${data.credits} credits added.`);
+        const fresh = await api.getCredits();
+        if (fresh.balance != null) setBalance(fresh.balance);
+        refreshUser?.();
+        const pay = await api.getPayments();
+        setPayments(pay.payments || pay || []);
+      } else {
+        setNotice(`Payment status: ${data.status}. No credits added yet.`);
+      }
+    } catch (err) {
+      setError(err.message || 'Could not check that payment.');
+    }
+  };
+
+  const unread = notifications.filter((n) => !n.read_at);
+
   return (
     <div>
-      <h1>Credits</h1>
-      <p className="muted">15 free credits on signup · 5 credits per job application.</p>
+      <h1>Your credits</h1>
 
       <div className="card" style={{ marginBottom: 20 }}>
         <p className="small muted" style={{ marginBottom: 4 }}>Your balance</p>
-        <p style={{ fontSize: '2rem', fontWeight: 800, color: 'var(--blue)', margin: 0 }}>⚡ {balance} credits</p>
-        <p className="small muted" style={{ marginBottom: 0 }}>That&apos;s about {Math.floor(balance / 5)} more applications.</p>
+        <p style={{ fontSize: '2rem', fontWeight: 800, color: 'var(--blue)', margin: 0 }}>⚡ {Number(balance).toLocaleString()} credits</p>
+        <p className="small muted" style={{ marginBottom: 0 }}>
+          Enough for {Math.floor(balance / 5)} job applications (5 credits each). Credits never expire, and scanning, tailoring and cover letters are included.
+        </p>
       </div>
 
       {notice && <div className="success">{notice}</div>}
       {error && <div className="error">{error}</div>}
 
       <h2>Top up credits</h2>
-      <p className="small muted">Payments run through Stripe (test mode for now). Test card: <code>4242 4242 4242 4242</code>, any future date, any CVC.</p>
+      <p className="small muted">Stripe checkout — test mode. Test card: <code>4242 4242 4242 4242</code>, any future date, any CVC. No real money moves in test mode.</p>
       <div className="grid-3" style={{ marginBottom: 20 }}>
         {PACKS.map((pack) => (
           <div key={pack.id} className={`card pack ${pack.popular ? 'popular' : ''}`}>
             {pack.popular && <span className="pill">Most popular</span>}
+            {pack.best && <span className="pill pill-green">Best value</span>}
             <strong style={{ marginTop: 8 }}>{pack.name}</strong>
             <p className="small muted" style={{ margin: '4px 0' }}>{pack.credits} credits</p>
             <p className="price">${pack.price}</p>
             <p className="small muted">≈ {Math.floor(pack.credits / 5)} applications</p>
             <button type="button" className="btn btn-block" disabled={busyPack === pack.id} onClick={() => topUp(pack)}>
-              {busyPack === pack.id ? 'Processing…' : `Buy ${pack.name}`}
+              {busyPack === pack.id ? 'Processing…' : `Top up ${pack.credits} credits — $${pack.price}`}
             </button>
           </div>
         ))}
+      </div>
+
+      <div className="card" style={{ marginBottom: 20 }}>
+        <h3>Notifications {unread.length > 0 && <span className="pill">{unread.length} new</span>}</h3>
+        {notifications.length === 0 ? (
+          <p className="small muted">No notifications yet.</p>
+        ) : (
+          notifications.map((n) => (
+            <div key={n.id} style={{ display: 'flex', gap: 10, alignItems: 'flex-start', borderBottom: '1px solid var(--border)', padding: '10px 0' }}>
+              <div style={{ flex: 1 }}>
+                <strong>{n.title || n.type}</strong>
+                {n.body && <p className="small muted" style={{ margin: '2px 0 0' }}>{n.body}</p>}
+                {n.created_at && <p className="small muted" style={{ margin: '2px 0 0' }}>{new Date(n.created_at).toLocaleString()}</p>}
+              </div>
+              <button type="button" className="btn-ghost btn-sm" onClick={() => dismissNotification(n)}>Dismiss</button>
+            </div>
+          ))
+        )}
+      </div>
+
+      <div className="card" style={{ marginBottom: 20 }}>
+        <h3>What credits pay for</h3>
+        <ul className="small" style={{ paddingLeft: 18, margin: 0 }}>
+          <li>Scanning job boards — <strong>Included</strong></li>
+          <li>Tailoring your resume — <strong>Included</strong></li>
+          <li>Writing your cover letter — <strong>Included</strong></li>
+          <li>Each job application form the agent completes — <strong>5 credits</strong></li>
+        </ul>
       </div>
 
       <div className="grid-2">
@@ -97,7 +177,7 @@ export default function Credits({ user, refreshUser }) {
                 <tbody>
                   {history.map((h, i) => (
                     <tr key={h.id || i}>
-                      <td>{h.date ? new Date(h.date).toLocaleDateString() : '—'}</td>
+                      <td>{h.created_at ? new Date(h.created_at).toLocaleDateString() : '—'}</td>
                       <td>{h.amount > 0 ? `+${h.amount}` : h.amount}</td>
                       <td>{h.reason || h.description || '—'}</td>
                     </tr>
@@ -109,21 +189,53 @@ export default function Credits({ user, refreshUser }) {
         </div>
 
         <div className="card">
-          <h3>Notifications &amp; emails</h3>
-          <p className="small muted">You get an email when you sign up, log in, add credit, change or reset your password — and one email per completed application.</p>
-          {notifications.length === 0 ? (
-            <p className="small muted">No notifications yet.</p>
+          <h3>Payment history</h3>
+          <p className="small muted"><span className="pill">Stripe test mode</span></p>
+          {payments.length === 0 ? (
+            <p className="small muted">No payments yet.</p>
           ) : (
-            <ul className="small" style={{ paddingLeft: 18 }}>
-              {notifications.map((n, i) => (
-                <li key={n.id || i}>
-                  <strong>{n.title || n.type}</strong> — {n.message || n.body || ''}
-                  {n.date && <span className="muted"> ({new Date(n.date).toLocaleDateString()})</span>}
-                </li>
-              ))}
-            </ul>
+            payments.map((p) => (
+              <div key={p.id} style={{ borderBottom: '1px solid var(--border)', padding: '10px 0' }}>
+                <strong>{p.pack} — {p.credits} credits · ${(p.amount_cents / 100).toFixed(2)}</strong>
+                <p className="small muted" style={{ margin: '2px 0' }}>
+                  {p.created_at ? new Date(p.created_at).toLocaleString() : ''}{' '}
+                  <span className={`pill ${p.status === 'paid' ? 'pill-green' : 'pill-amber'}`}>
+                    {p.status === 'paid' ? 'Paid — credits added' : p.status === 'pending' ? 'Awaiting payment' : p.status}
+                  </span>
+                </p>
+                {p.status === 'pending' && (
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
+                    <button type="button" className="btn btn-sm" onClick={() => checkPayment(p)}>I&apos;ve paid — check payment</button>
+                    <span className="small muted" style={{ alignSelf: 'center' }}>The Stripe Checkout link was shown when you started this top-up.</span>
+                  </div>
+                )}
+              </div>
+            ))
           )}
         </div>
+      </div>
+
+      <div className="card" style={{ marginTop: 20 }}>
+        <h3>Account emails</h3>
+        <p className="small muted">You get an email when you sign up, log in, add credit, change or reset your password — and one email per completed application.</p>
+        {emails.length === 0 ? (
+          <p className="small muted">No emails recorded yet.</p>
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>Date</th><th>Subject</th><th>Status</th></tr></thead>
+              <tbody>
+                {emails.map((e) => (
+                  <tr key={e.id}>
+                    <td>{e.created_at ? new Date(e.created_at).toLocaleDateString() : '—'}</td>
+                    <td>{e.subject}</td>
+                    <td><span className={`pill ${e.status === 'sent' ? 'pill-green' : 'pill-amber'}`}>{e.status}</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
     </div>
   );

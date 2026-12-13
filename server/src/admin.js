@@ -43,7 +43,7 @@ function audit(actorId, action, targetType, targetId, detail) {
     .run(uid('au_'), actorId || null, action, targetType || null, targetId || null, detail ? JSON.stringify(detail) : null);
 }
 
-async function inviteAdmin(inviter, email, role = 'admin') {
+async function inviteAdmin(inviter, email, role = 'admin', permissions = []) {
   if (role === 'super_admin' && !isSuperAdmin(inviter)) throw Object.assign(new Error('only the super admin can invite a super admin'), { status: 403 });
   const d = getDb();
   const norm = String(email).trim().toLowerCase();
@@ -52,6 +52,15 @@ async function inviteAdmin(inviter, email, role = 'admin') {
   d.prepare(`INSERT INTO admin_invites (id, email, role, invited_by, token_hash, expires_at)
              VALUES (?,?,?,?,?,?)`).run(id, norm, role, inviter.id, await bcrypt.hash(token, 10),
     new Date(Date.now() + INVITE_TTL_MS).toISOString());
+  // Permissions chosen for the invited Admin are stored so they apply when
+  // the invitee joins. Super Admins get everything by role.
+  const existing = d.prepare('SELECT * FROM users WHERE email=?').get(norm);
+  if (existing && role === 'admin' && Array.isArray(permissions)) {
+    for (const p of permissions) {
+      d.prepare('INSERT OR IGNORE INTO admin_permissions (id, user_id, permission, granted_by) VALUES (?,?,?,?)')
+        .run(uid('ap_'), existing.id, p, inviter.id);
+    }
+  }
   audit(inviter.id, 'admin_invite', 'admin_invite', id, { email: norm, role });
   await sendEmail({
     to: norm, subject: 'You are invited to administer Jobfinda AI',
@@ -67,7 +76,26 @@ function listUsers({ limit = 100, offset = 0 } = {}) {
   const rows = getDb().prepare(
     `SELECT id, email, name, role, status, credits, created_at, last_seen_at
      FROM users ORDER BY created_at DESC LIMIT ? OFFSET ?`).all(limit, offset);
-  return rows;
+  const d = getDb();
+  return rows.map((u) => {
+    const perms = d.prepare('SELECT permission FROM admin_permissions WHERE user_id=?').all(u.id).map((r) => r.permission);
+    const invite = d.prepare('SELECT role FROM admin_invites WHERE email=? ORDER BY created_at DESC LIMIT 1').get(u.email);
+    return { ...u, permissions: perms, invitedRole: invite ? invite.role : null };
+  });
+}
+
+function setPermission(admin, targetUserId, permission, granted = true) {
+  const d = getDb();
+  const target = d.prepare('SELECT * FROM users WHERE id=?').get(targetUserId);
+  if (!target) throw Object.assign(new Error('user not found'), { status: 404 });
+  if (granted) {
+    d.prepare('INSERT OR IGNORE INTO admin_permissions (id, user_id, permission, granted_by) VALUES (?,?,?,?)')
+      .run(uid('ap_'), targetUserId, permission, admin.id);
+  } else {
+    d.prepare('DELETE FROM admin_permissions WHERE user_id=? AND permission=?').run(targetUserId, permission);
+  }
+  audit(admin.id, granted ? 'grant_permission' : 'revoke_permission', 'user', targetUserId, { permission });
+  return { ok: true, permission, granted };
 }
 
 function manualCredit(admin, targetUserId, amount, reason) {
@@ -109,7 +137,9 @@ function setRole(admin, targetUserId, role) {
   const target = d.prepare('SELECT * FROM users WHERE id=?').get(targetUserId);
   if (!target) throw Object.assign(new Error('user not found'), { status: 404 });
   if (target.email === SUPER_ADMIN_EMAIL) throw Object.assign(new Error('the super admin account cannot be demoted'), { status: 403 });
-  if (!['user', 'admin'].includes(role)) throw Object.assign(new Error('invalid role'), { status: 400 });
+  // Only a Super Admin can promote someone to Super Admin (route enforces
+  // requireSuperAdmin); Admins can be given the admin level by a Super Admin.
+  if (!['user', 'admin', 'super_admin'].includes(role)) throw Object.assign(new Error('invalid role'), { status: 400 });
   d.prepare('UPDATE users SET role=?, updated_at=? WHERE id=?').run(role, nowIso(), targetUserId);
   audit(admin.id, 'set_role', 'user', targetUserId, { role });
   return { ok: true, role };
@@ -125,5 +155,5 @@ function allUsersJobHistory({ limit = 100, offset = 0 } = {}) {
 
 module.exports = {
   isSuperAdmin, isAdmin, hasPermission, requireAdmin, requireSuperAdmin, audit,
-  inviteAdmin, listUsers, manualCredit, suspendUser, removeAdmin, setRole, allUsersJobHistory,
+  inviteAdmin, listUsers, manualCredit, suspendUser, removeAdmin, setRole, setPermission, allUsersJobHistory,
 };

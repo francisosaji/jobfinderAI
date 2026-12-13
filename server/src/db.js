@@ -214,6 +214,11 @@ const MIGRATIONS = [
       id TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
   `],
+  // 0011 application tracker stage (Ready / Applied / Interviewing / Offer /
+  // Rejected) — the applicant-facing pipeline stage, separate from the
+  // submission status. Added idempotently: ALTER fails on existing DBs that
+  // already have the column, so initDb tolerates that.
+  [`0011_application_stage`, `ALTER TABLE applications ADD COLUMN stage TEXT;`],
 ];
 
 function getDb() {
@@ -229,7 +234,13 @@ function initDb() {
   for (const [id, sql] of MIGRATIONS) {
     const row = d.prepare('SELECT id FROM migrations WHERE id = ?').get(id);
     if (row) continue;
-    d.exec(sql);
+    try {
+      d.exec(sql);
+    } catch (err) {
+      // 0011 is an idempotent ALTER — on a DB that already has the column
+      // it throws "duplicate column name"; record it applied and continue.
+      if (id !== '0011_application_stage') throw err;
+    }
     d.prepare('INSERT INTO migrations (id) VALUES (?)').run(id);
   }
   return d;

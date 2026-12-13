@@ -149,6 +149,19 @@ router.get('/applications', auth.requireAuth, (req, res) => {
   res.json({ applications: listJobHistory(req.user.id, { limit: Number(req.query.limit) || 50, offset: Number(req.query.offset) || 0 }) });
 });
 
+// Applicant-facing pipeline stage for the Application tracker
+// (Ready / Applied / Interviewing / Offer / Rejected). This is the user's
+// own tracking label — it never changes the submission status or credits.
+const TRACKER_STAGES = ['Ready', 'Applied', 'Interviewing', 'Offer', 'Rejected'];
+router.put('/applications/:id/stage', auth.requireAuth, (req, res) => {
+  const stage = req.body?.stage;
+  if (!TRACKER_STAGES.includes(stage)) return res.status(400).json({ error: 'invalid stage' });
+  const row = getDb().prepare('SELECT * FROM applications WHERE id=? AND user_id=?').get(req.params.id, req.user.id);
+  if (!row) return res.status(404).json({ error: 'application not found' });
+  getDb().prepare('UPDATE applications SET stage=? WHERE id=?').run(stage, req.params.id);
+  res.json({ ok: true, stage });
+});
+
 // ---- Resumes ----
 router.post('/resumes/upload', upload.single('resume'), asyncHandler(async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'resume file is required (PDF or Word)' });
@@ -170,7 +183,7 @@ router.get('/resumes/:id/download', auth.requireAuth, asyncHandler(async (req, r
   res.send(buffer);
 }));
 router.get('/resumes', auth.requireAuth, (req, res) => {
-  const rows = getDb().prepare('SELECT id, original_name, mime_type, size_bytes, created_at FROM resumes WHERE user_id=? ORDER BY created_at DESC').all(req.user.id);
+  const rows = getDb().prepare('SELECT id, original_name, mime_type, size_bytes, tailored_for_job_id, created_at FROM resumes WHERE user_id=? ORDER BY created_at DESC').all(req.user.id);
   res.json({ resumes: rows });
 });
 
@@ -190,6 +203,12 @@ router.get('/stripe/verify', auth.requireAuth, asyncHandler(async (req, res) => 
 router.get('/payments', auth.requireAuth, (req, res) => {
   const rows = getDb().prepare('SELECT id, pack, credits, amount_cents, currency, status, created_at, paid_at FROM payments WHERE user_id=? ORDER BY created_at DESC').all(req.user.id);
   res.json({ payments: rows });
+});
+
+// Account emails — the outbox record for this user (queued/sent/failed).
+router.get('/emails', auth.requireAuth, (req, res) => {
+  const rows = getDb().prepare('SELECT id, to_email, subject, kind, status, created_at, sent_at FROM emails WHERE user_id=? ORDER BY created_at DESC LIMIT 50').all(req.user.id);
+  res.json({ emails: rows });
 });
 
 // ---- Notifications ----
@@ -220,11 +239,19 @@ router.post('/automations/run-due', auth.requireAuth, admin.requireAdmin, asyncH
 }));
 
 // ---- Admin ----
+router.get('/admin/stats', auth.requireAuth, admin.requireAdmin, (req, res) => {
+  const d = getDb();
+  const users = d.prepare('SELECT COUNT(*) AS n FROM users').get().n;
+  const admins = d.prepare("SELECT COUNT(*) AS n FROM users WHERE role IN ('admin','super_admin')").get().n;
+  const submitted = d.prepare("SELECT COUNT(*) AS n FROM applications WHERE status='submitted'").get().n;
+  const guests = d.prepare('SELECT COUNT(*) AS n FROM profiles WHERE guest_id IS NOT NULL AND user_id IS NULL').get().n;
+  res.json({ users, admins, submittedApplications: submitted, guestSessions: guests });
+});
 router.get('/admin/users', auth.requireAuth, admin.requireAdmin, (req, res) => {
   res.json({ users: admin.listUsers({ limit: Number(req.query.limit) || 100, offset: Number(req.query.offset) || 0 }) });
 });
 router.post('/admin/invite', auth.requireAuth, admin.requireSuperAdmin, asyncHandler(async (req, res) => {
-  res.status(201).json(await admin.inviteAdmin(req.user, req.body?.email, req.body?.role || 'admin'));
+  res.status(201).json(await admin.inviteAdmin(req.user, req.body?.email, req.body?.role || 'admin', req.body?.permissions || []));
 }));
 router.post('/admin/users/:id/credit', auth.requireAuth, admin.requireSuperAdmin, asyncHandler(async (req, res) => {
   const amount = Number(req.body?.amount);
@@ -236,6 +263,9 @@ router.post('/admin/users/:id/suspend', auth.requireAuth, admin.requireSuperAdmi
 }));
 router.post('/admin/users/:id/role', auth.requireAuth, admin.requireSuperAdmin, asyncHandler(async (req, res) => {
   res.json(admin.setRole(req.user, req.params.id, req.body?.role));
+}));
+router.post('/admin/users/:id/permissions', auth.requireAuth, admin.requireSuperAdmin, asyncHandler(async (req, res) => {
+  res.json(admin.setPermission(req.user, req.params.id, req.body?.permission, req.body?.granted !== false));
 }));
 router.delete('/admin/users/:id', auth.requireAuth, admin.requireSuperAdmin, asyncHandler(async (req, res) => {
   res.json(admin.removeAdmin(req.user, req.params.id));

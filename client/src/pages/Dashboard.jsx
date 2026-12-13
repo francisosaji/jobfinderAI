@@ -1,6 +1,6 @@
-import React, { useContext, useState } from 'react';
-import { useLocation } from 'react-router-dom';
-import Sidebar from '../components/Sidebar.jsx';
+import React, { useContext, useEffect, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import Sidebar, { DASH_TABS } from '../components/Sidebar.jsx';
 import Chat from '../components/Chat.jsx';
 import Jobs from '../components/Jobs.jsx';
 import Resume from '../components/Resume.jsx';
@@ -11,23 +11,49 @@ import Settings from '../components/Settings.jsx';
 import { AuthContext } from '../App.jsx';
 import { api } from '../lib/api.js';
 
+// Muse tab order: Agent, Jobs, Resume studio, Job History,
+// Automation / Schedule, Credits, Settings. Counts are dynamic from the
+// live account — never hard-coded.
 const TABS = {
   agent: Chat,
   jobs: Jobs,
   resume: Resume,
-  applications: Applications,
-  credits: Credits,
+  history: Applications,
   automation: Automation,
+  credits: Credits,
   settings: Settings,
 };
 
-// Dashboard shell: left sidebar (name/email/credits live here only) + tab content.
-// Mobile: the sidebar hides and the header hamburger stacks the nav instead.
+const PATH_TAB = {
+  '': 'agent',
+  agent: 'agent',
+  jobs: 'jobs',
+  resume: 'resume',
+  history: 'history',
+  applications: 'history',
+  automation: 'automation',
+  credits: 'credits',
+  settings: 'settings',
+};
+
 export default function Dashboard({ user }) {
-  const [tab, setTab] = useState('agent');
-  const [liveUser, setLiveUser] = useState(user);
-  const { handleLogout, setUser } = useContext(AuthContext);
   const location = useLocation();
+  const navigate = useNavigate();
+  const [tab, setTab] = useState(() => {
+    const seg = location.pathname.replace(/^\/dashboard\/?/, '').split('/')[0];
+    return PATH_TAB[seg] || 'agent';
+  });
+  const [liveUser, setLiveUser] = useState(user);
+  const [counts, setCounts] = useState({});
+  const [banners, setBanners] = useState([]);
+  const { handleLogout, setUser } = useContext(AuthContext);
+
+  // Deep-link support: /dashboard/credits, /dashboard/settings, …
+  useEffect(() => {
+    const seg = location.pathname.replace(/^\/dashboard\/?/, '').split('/')[0];
+    const next = PATH_TAB[seg];
+    if (next) setTab(next);
+  }, [location.pathname]);
 
   const refreshUser = async () => {
     try {
@@ -35,31 +61,106 @@ export default function Dashboard({ user }) {
       const fresh = data.user || data;
       setLiveUser(fresh);
       setUser(fresh);
-    } catch { /* keep current user */ }
+      try { localStorage.setItem('jobfinda_user', JSON.stringify(fresh)); } catch { /* ignore */ }
+    } catch { /* keep current user — a transient /me failure never logs out */ }
+  };
+
+  // Dynamic sidebar counts, loaded once per dashboard visit.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const next = {};
+      try {
+        const jobs = await api.getJobs({ limit: 50 });
+        next.jobs = (jobs.jobs || jobs || []).length;
+      } catch { /* leave count off */ }
+      try {
+        const h = await api.getHistory();
+        const apps = h.applications || h.history || h || [];
+        next.history = apps.filter((a) => a.status === 'submitted' || a.origin === 'scheduled' || a.scheduled).length;
+      } catch { /* leave count off */ }
+      try {
+        const a = await api.getAutomation();
+        const list = a.automations || a.schedules || a || [];
+        next.automationOn = list.some((s) => s.status === 'active');
+      } catch { /* leave count off */ }
+      try {
+        const c = await api.getCredits();
+        if (c.balance != null) next.credits = c.balance;
+      } catch { /* leave count off */ }
+      if (!cancelled) setCounts(next);
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  // "Credits purchased" banners above the active tab (up to 3 unread).
+  useEffect(() => {
+    api.getNotifications()
+      .then((data) => {
+        const list = data.notifications || data || [];
+        setBanners(list.filter((n) => !n.read_at && (/credit/i.test(`${n.type || ''} ${n.title || ''}`))).slice(0, 3));
+      })
+      .catch(() => {});
+  }, [tab]);
+
+  const dismissBanner = async (n) => {
+    setBanners((b) => b.filter((x) => x.id !== n.id));
+    try { await api.markNotificationRead(n.id); } catch { /* already dismissed locally */ }
+  };
+
+  const selectTab = (next) => {
+    setTab(next);
+    navigate(`/dashboard/${next === 'agent' ? '' : next}`, { replace: true });
   };
 
   const TabComponent = TABS[tab] || Chat;
+  const balance = liveUser?.credits ?? 0;
 
   return (
     <div className="dash">
-      <Sidebar user={liveUser} activeTab={tab} onSelect={setTab} />
+      <Sidebar user={liveUser} activeTab={tab} onSelect={selectTab} counts={{ ...counts, credits: counts.credits ?? balance }} />
       <div className="dash-main">
-        {/* Tab switcher (also the mobile switcher — the sidebar hides under 860px) */}
-        <div className="toolbar" style={{ marginBottom: 8 }}>
-          {Object.entries({ agent: 'Agent', jobs: 'Jobs', resume: 'Resume', applications: 'Applications', credits: 'Credits', automation: 'Automation', settings: 'Settings' }).map(([id, label]) => (
-            <button key={id} type="button" className={`chip ${tab === id ? 'selected' : ''}`} onClick={() => setTab(id)} style={{ display: 'inline-flex' }}>
-              {label}
-            </button>
-          ))}
-        </div>
+        {balance < 5 && (
+          <div className="low-balance" role="alert">
+            <strong>Your balance is {balance} credits</strong> — too low for a job application form (5 credits). Buy more credits to keep applying.
+            <button type="button" className="btn btn-sm" onClick={() => selectTab('credits')}>Top up credits</button>
+          </div>
+        )}
+        {banners.map((n) => (
+          <div key={n.id} className="purchase-banner" role="status">
+            <div>
+              <strong>{n.title || 'Credits purchased'}</strong>
+              {n.body ? <p className="small" style={{ margin: '2px 0 0' }}>{n.body}</p> : null}
+            </div>
+            <div className="banner-actions">
+              <button type="button" className="btn btn-outline btn-sm" onClick={() => selectTab('credits')}>View in Credits</button>
+              <button type="button" className="btn-ghost btn-sm" onClick={() => dismissBanner(n)}>Dismiss</button>
+            </div>
+          </div>
+        ))}
         <TabComponent
           user={liveUser}
           onApplied={refreshUser}
           refreshUser={refreshUser}
           onLogout={handleLogout}
+          onSelectTab={selectTab}
           guestQuery={location.state?.guestQuery}
         />
       </div>
+      {/* Mobile bottom tab bar — replaces the sidebar below lg. */}
+      <nav className="mobile-tabs" aria-label="Dashboard">
+        {DASH_TABS.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            className={tab === t.id ? 'active' : ''}
+            onClick={() => selectTab(t.id)}
+            aria-current={tab === t.id ? 'page' : undefined}
+          >
+            {t.short}
+          </button>
+        ))}
+      </nav>
     </div>
   );
 }

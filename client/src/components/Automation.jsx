@@ -3,9 +3,10 @@ import { api } from '../lib/api.js';
 
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
-// Automation — schedule daily job applications: days, time/timezone,
-// applications per day, saved search or profile, caps and minimum match.
-export default function Automation() {
+// Automation / Schedule (Muse v34) — status pill, three assurance boxes,
+// days/time/timezone/saved-search form. Defaults: 1 application/day,
+// max 5 credits/day, minimum match 60.
+export default function Automation({ user }) {
   const [schedules, setSchedules] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -14,16 +15,16 @@ export default function Automation() {
     days: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
     time: '09:00',
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/New_York',
-    applicationsPerDay: 3,
+    applicationsPerDay: 1,
     savedSearch: '',
-    maxCreditsPerDay: 15,
-    minMatch: 80,
+    maxCreditsPerDay: 5,
+    minMatch: 60,
   });
   const [busy, setBusy] = useState(false);
 
   const load = () => {
     api.getAutomation()
-      .then((data) => setSchedules(data.automation || data.schedules || data || []))
+      .then((data) => setSchedules(data.automations || data.schedules || data || []))
       .catch((err) => setError(err.message || 'Could not load automation schedules.'))
       .finally(() => setLoading(false));
   };
@@ -45,7 +46,15 @@ export default function Automation() {
     setError('');
     setNotice('');
     try {
-      await api.saveAutomation(form);
+      await api.saveAutomation({
+        days: form.days,
+        timeOfDay: form.time,
+        timezone: form.timezone,
+        applicationsPerDay: form.applicationsPerDay,
+        maxCreditsPerDay: form.maxCreditsPerDay,
+        minMatch: form.minMatch,
+        savedSearch: form.savedSearch ? { query: form.savedSearch } : {},
+      });
       setNotice('✓ Automation schedule saved. Jobfinda will prepare applications on your schedule, within your caps — and never applies to the same job twice.');
       load();
     } catch (err) {
@@ -66,20 +75,41 @@ export default function Automation() {
     }
   };
 
+  if (!user) {
+    return (
+      <div>
+        <h1>Automation / Schedule</h1>
+        <p className="muted">Schedule daily job applications and let Jobfinda work for you.</p>
+        <div className="card">
+          <p>Create a free account to set up automation — you get 15 free credits on signup.</p>
+          <a className="btn" href="/signup">Create free account</a>
+        </div>
+      </div>
+    );
+  }
+
+  const active = schedules.find((s) => s.status === 'active');
+  const statusLabel = schedules.length === 0 ? 'Not set up' : active ? 'Active' : schedules[0].status === 'paused' ? 'Paused' : schedules[0].status || 'Not set up';
+
   return (
     <div>
-      <h1>Automation</h1>
-      <p className="muted">
-        Schedule daily job applications and let Jobfinda work for you. A checker prepares
-        applications within your caps, respecting your dealbreakers and credits — and never
-        applies to the same job twice.
+      <h1>Automation / Schedule</h1>
+      <p className="muted" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+        Schedule daily job applications and let Jobfinda work for you.
+        <span className={`pill ${statusLabel === 'Active' ? 'pill-green' : 'pill-grey'}`}>{statusLabel}</span>
       </p>
 
       {notice && <div className="success">{notice}</div>}
       {error && <div className="error">{error}</div>}
 
+      <div className="grid-3" style={{ marginBottom: 20 }}>
+        <div className="card assurance"><strong>Never twice</strong><p className="small muted" style={{ margin: '4px 0 0' }}>A job you already applied to is always skipped.</p></div>
+        <div className="card assurance"><strong>Your rules</strong><p className="small muted" style={{ margin: '4px 0 0' }}>Dealbreakers and minimum match are respected.</p></div>
+        <div className="card assurance"><strong>Credits safe</strong><p className="small muted" style={{ margin: '4px 0 0' }}>Stops at your daily cap, and below 5 credits.</p></div>
+      </div>
+
       <div className="card" style={{ marginBottom: 20 }}>
-        <h3>New schedule</h3>
+        <h3>{schedules.length ? 'Update schedule' : 'New schedule'}</h3>
         <form onSubmit={save}>
           <div className="field">
             <label>Days</label>
@@ -118,7 +148,7 @@ export default function Automation() {
               <input id="auto-min-match" type="number" min={0} max={100} value={form.minMatch} onChange={(e) => set('minMatch', Number(e.target.value))} required />
             </div>
             <div className="field">
-              <label htmlFor="auto-search">Saved search / profile preferences</label>
+              <label htmlFor="auto-search">Saved search / preferences</label>
               <input id="auto-search" type="text" value={form.savedSearch} onChange={(e) => set('savedSearch', e.target.value)} placeholder="e.g. Registered Nurse, New York, full-time" />
             </div>
           </div>
@@ -136,10 +166,10 @@ export default function Automation() {
           <div key={s.id} className="card" style={{ marginBottom: 12 }}>
             <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
               <div style={{ flex: '1 1 220px' }}>
-                <strong>{(s.days || []).join(', ')} at {s.time} {s.timezone ? `(${s.timezone})` : ''}</strong>
+                <strong>{(s.days || []).join(', ')} at {s.timeOfDay || s.time} {s.timezone ? `(${s.timezone})` : ''}</strong>
                 <p className="small muted" style={{ margin: '4px 0 0' }}>
                   {s.applicationsPerDay} applications/day · max {s.maxCreditsPerDay} credits/day ·
-                  min {s.minMatch}% match {s.savedSearch ? `· “${s.savedSearch}”` : ''}
+                  min {s.minMatch}% match {s.savedSearch?.query ? `· “${s.savedSearch.query}”` : ''}
                 </p>
                 <span className={`pill ${s.status === 'paused' ? 'pill-amber' : 'pill-green'}`}>{s.status || 'Active'}</span>
               </div>

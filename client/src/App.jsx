@@ -12,6 +12,16 @@ import { api, getToken, setToken } from './lib/api.js';
 
 export const AuthContext = React.createContext(null);
 
+const CACHED_USER_KEY = 'jobfinda_user';
+
+function loadCachedUser() {
+  try {
+    return JSON.parse(localStorage.getItem(CACHED_USER_KEY) || 'null');
+  } catch {
+    return null;
+  }
+}
+
 function Footer() {
   return (
     <footer className="footer">
@@ -28,32 +38,78 @@ function Footer() {
 }
 
 export default function App() {
-  const [user, setUser] = useState(null);
+  const [user, setUser] = useState(() => (getToken() ? loadCachedUser() : null));
   const [authChecked, setAuthChecked] = useState(false);
   const navigate = useNavigate();
 
-  // Restore the session silently if a token exists. A single rejected token
-  // never forces a logout here — the user stays signed in until they choose
-  // Log out or the server says the session is gone.
+  // Resilient session restore.
+  //
+  // The 1-minute logout (2026-12-12): after login the user stayed signed in
+  // until the page remounted (~1 min in, in the embedded webview), then App
+  // called api.me() — which pointed at a nonexistent /api/me endpoint, so it
+  // always failed — and user stayed null, so /dashboard redirected to /login.
+  // Two fixes: (1) api.me() now calls the real /api/auth/me endpoint, and
+  // (2) restore is optimistic + retried: the last known user is shown from
+  // localStorage immediately, /me is retried on transient failure, and the
+  // session is only cleared when the server explicitly says it is invalid or
+  // expired (401 "invalid or expired session" / "account unavailable") or the
+  // token is gone. A network blip, a 429 or a server restart never logs
+  // anyone out. Only 12h of inactivity or explicit Log out ends a session.
   useEffect(() => {
     if (!getToken()) {
       setAuthChecked(true);
       return;
     }
-    api.me()
-      .then((data) => setUser(data.user || data))
-      .catch(() => { /* keep guest state; do not force logout */ })
-      .finally(() => setAuthChecked(true));
+    let cancelled = false;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const restore = async () => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const data = await api.me();
+          if (cancelled) return;
+          const fresh = data.user || data;
+          setUser(fresh);
+          try { localStorage.setItem(CACHED_USER_KEY, JSON.stringify(fresh)); } catch { /* ignore */ }
+          setAuthChecked(true);
+          return;
+        } catch (err) {
+          if (cancelled) return;
+          const gone = err && err.status === 401 &&
+            /invalid or expired session|account unavailable|invalid credentials/i.test(err.message || '');
+          if (gone) {
+            // The server explicitly ended this session — clear it and stick.
+            setToken(null);
+            try { localStorage.removeItem(CACHED_USER_KEY); } catch { /* ignore */ }
+            setUser(null);
+            setAuthChecked(true);
+            return;
+          }
+          // Transient failure (network, 429, 5xx, server restarting): keep
+          // the cached user visible and retry. Never drop to login for this.
+          if (attempt < 2) await sleep(1500 * (attempt + 1));
+        }
+      }
+      // Still no answer from the server, but the token is not known-bad:
+      // stay signed in with the cached user. The next navigation / refresh
+      // will verify again.
+      setAuthChecked(true);
+    };
+    restore();
+    return () => { cancelled = true; };
   }, []);
 
   const handleAuth = (data) => {
     if (data?.token) setToken(data.token);
-    if (data?.user) setUser(data.user);
+    if (data?.user) {
+      setUser(data.user);
+      try { localStorage.setItem(CACHED_USER_KEY, JSON.stringify(data.user)); } catch { /* ignore */ }
+    }
   };
 
   const handleLogout = async () => {
     try { await api.logout(); } catch { /* ignore */ }
     setToken(null);
+    try { localStorage.removeItem(CACHED_USER_KEY); } catch { /* ignore */ }
     setUser(null);
     navigate('/');
   };

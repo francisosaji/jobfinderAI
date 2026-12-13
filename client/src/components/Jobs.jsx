@@ -11,29 +11,42 @@ const CREDITS_PER_APPLICATION = 5;
 
 // Fallback sample jobs shown only if the API is unreachable — clearly marked.
 const FALLBACK_JOBS = [
-  { id: 'sample-1', title: 'Registered Nurse — ICU', company: 'Mercy General Hospital', location: 'New York, NY', source: 'Indeed', match: 96, salary: '$85k–$105k', type: 'Full-time', needsOwnAccount: false },
-  { id: 'sample-2', title: 'Registered Nurse — Emergency', company: 'St. Mary Medical Center', location: 'Brooklyn, NY', source: 'LinkedIn', match: 91, salary: '$82k–$100k', type: 'Full-time', needsOwnAccount: true },
-  { id: 'sample-3', title: 'Registered Nurse — Pediatrics', company: 'City Children’s Hospital', location: 'Queens, NY', source: 'ZipRecruiter', match: 88, salary: '$80k–$98k', type: 'Full-time', needsOwnAccount: false },
+  { id: 'sample-1', title: 'Registered Nurse — ICU', company: 'Mercy General Hospital', location: 'New York, NY', source: 'Indeed', matchScore: 96, salaryMin: 85000, salaryMax: 105000, workType: 'Full-time', applyType: 'company' },
+  { id: 'sample-2', title: 'Registered Nurse — Emergency', company: 'St. Mary Medical Center', location: 'Brooklyn, NY', source: 'LinkedIn', matchScore: 91, salaryMin: 82000, salaryMax: 100000, workType: 'Full-time', applyType: 'board' },
+  { id: 'sample-3', title: 'Registered Nurse — Pediatrics', company: 'City Children’s Hospital', location: 'Queens, NY', source: 'ZipRecruiter', matchScore: 88, salaryMin: 80000, salaryMax: 98000, workType: 'Full-time', applyType: 'company' },
 ];
 
+function salary(job) {
+  if (job.salaryMin != null || job.salaryMax != null) {
+    const fmt = (n) => `$${Math.round(n / 1000)}k`;
+    return `${job.salaryMin != null ? fmt(job.salaryMin) : ''}${job.salaryMin != null && job.salaryMax != null ? '–' : ''}${job.salaryMax != null ? fmt(job.salaryMax) : ''}`;
+  }
+  return job.salary || '';
+}
+
 export default function Jobs({ user, onApplied }) {
-  const [query, setQuery] = useState('');
+  const [title, setTitle] = useState('');
+  const [location, setLocation] = useState('');
+  const [workType, setWorkType] = useState('Any');
+  const [keywords, setKeywords] = useState('');
   const [jobs, setJobs] = useState([]);
   const [selected, setSelected] = useState(new Set());
+  const [saved, setSaved] = useState(new Set());
   const [activeBoards, setActiveBoards] = useState(new Set(BOARDS));
+  const [filter, setFilter] = useState('all');
+  const [boardFilter, setBoardFilter] = useState('All boards');
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [confirming, setConfirming] = useState(false);
   const [usingFallback, setUsingFallback] = useState(false);
 
-  const load = async (q = '') => {
+  const load = async (params = {}) => {
     setLoading(true);
     setError('');
     try {
-      const data = await api.getJobs(q);
-      const list = data.jobs || data || [];
-      setJobs(list);
+      const data = await api.getJobs(params);
+      setJobs(data.jobs || data || []);
       setUsingFallback(false);
     } catch {
       setJobs(FALLBACK_JOBS);
@@ -45,7 +58,16 @@ export default function Jobs({ user, onApplied }) {
 
   useEffect(() => { load(); }, []);
 
-  const visible = jobs.filter((j) => activeBoards.has(j.source || j.board || 'Company pages'));
+  const scan = (e) => {
+    e.preventDefault();
+    const query = [title, keywords].filter(Boolean).join(' ');
+    load({ query, location, workType: workType === 'Any' ? undefined : workType });
+  };
+
+  const visible = jobs
+    .filter((j) => activeBoards.has(j.source || 'Company pages'))
+    .filter((j) => boardFilter === 'All boards' || (j.source || 'Company pages') === boardFilter)
+    .filter((j) => (filter === 'strong' ? (j.matchScore ?? j.match ?? 0) >= 70 : filter === 'saved' ? saved.has(j.id) : true));
 
   const toggle = (id) => {
     setSelected((prev) => {
@@ -57,7 +79,7 @@ export default function Jobs({ user, onApplied }) {
   };
 
   const selectAll = () => {
-    if (selected.size === visible.length) setSelected(new Set());
+    if (selected.size >= Math.min(visible.length, MAX_BULK) && visible.length > 0) setSelected(new Set());
     else setSelected(new Set(visible.slice(0, MAX_BULK).map((j) => j.id)));
   };
 
@@ -67,7 +89,10 @@ export default function Jobs({ user, onApplied }) {
     setError('');
     try {
       const data = await api.apply(ids);
-      setNotice(`✓ ${data.submitted?.length ?? ids.length} application(s) submitted. ${(data.submitted?.length ?? ids.length) * CREDITS_PER_APPLICATION} credits used — one confirmation email per submitted job.`);
+      const results = data.results || [];
+      const submitted = results.filter((r) => r.status === 'submitted').length;
+      const needsAccount = results.filter((r) => r.status === 'needs_account').length;
+      setNotice(`✓ ${submitted} application(s) submitted${needsAccount ? `, ${needsAccount} need your own board account` : ''}. ${submitted * CREDITS_PER_APPLICATION} credits used — one confirmation email per submitted job.`);
       setSelected(new Set());
       setConfirming(false);
       saveGuestState({ lastApplied: ids });
@@ -79,72 +104,92 @@ export default function Jobs({ user, onApplied }) {
   };
 
   const selectedJobs = visible.filter((j) => selected.has(j.id));
-  const needsAccount = selectedJobs.filter((j) => j.needsOwnAccount);
-  const autoJobs = selectedJobs.filter((j) => !j.needsOwnAccount);
+  const needsAccount = selectedJobs.filter((j) => (j.applyType || '') === 'board');
+  const autoJobs = selectedJobs.filter((j) => (j.applyType || '') !== 'board');
 
   return (
     <div>
-      <h1>Matched jobs</h1>
-      <p className="muted">Scouted across every major board. Duplicates across boards are merged into one listing.</p>
-
-      <form
-        className="toolbar"
-        onSubmit={(e) => { e.preventDefault(); load(query); }}
-      >
-        <input
-          type="text"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search jobs — title, company or keyword"
-          aria-label="Search jobs"
-          style={{ flex: '1 1 220px', padding: '11px 14px', border: '1.5px solid var(--border)', borderRadius: 999 }}
-        />
-        <button type="submit" className="btn btn-sm" disabled={loading}>{loading ? 'Scanning…' : 'Scan boards'}</button>
-        <button
-          type="button"
-          className="btn btn-outline btn-sm"
-          onClick={async () => {
-            setLoading(true);
-            try { await api.scanJobs({ query }); await load(query); }
-            catch { await load(query); }
-            finally { setLoading(false); }
-          }}
-        >
-          Rescan all boards
-        </button>
-      </form>
-
-      <div className="chip-row" style={{ marginBottom: 16 }} role="group" aria-label="Job boards">
-        {BOARDS.map((board) => (
-          <button
-            key={board}
-            type="button"
-            className={`chip ${activeBoards.has(board) ? 'selected' : ''}`}
-            onClick={() => setActiveBoards((prev) => {
-              const next = new Set(prev);
-              if (next.has(board)) next.delete(board);
-              else next.add(board);
-              return next;
-            })}
-          >
-            {board}
-          </button>
-        ))}
+      <h1>Scan all the job boards</h1>
+      <div className="card" style={{ marginBottom: 24 }}>
+        <div className="chip-row" style={{ marginBottom: 16 }} role="group" aria-label="Job boards">
+          {BOARDS.map((board) => (
+            <button
+              key={board}
+              type="button"
+              className={`chip ${activeBoards.has(board) ? 'selected' : ''}`}
+              onClick={() => setActiveBoards((prev) => {
+                const next = new Set(prev);
+                if (next.has(board)) next.delete(board);
+                else next.add(board);
+                return next;
+              })}
+            >
+              {board}
+            </button>
+          ))}
+          <span className="small muted" style={{ alignSelf: 'center' }}>+ company career pages</span>
+        </div>
+        <form onSubmit={scan}>
+          <div className="grid-2">
+            <div className="field">
+              <label htmlFor="jobs-title">Job title / role</label>
+              <input id="jobs-title" type="text" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Registered Nurse" />
+            </div>
+            <div className="field">
+              <label htmlFor="jobs-location">Location</label>
+              <input id="jobs-location" type="text" value={location} onChange={(e) => setLocation(e.target.value)} placeholder="City, state, or Remote" />
+            </div>
+            <div className="field">
+              <label htmlFor="jobs-worktype">Work type</label>
+              <select id="jobs-worktype" value={workType} onChange={(e) => setWorkType(e.target.value)}>
+                <option>Any</option><option>Remote</option><option>Hybrid</option><option>On-site</option>
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor="jobs-keywords">Keywords</label>
+              <input id="jobs-keywords" type="text" value={keywords} onChange={(e) => setKeywords(e.target.value)} placeholder="e.g. ICU, night shift" />
+            </div>
+          </div>
+          <button type="submit" className="btn" disabled={loading}>{loading ? 'Scanning…' : 'Scan for jobs'}</button>
+        </form>
       </div>
 
+      <h2>Matching jobs</h2>
       {usingFallback && (
         <div className="success" style={{ marginBottom: 16 }}>
-          Showing sample jobs — the live board scan is unavailable right now. Try “Rescan all boards” again in a moment.
+          Showing sample jobs — the live board scan is unavailable right now. Try “Scan for jobs” again in a moment.
         </div>
       )}
       {notice && <div className="success">{notice}</div>}
       {error && <div className="error">{error}</div>}
 
       <div className="toolbar">
-        <button type="button" className="btn btn-outline btn-sm" onClick={selectAll}>
-          {selected.size === visible.length && visible.length > 0 ? 'Deselect all' : 'Select all'}
-        </button>
-        <span className="small muted">{selected.size} selected · up to {MAX_BULK} at a time · {CREDITS_PER_APPLICATION} credits each</span>
+        <button type="button" className={`chip ${filter === 'all' ? 'selected' : ''}`} onClick={() => setFilter('all')}>All</button>
+        <button type="button" className={`chip ${filter === 'strong' ? 'selected' : ''}`} onClick={() => setFilter('strong')}>Strong matches 70%+</button>
+        <button type="button" className={`chip ${filter === 'saved' ? 'selected' : ''}`} onClick={() => setFilter('saved')}>Saved</button>
+        <select
+          value={boardFilter}
+          onChange={(e) => setBoardFilter(e.target.value)}
+          aria-label="Board"
+          style={{ padding: '7px 12px', border: '1.5px solid var(--border)', borderRadius: 999, background: '#fff', fontWeight: 600, color: 'var(--navy)' }}
+        >
+          <option>All boards</option>
+          {BOARDS.map((b) => <option key={b}>{b}</option>)}
+        </select>
+      </div>
+
+      <div className="toolbar bulk-bar">
+        <label style={{ display: 'inline-flex', gap: 8, alignItems: 'center', fontWeight: 600, color: 'var(--navy)' }}>
+          <input
+            type="checkbox"
+            checked={visible.length > 0 && selected.size >= Math.min(visible.length, MAX_BULK)}
+            onChange={selectAll}
+            aria-label="Select all"
+          />
+          Select all
+        </label>
+        <span className="small muted">{selected.size} of up to {MAX_BULK} selected</span>
+        <button type="button" className="btn-ghost btn-sm" disabled={selected.size === 0} onClick={() => setSelected(new Set())}>Clear selection</button>
         <span className="spacer" />
         <button
           type="button"
@@ -183,35 +228,50 @@ export default function Jobs({ user, onApplied }) {
       {loading && jobs.length === 0 ? (
         <p className="muted">Scanning LinkedIn, Indeed, ZipRecruiter and more…</p>
       ) : visible.length === 0 ? (
-        <p className="muted">No jobs match the selected boards. Try a different search or enable more boards.</p>
+        <p className="muted">No jobs here yet</p>
       ) : (
-        visible.map((job) => (
-          <div key={job.id} className="job-row">
-            <input
-              type="checkbox"
-              checked={selected.has(job.id)}
-              onChange={() => toggle(job.id)}
-              aria-label={`Select ${job.title} at ${job.company}`}
-            />
-            <div className="job-meta">
-              <strong>{job.title}</strong>
-              <span className="small muted">{job.company} · {job.location} · {job.type || ''}</span>
-              <div style={{ marginTop: 6, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                <span className="pill pill-green">{job.match ?? 90}% match</span>
-                <span className="pill">{job.source || job.board || 'Company pages'}</span>
-                {job.salary && <span className="pill pill-grey">{job.salary}</span>}
-                {job.needsOwnAccount && <span className="pill pill-amber">Needs your board account</span>}
+        visible.map((job) => {
+          const match = job.matchScore ?? job.match ?? 90;
+          return (
+            <div key={job.id} className="job-row">
+              <input
+                type="checkbox"
+                checked={selected.has(job.id)}
+                onChange={() => toggle(job.id)}
+                aria-label={`Select ${job.title} at ${job.company}`}
+              />
+              <div className="job-meta">
+                <strong>{job.title}</strong>
+                <span className="small muted">{job.company} · {job.location} · {job.workType || job.type || ''}</span>
+                <div style={{ marginTop: 6, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <span className="pill pill-green">{match}% match</span>
+                  <span className="pill">{job.source || job.board || 'Company pages'}</span>
+                  {salary(job) && <span className="pill pill-grey">{salary(job)}</span>}
+                  {(job.applyType || '') === 'board' && <span className="pill pill-amber">Needs your board account</span>}
+                </div>
               </div>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={() => setSaved((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(job.id)) next.delete(job.id);
+                  else next.add(job.id);
+                  return next;
+                })}
+              >
+                {saved.has(job.id) ? 'Saved ✓' : 'Save'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => { setSelected(new Set([job.id])); setConfirming(true); }}
+              >
+                Apply
+              </button>
             </div>
-            <button
-              type="button"
-              className="btn btn-outline btn-sm"
-              onClick={() => { setSelected(new Set([job.id])); setConfirming(true); }}
-            >
-              Apply
-            </button>
-          </div>
-        ))
+          );
+        })
       )}
     </div>
   );

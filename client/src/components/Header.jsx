@@ -45,7 +45,13 @@ export default function Header({ user, onLogout }) {
               <button type="button" className="pill" onClick={() => navigate('/dashboard/credits')} title="Credit balance — top up">
                 ⚡ {user.credits ?? 0} credits · Top up
               </button>
-              <Link to="/dashboard/settings">Settings</Link>
+              <button
+                type="button"
+                aria-label={user.role === 'super_admin' ? 'Settings — Super Admin' : 'Settings'}
+                onClick={() => navigate('/dashboard/settings')}
+              >
+                Settings{user.role === 'super_admin' ? ' · Super Admin' : ''}
+              </button>
               <button type="button" onClick={onLogout}>Log out</button>
             </>
           ) : (
@@ -74,7 +80,9 @@ export default function Header({ user, onLogout }) {
             <button type="button" onClick={() => { close(); navigate('/dashboard/credits'); }}>
               ⚡ {user.credits ?? 0} credits · Top up
             </button>
-            <Link to="/dashboard/settings" onClick={close}>Settings</Link>
+            <button type="button" onClick={() => { close(); navigate('/dashboard/settings'); }}>
+              Settings{user.role === 'super_admin' ? ' · Super Admin' : ''}
+            </button>
             <button type="button" onClick={() => { close(); onLogout(); }}>Log out</button>
           </>
         ) : (

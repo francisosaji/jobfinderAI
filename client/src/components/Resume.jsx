@@ -1,16 +1,61 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api.js';
 
-// Resume Studio — downloads are PDF or Word (.docx) only. Never text.
+// Resume Studio (Muse v34) — two columns: left "Your resume" card + "Tailor
+// for a job type" form; right "Tailored versions" list. Downloads are PDF or
+// Word (.docx) only. Never text.
+const ACCEPTED = '.pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
 export default function Resume({ user }) {
+  const [resumes, setResumes] = useState([]);
+  const [tailored, setTailored] = useState([]);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  const [targetRole, setTargetRole] = useState('');
+  const [emphasis, setEmphasis] = useState('');
+  const [tailoring, setTailoring] = useState(false);
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasteText, setPasteText] = useState('');
+  const fileRef = useRef(null);
+
+  const load = () => {
+    api.getResumes()
+      .then((data) => {
+        const list = data.resumes || data || [];
+        setResumes(list);
+        setTailored(list.filter((r) => r.tailored_for_job_id || r.tailoredForJobId).map((r) => ({
+          id: r.id, name: r.original_name || r.originalName, tailoredFor: r.tailored_for_job_id || r.tailoredForJobId,
+        })));
+      })
+      .catch(() => { /* keep empty state */ });
+  };
+
+  useEffect(() => { load(); }, []);
+
+  const latest = resumes[0] || null;
+
+  const upload = async (file) => {
+    if (!file) return;
+    setNotice('');
+    setError('');
+    try {
+      const data = await api.uploadResume(file);
+      setNotice(`✓ Resume uploaded: ${data.resume?.originalName || file.name}.`);
+      load();
+    } catch (err) {
+      setError(err.message || 'Resume upload failed. Please try a PDF or Word file.');
+    }
+  };
 
   const download = async (format) => {
     setNotice('');
     setError('');
+    if (!latest) {
+      setError('Upload a resume first, then download it as PDF or Word.');
+      return;
+    }
     try {
-      const url = api.resumeDownloadUrl(format);
+      const url = api.resumeDownloadUrl(latest.id, format);
       const res = await fetch(url, {
         headers: { Authorization: `Bearer ${localStorage.getItem('jobfinda_token') || ''}` },
       });
@@ -29,6 +74,37 @@ export default function Resume({ user }) {
     }
   };
 
+  const tailor = async (e) => {
+    e.preventDefault();
+    setNotice('');
+    setError('');
+    if (!latest) {
+      setError('Upload a resume first, then tailor it for a job type.');
+      return;
+    }
+    if (!targetRole.trim()) {
+      setError('Enter a target role to tailor for.');
+      return;
+    }
+    setTailoring(true);
+    try {
+      const found = await api.getJobs({ query: targetRole.trim(), limit: 1 });
+      const job = (found.jobs || [])[0];
+      if (!job) {
+        setError(`No matching job found for “${targetRole.trim()}” yet — try scanning for jobs first, then tailor again.`);
+        return;
+      }
+      const data = await api.tailorResume(latest.id, job.id);
+      setTailored((t) => [{ id: latest.id, name: latest.original_name || latest.originalName, tailoredFor: job.id, jobTitle: job.title, company: job.company, text: data.resume?.tailoredText || '' }, ...t]);
+      setNotice(`✓ Resume tailored for ${job.title} at ${job.company}${emphasis ? `, emphasizing: ${emphasis}` : ''}.`);
+      load();
+    } catch (err) {
+      setError(err.message || 'Tailoring failed. Please try again.');
+    } finally {
+      setTailoring(false);
+    }
+  };
+
   return (
     <div>
       <h1>Resume Studio</h1>
@@ -40,28 +116,99 @@ export default function Resume({ user }) {
       {notice && <div className="success">{notice}</div>}
       {error && <div className="error">{error}</div>}
 
-      <div className="grid-2">
-        <div className="card">
-          <h3>Your resume</h3>
-          <p className="small muted">
-            Upload your resume in the Agent tab (PDF or Word). Jobfinda tailors a copy for
-            every application — reordering experience, matching keywords and sharpening
-            your summary for that specific posting.
-          </p>
-          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-            <button type="button" className="btn" onClick={() => download('pdf')}>⬇ Download as PDF</button>
-            <button type="button" className="btn btn-outline" onClick={() => download('docx')}>⬇ Download as Word (.docx)</button>
+      <div className="grid-2" style={{ alignItems: 'start' }}>
+        <div>
+          <div className="card" style={{ marginBottom: 20 }}>
+            <h3>Your resume</h3>
+            {latest ? (
+              <>
+                <p style={{ marginBottom: 4 }}><strong>📄 {latest.original_name || latest.originalName}</strong></p>
+                <p className="small muted">
+                  Uploaded {latest.created_at ? new Date(latest.created_at).toLocaleDateString() : ''}
+                  {latest.size_bytes ? ` · ${Math.round(latest.size_bytes / 1024)} KB` : ''}
+                </p>
+              </>
+            ) : (
+              <p className="small muted">No resume uploaded yet. Upload one and Jobfinda will tailor a copy for every application.</p>
+            )}
+            <input
+              ref={fileRef}
+              type="file"
+              accept={ACCEPTED}
+              style={{ display: 'none' }}
+              onChange={(e) => upload(e.target.files?.[0])}
+            />
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+              <button type="button" className="btn btn-sm" onClick={() => fileRef.current?.click()}>
+                {latest ? 'Replace resume' : 'Upload resume (Word / PDF)'}
+              </button>
+              <button type="button" className="btn btn-outline btn-sm" onClick={() => setPasteOpen((v) => !v)}>
+                Paste text instead
+              </button>
+            </div>
+            {pasteOpen && (
+              <div style={{ marginTop: 12 }}>
+                <textarea
+                  rows={5}
+                  value={pasteText}
+                  onChange={(e) => setPasteText(e.target.value)}
+                  placeholder="Paste your resume text here…"
+                  style={{ width: '100%', padding: '12px 14px', border: '1.5px solid var(--border)', borderRadius: 10 }}
+                />
+                <p className="small muted">Pasted text is saved on this device and used by the agent when tailoring — upload a Word/PDF file for the full resume.</p>
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  onClick={() => {
+                    try { localStorage.setItem('jobfinda_pasted_resume', pasteText); } catch { /* ignore */ }
+                    setNotice('✓ Pasted resume text saved on this device.');
+                    setPasteOpen(false);
+                  }}
+                >
+                  Save pasted text
+                </button>
+              </div>
+            )}
+            <p className="small muted" style={{ marginTop: 12, marginBottom: 0 }}>
+              Accepted formats: MS Word (.doc / .docx), PDF. Your original resume is never overwritten — each application keeps its own tailored copy.
+            </p>
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 16 }}>
+              <button type="button" className="btn btn-outline btn-sm" onClick={() => download('pdf')}>⬇ Download as PDF</button>
+              <button type="button" className="btn btn-outline btn-sm" onClick={() => download('docx')}>⬇ Download as Word (.docx)</button>
+            </div>
+          </div>
+
+          <div className="card">
+            <h3>Tailor for a job type</h3>
+            <form onSubmit={tailor}>
+              <div className="field">
+                <label htmlFor="tailor-role">Target role</label>
+                <input id="tailor-role" type="text" value={targetRole} onChange={(e) => setTargetRole(e.target.value)} placeholder="e.g. Registered Nurse" />
+              </div>
+              <div className="field">
+                <label htmlFor="tailor-emphasis">Anything to emphasize? (optional)</label>
+                <input id="tailor-emphasis" type="text" value={emphasis} onChange={(e) => setEmphasis(e.target.value)} placeholder="e.g. ICU experience, night shifts" />
+              </div>
+              <button type="submit" className="btn" disabled={tailoring}>{tailoring ? 'Tailoring…' : 'Tailor my resume'}</button>
+            </form>
           </div>
         </div>
 
         <div className="card">
-          <h3>What tailoring does</h3>
-          <ul className="small" style={{ paddingLeft: 18, margin: 0 }}>
-            <li>Moves your most relevant experience to the top for each role.</li>
-            <li>Matches keywords from the job posting.</li>
-            <li>Rewrites your summary for the specific employer.</li>
-            <li>Your original resume is never overwritten — each application keeps its own tailored copy.</li>
-          </ul>
+          <h3>Tailored versions</h3>
+          {tailored.length === 0 ? (
+            <p className="small muted">No tailored resumes yet</p>
+          ) : (
+            tailored.map((t, i) => (
+              <div key={`${t.id}-${i}`} style={{ borderBottom: '1px solid var(--border)', padding: '10px 0' }}>
+                <strong>{t.name || 'Resume'}</strong>
+                <p className="small muted" style={{ margin: '2px 0 0' }}>
+                  Tailored for {t.jobTitle ? `${t.jobTitle}${t.company ? ` at ${t.company}` : ''}` : 'a job'}
+                </p>
+                {t.text && <p className="small" style={{ margin: '8px 0 0', whiteSpace: 'pre-wrap' }}>{t.text.slice(0, 400)}{t.text.length > 400 ? '…' : ''}</p>}
+              </div>
+            ))
+          )}
         </div>
       </div>
     </div>

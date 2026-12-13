@@ -2,6 +2,11 @@
 // Token is kept in memory and mirrored to localStorage so a session can be
 // restored after a refresh. Sessions live server-side; a single rejected
 // token never logs the user out — callers decide what to do on 401.
+//
+// Paths here match the server routes in server/src/routes.js exactly
+// (e.g. /auth/me, /agent/chat, /applications, /resumes, /automations,
+// /stripe/checkout) — do not "simplify" them back to /me, /chat/message,
+// /history, /credits/checkout or /automation.
 const API_BASE = import.meta.env.VITE_API_URL || '';
 
 let token = localStorage.getItem('jobfinda_token') || null;
@@ -66,48 +71,78 @@ export const api = {
   // Auth
   signup: (payload) => request('/auth/signup', { method: 'POST', body: { ...payload, guestState: getGuestState() } }),
   login: (payload) => request('/auth/login', { method: 'POST', body: { ...payload, guestState: getGuestState() } }),
-  forgot: (email) => request('/auth/forgot', { method: 'POST', body: { email } }),
-  reset: (payload) => request('/auth/reset', { method: 'POST', body: payload }),
+  forgot: (email) => request('/auth/forgot-password', { method: 'POST', body: { email } }),
+  reset: (payload) => request('/auth/reset-password', { method: 'POST', body: payload }),
   logout: () => request('/auth/logout', { method: 'POST' }),
-  me: () => request('/me'),
+  me: () => request('/auth/me'),
+  updateProfile: (payload) => request('/profile', { method: 'PUT', body: payload }),
 
   // Agent chat
-  chatMessage: (payload) => request('/chat/message', { method: 'POST', body: payload }),
+  chatMessage: (payload) => request('/agent/chat', { method: 'POST', body: { message: payload.message } }),
 
   // Resume
   uploadResume: (file) => {
     const form = new FormData();
     form.append('resume', file);
-    return request('/resume/upload', { method: 'POST', body: form, isForm: true });
+    return request('/resumes/upload', { method: 'POST', body: form, isForm: true });
   },
-  resumeDownloadUrl: (format) => `${API_BASE}/api/resume/download?format=${format}`,
+  getResumes: () => request('/resumes'),
+  tailorResume: (resumeId, jobId) => request(`/resumes/${resumeId}/tailor`, { method: 'POST', body: { jobId } }),
+  resumeDownloadUrl: (resumeId, format) => `${API_BASE}/api/resumes/${resumeId}/download?format=${format}`,
 
-  // Jobs
-  getJobs: (query = '') => request(`/jobs?query=${encodeURIComponent(query)}`),
-  scanJobs: (payload) => request('/jobs/scan', { method: 'POST', body: payload }),
+  // Jobs — server scans when q/location/workType are present.
+  getJobs: (params = {}) => {
+    const q = new URLSearchParams();
+    if (params.query) q.set('q', params.query);
+    if (params.location) q.set('location', params.location);
+    if (params.workType) q.set('workType', params.workType);
+    if (params.minMatch != null) q.set('minMatch', String(params.minMatch));
+    if (params.source) q.set('source', params.source);
+    if (params.limit != null) q.set('limit', String(params.limit));
+    const s = q.toString();
+    return request(`/jobs${s ? `?${s}` : ''}`);
+  },
+  scanJobs: (params = {}) => api.getJobs(params),
 
-  // Applications
-  apply: (jobIds) => request('/apply', { method: 'POST', body: { jobIds } }),
-  getHistory: () => request('/history'),
+  // Applications / Job History
+  apply: (jobIds) => request('/applications/bulk', { method: 'POST', body: { jobIds } }),
+  getHistory: () => request('/applications'),
+  setApplicationStage: (id, stage) => request(`/applications/${id}/stage`, { method: 'PUT', body: { stage } }),
 
-  // Credits
+  // Credits & Stripe
   getCredits: () => request('/credits'),
-  checkout: (pack) => request('/credits/checkout', { method: 'POST', body: { pack } }),
-  verifyCheckout: (payload) => request('/credits/verify', { method: 'POST', body: payload }),
+  checkout: (pack) => request('/stripe/checkout', { method: 'POST', body: { pack } }),
+  verifyCheckout: (sessionId) => request(`/stripe/verify?sessionId=${encodeURIComponent(sessionId)}`),
+  getPayments: () => request('/payments'),
+  getEmails: () => request('/emails'),
 
   // Notifications
   getNotifications: () => request('/notifications'),
+  markNotificationRead: (id) => request(`/notifications/${id}/read`, { method: 'POST' }),
 
   // Automation
-  getAutomation: () => request('/automation'),
-  saveAutomation: (payload) => request('/automation', { method: 'POST', body: payload }),
-  automationAction: (id, action) => request(`/automation/${id}/${action}`, { method: 'POST' }),
+  getAutomation: () => request('/automations'),
+  saveAutomation: (payload) => request('/automations', { method: 'POST', body: payload }),
+  updateAutomation: (id, payload) => request(`/automations/${id}`, { method: 'PUT', body: payload }),
+  automationAction: (id, action) => {
+    if (action === 'run-now') return request(`/automations/${id}/run-now`, { method: 'POST' });
+    if (action === 'pause') return api.updateAutomation(id, { status: 'paused' });
+    if (action === 'resume') return api.updateAutomation(id, { status: 'active' });
+    if (action === 'cancel') return api.updateAutomation(id, { status: 'cancelled' });
+    throw new Error(`unknown automation action: ${action}`);
+  },
 
   // Admin
   getAdminUsers: () => request('/admin/users'),
+  getAdminStats: () => request('/admin/stats'),
+  getAdminHistory: () => request('/admin/history'),
   adminInvite: (payload) => request('/admin/invite', { method: 'POST', body: payload }),
-  adminCredit: (payload) => request('/admin/credit', { method: 'POST', body: payload }),
-  adminSuspend: (payload) => request('/admin/suspend', { method: 'POST', body: payload }),
+  adminCredit: (payload) => request(`/admin/users/${payload.userId}/credit`, { method: 'POST', body: { amount: payload.credits ?? payload.amount } }),
+  adminSuspend: (payload) => request(`/admin/users/${payload.userId}/suspend`, { method: 'POST', body: { suspend: payload.suspend !== false } }),
+  adminUnsuspend: (payload) => request(`/admin/users/${payload.userId}/suspend`, { method: 'POST', body: { suspend: false } }),
+  adminSetRole: (userId, role) => request(`/admin/users/${userId}/role`, { method: 'POST', body: { role } }),
+  adminRemove: (userId) => request(`/admin/users/${userId}`, { method: 'DELETE' }),
+  adminSetPermission: (userId, permission, granted) => request(`/admin/users/${userId}/permissions`, { method: 'POST', body: { permission, granted } }),
 };
 
 export default api;

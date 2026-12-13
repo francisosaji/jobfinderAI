@@ -23,6 +23,10 @@ initDb();
 
 const app = express();
 app.disable('x-powered-by');
+// Behind nginx / Cloudflare the client IP arrives in X-Forwarded-For —
+// trust the first proxy so express-rate-limit keys requests correctly
+// instead of throwing ERR_ERL_UNEXPECTED_X_FORWARDED_FOR on every call.
+app.set('trust proxy', 1);
 app.use(helmet({ contentSecurityPolicy: false, crossOriginEmbedderPolicy: false }));
 app.use(cors({ origin: process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(',') : true, credentials: true }));
 
@@ -35,7 +39,14 @@ app.use(express.urlencoded({ extended: true }));
 const limiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 300, legacyHeaders: false });
 app.use('/api/', limiter);
 const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 30, legacyHeaders: false });
-app.use('/api/auth/', authLimiter);
+// Rate-limit only the sensitive auth actions (login / signup / password
+// reset). /auth/me and /auth/logout must NOT be rate-limited: the app calls
+// /auth/me on every load to restore the session, and a 429 there used to
+// look like a dead session and drop the user back to the login page.
+app.post('/api/auth/login', authLimiter);
+app.post('/api/auth/signup', authLimiter);
+app.post('/api/auth/forgot-password', authLimiter);
+app.post('/api/auth/reset-password', authLimiter);
 
 app.use('/api', routes);
 

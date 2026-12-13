@@ -1,21 +1,56 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../lib/api.js';
 
-// Job History — every submitted application, with status, credits and posting link.
+// Job History (Muse v34) — summary pills, desktop table (Job / Date
+// submitted / Status / Credits used), empty state, then the Application
+// tracker: one card per application with a pipeline Status dropdown
+// (Ready/Applied/Interviewing/Offer/Rejected), expandable cover letter and
+// "Reopen posting" link.
+const STAGES = ['Ready', 'Applied', 'Interviewing', 'Offer', 'Rejected'];
+
+function statusLabel(a) {
+  if (a.status === 'submitted') return 'Applied';
+  if (a.status === 'needs_account') return 'Needs your account';
+  if (a.status === 'in_review') return 'Ready';
+  if (a.status === 'failed') return 'Failed';
+  if (a.status === 'cancelled') return 'Cancelled';
+  return a.status || 'Ready';
+}
+
+function stageOf(a) {
+  return a.stage || (a.status === 'submitted' ? 'Applied' : 'Ready');
+}
+
 export default function Applications() {
   const [history, setHistory] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [openCover, setOpenCover] = useState({});
 
-  useEffect(() => {
+  const load = () => {
     api.getHistory()
-      .then((data) => setHistory(data.history || data.applications || data || []))
+      .then((data) => setHistory(data.applications || data.history || data || []))
       .catch((err) => setError(err.message || 'Could not load Job History.'))
       .finally(() => setLoading(false));
-  }, []);
+  };
 
-  const submitted = history.filter((h) => h.status === 'submitted' || h.status === 'Submitted');
-  const totalCredits = history.reduce((sum, h) => sum + (h.creditsUsed ?? h.credits ?? 0), 0);
+  useEffect(() => { load(); }, []);
+
+  const submitted = history.filter((h) => h.status === 'submitted');
+  const scheduled = history.filter((h) => h.origin === 'scheduled' || h.scheduled);
+  const interviewing = history.filter((h) => stageOf(h) === 'Interviewing').length;
+  const offers = history.filter((h) => stageOf(h) === 'Offer').length;
+  const totalCredits = history.reduce((sum, h) => sum + (h.creditsCharged ?? h.creditsUsed ?? h.credits ?? 0), 0);
+
+  const setStage = async (app, stage) => {
+    setHistory((prev) => prev.map((h) => (h.id === app.id ? { ...h, stage } : h)));
+    try {
+      await api.setApplicationStage(app.id, stage);
+    } catch (err) {
+      setError(err.message || 'Could not update status.');
+      load();
+    }
+  };
 
   return (
     <div>
@@ -23,53 +58,99 @@ export default function Applications() {
       <p className="muted">Every application Jobfinda AI has submitted for you — and one confirmation email per submitted job.</p>
 
       <div className="stats-strip" style={{ justifyContent: 'flex-start' }}>
-        <div className="stat"><strong>{history.length}</strong><span>applications</span></div>
-        <div className="stat"><strong>{submitted.length}</strong><span>submitted</span></div>
-        <div className="stat"><strong>{totalCredits}</strong><span>credits used</span></div>
+        <div className="stat"><strong>{submitted.length}</strong><span>Applications: {submitted.length}</span></div>
+        <div className="stat"><strong>{totalCredits}</strong><span>Credits used: {totalCredits}</span></div>
+        {interviewing > 0 && <div className="stat"><strong>{interviewing}</strong><span>Interviewing</span></div>}
+        {offers > 0 && <div className="stat"><strong>{offers}</strong><span>Offers</span></div>}
       </div>
 
       {loading ? (
         <p className="muted">Loading your Job History…</p>
       ) : error ? (
         <div className="error">{error}</div>
-      ) : history.length === 0 ? (
-        <div className="card">
-          <p style={{ marginBottom: 0 }}>No applications yet. Head to the <strong>Jobs</strong> tab, pick a role and apply — it will show up here.</p>
+      ) : submitted.length === 0 ? (
+        <div className="card" style={{ marginBottom: 24 }}>
+          <p style={{ marginBottom: 0 }}>No submitted applications yet</p>
         </div>
       ) : (
-        <div className="card">
+        <div className="card" style={{ marginBottom: 24 }}>
           <div className="table-wrap">
             <table>
               <thead>
-                <tr><th>Job</th><th>Date</th><th>Status</th><th>Credits</th><th>Posting</th></tr>
+                <tr><th>Job</th><th>Date submitted</th><th>Status</th><th>Credits used</th></tr>
               </thead>
               <tbody>
-                {history.map((h) => (
-                  <tr key={h.id || h.jobId || `${h.title}-${h.date}`}>
+                {submitted.map((h) => (
+                  <tr key={h.id || `${h.jobId}-${h.createdAt}`}>
                     <td>
-                      <strong>{h.title || h.jobTitle}</strong>
-                      <br /><span className="small muted">{h.company} · {h.location || ''}</span>
-                      {h.scheduled && <br />}
-                      {h.scheduled && <span className="pill">Scheduled</span>}
+                      <strong>{h.job?.title || h.title || h.jobTitle}</strong>
+                      <br /><span className="small muted">{h.job?.company || h.company} · {h.job?.source || h.source || ''}</span>
+                      {h.origin === 'scheduled' && <><br /><span className="pill">Scheduled</span></>}
                     </td>
-                    <td>{h.date ? new Date(h.date).toLocaleDateString() : '—'}</td>
+                    <td>{h.submittedAt ? new Date(h.submittedAt).toLocaleDateString() : h.createdAt ? new Date(h.createdAt).toLocaleDateString() : '—'}</td>
                     <td>
-                      <span className={`pill ${h.status === 'submitted' || h.status === 'Submitted' ? 'pill-green' : 'pill-amber'}`}>
-                        {h.status || 'Submitted'}
+                      <span className={`pill ${h.status === 'submitted' ? 'pill-green' : 'pill-amber'}`}>
+                        {statusLabel(h)}
                       </span>
                     </td>
-                    <td>{h.creditsUsed ?? h.credits ?? 5}</td>
-                    <td>
-                      {h.postingUrl || h.url ? (
-                        <a href={h.postingUrl || h.url} target="_blank" rel="noreferrer">View posting ↗</a>
-                      ) : '—'}
-                    </td>
+                    <td>{h.creditsCharged ?? h.creditsUsed ?? h.credits ?? 5}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
         </div>
+      )}
+
+      <h2>Application tracker</h2>
+      {loading ? (
+        <p className="muted">Loading applications…</p>
+      ) : history.length === 0 ? (
+        <div className="card">
+          <p style={{ marginBottom: 0 }}>No applications yet. Head to the <strong>Jobs</strong> tab, pick a role and apply — it will show up here.</p>
+        </div>
+      ) : (
+        history.map((a) => (
+          <div key={a.id || `${a.jobId}-${a.createdAt}`} className="card" style={{ marginBottom: 12 }}>
+            <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+              <div style={{ flex: '1 1 240px' }}>
+                <strong>{a.job?.title || a.title || a.jobTitle}</strong>
+                <p className="small muted" style={{ margin: '4px 0' }}>
+                  {a.job?.company || a.company} · {a.job?.source || a.source || 'Company pages'}
+                  {(a.origin === 'scheduled' || a.scheduled) && <> · <span className="pill">Scheduled</span></>}
+                </p>
+                <p className="small muted" style={{ margin: 0 }}>
+                  {a.submittedAt ? `Submitted ${new Date(a.submittedAt).toLocaleDateString()}` : `Updated ${a.createdAt ? new Date(a.createdAt).toLocaleDateString() : '—'}`}
+                  {' · '}{a.creditsCharged ?? a.creditsUsed ?? a.credits ?? 0} credits used
+                </p>
+              </div>
+              <div className="field" style={{ marginBottom: 0 }}>
+                <label htmlFor={`stage-${a.id}`} className="small">Status</label>
+                <select
+                  id={`stage-${a.id}`}
+                  value={stageOf(a)}
+                  onChange={(e) => setStage(a, e.target.value)}
+                  style={{ padding: '8px 12px', border: '1.5px solid var(--border)', borderRadius: 10, background: '#fff', fontWeight: 600, color: 'var(--navy)' }}
+                >
+                  {STAGES.map((s) => <option key={s}>{s}</option>)}
+                </select>
+              </div>
+            </div>
+            {a.coverLetter && (
+              <div style={{ marginTop: 12 }}>
+                <button type="button" className="btn-ghost btn-sm" onClick={() => setOpenCover((o) => ({ ...o, [a.id]: !o[a.id] }))}>
+                  {openCover[a.id] ? 'Hide cover letter' : 'Cover letter sent with this application'} {openCover[a.id] ? '▴' : '▾'}
+                </button>
+                {openCover[a.id] && <p className="small" style={{ whiteSpace: 'pre-wrap', marginTop: 8 }}>{a.coverLetter}</p>}
+              </div>
+            )}
+            {a.job?.url && (
+              <p className="small" style={{ margin: '10px 0 0' }}>
+                <a href={a.job.url} target="_blank" rel="noreferrer">Reopen posting ↗</a>
+              </p>
+            )}
+          </div>
+        ))
       )}
     </div>
   );

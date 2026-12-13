@@ -1,8 +1,12 @@
 import React, { useRef, useState } from 'react';
 import { api, saveGuestState } from '../lib/api.js';
 
-// Agent chat — asks question prompts in sequence, then hands off to the
-// server agent. Resume upload area (PDF / Word) lives right in the chat.
+// Agent tab (Muse v34) — chat card with the agent header ("online · replies
+// instantly" / "typing…" while busy), bubbles labelled "Jobfinda AI agent",
+// quick-action chips above the input, and the input placeholder
+// "Ask your agent…". The resume upload area appears in-chat when the agent
+// asks for a resume (or the "Upload my resume" chip is tapped), with a
+// "Not now" button. Guided prompts + server chat logic unchanged.
 const PROMPTS = [
   { key: 'role', question: 'What role are you looking for? (e.g. Registered Nurse, Software Engineer)' },
   { key: 'industry', question: 'Which industry? (e.g. Healthcare, Technology, Finance)' },
@@ -16,7 +20,7 @@ const PROMPTS = [
 
 const ACCEPTED = '.pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
-export default function Chat({ user }) {
+export default function Chat({ user, onSelectTab }) {
   const [messages, setMessages] = useState([
     { from: 'agent', text: `Hi${user?.name ? ` ${user.name}` : ''}! I'm Jobfinda AI. Tell me what job you're looking for and I'll scout the boards and apply for you — while you watch.` },
     { from: 'agent', text: PROMPTS[0].question },
@@ -27,36 +31,53 @@ export default function Chat({ user }) {
   const [busy, setBusy] = useState(false);
   const [resumeName, setResumeName] = useState('');
   const [notice, setNotice] = useState('');
+  const [showUpload, setShowUpload] = useState(false);
   const fileRef = useRef(null);
 
   const push = (from, text) => setMessages((m) => [...m, { from, text }]);
 
-  const send = async (e) => {
-    e.preventDefault();
-    const text = input.trim();
-    if (!text || busy) return;
-    setInput('');
-    push('user', text);
+  const sendText = async (text) => {
+    const clean = text.trim();
+    if (!clean || busy) return;
+    push('user', clean);
     const current = PROMPTS[promptIndex];
-    const nextAnswers = current ? { ...answers, [current.key]: text } : answers;
+    const nextAnswers = current ? { ...answers, [current.key]: clean } : answers;
     setAnswers(nextAnswers);
     saveGuestState({ profile: nextAnswers });
     setBusy(true);
     try {
-      const data = await api.chatMessage({ message: text, answers: nextAnswers });
+      const data = await api.chatMessage({ message: clean, answers: nextAnswers });
       push('agent', data.reply || data.message || 'Got it.');
+      if (/resume/i.test(data.reply || '')) setShowUpload(true);
     } catch {
       // Graceful fallback: keep the guided prompts going even if the API is down.
       if (promptIndex + 1 < PROMPTS.length) {
         push('agent', PROMPTS[promptIndex + 1].question);
       } else {
-        push('agent', 'Thanks — I have everything I need. Head to the Jobs tab and I\'ll show you matched roles, or upload your resume below so I can tailor your applications.');
+        push('agent', 'Thanks — I have everything I need. Head to the Jobs tab and I\'ll show you matched roles, or upload your resume so I can tailor your applications.');
       }
     } finally {
       setPromptIndex((i) => Math.min(i + 1, PROMPTS.length));
       setBusy(false);
     }
   };
+
+  const send = (e) => {
+    e.preventDefault();
+    const text = input;
+    setInput('');
+    sendText(text);
+  };
+
+  const role = answers.role || '';
+  const chips = [
+    { label: 'Upload my resume', action: () => setShowUpload(true) },
+    { label: role ? `Find me fresh ${role} jobs` : 'Find me fresh jobs', action: () => sendText(role ? `Find me fresh ${role} jobs` : 'Find me fresh jobs') },
+    { label: role ? `Tailor my resume for ${role}` : 'Tailor my resume', action: () => sendText(role ? `Tailor my resume for ${role}` : 'Tailor my resume') },
+    { label: 'Apply all jobs', action: () => sendText('apply all jobs') },
+    { label: 'How are my applications doing?', action: () => sendText('How are my applications doing?') },
+    { label: 'What should I do next?', action: () => sendText('What should I do next?') },
+  ];
 
   const onResume = async (file) => {
     if (!file) return;
@@ -75,62 +96,92 @@ export default function Chat({ user }) {
 
   return (
     <div>
-      <h1>Your AI job agent</h1>
-      <p className="muted">Chat with Jobfinda AI — it asks the questions, finds the jobs and applies live while you watch.</p>
+      <div className="card agent-card">
+        <div className="agent-head">
+          <div className="agent-avatar" aria-hidden="true">J</div>
+          <div>
+            <strong>Jobfinda AI agent</strong>
+            <span className="small muted" style={{ display: 'block' }}>{busy ? 'typing…' : 'online · replies instantly'}</span>
+          </div>
+        </div>
 
-      <div className="card" style={{ marginBottom: 20 }}>
         <div className="chat-box">
           <div className="chat-messages" aria-live="polite">
             {messages.map((m, i) => (
-              <div key={i} className={`msg msg-${m.from}`}>{m.text}</div>
+              <div key={i} className={`msg-wrap msg-wrap-${m.from}`}>
+                {m.from === 'agent' && <span className="msg-label">Jobfinda AI agent</span>}
+                <div className={`msg msg-${m.from}`}>{m.text}</div>
+              </div>
             ))}
-            {busy && <div className="msg msg-agent">Jobfinda is thinking…</div>}
+            {busy && (
+              <div className="msg-wrap msg-wrap-agent">
+                <span className="msg-label">Jobfinda AI agent</span>
+                <div className="msg msg-agent">Jobfinda is thinking…</div>
+              </div>
+            )}
           </div>
+
+          {showUpload && (
+            <div className="inchat-upload">
+              <div
+                className="upload-drop"
+                role="button"
+                tabIndex={0}
+                onClick={() => fileRef.current?.click()}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') fileRef.current?.click(); }}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => { e.preventDefault(); onResume(e.dataTransfer.files?.[0]); }}
+              >
+                <input
+                  ref={fileRef}
+                  type="file"
+                  accept={ACCEPTED}
+                  onChange={(e) => onResume(e.target.files?.[0])}
+                />
+                {resumeName ? (
+                  <span>📄 <strong>{resumeName}</strong> — uploaded ✓ (click to replace)</span>
+                ) : (
+                  <span>📎 <strong>Drop your resume here</strong> or click to browse<br /><span className="small">PDF or Word (.doc / .docx)</span></span>
+                )}
+              </div>
+              {notice && <div className="error" style={{ marginTop: 10 }}>{notice}</div>}
+              <div style={{ textAlign: 'right', marginTop: 8 }}>
+                <button type="button" className="btn-ghost btn-sm" onClick={() => setShowUpload(false)}>Not now</button>
+              </div>
+            </div>
+          )}
+
+          <div className="chip-row" style={{ marginBottom: 12 }} aria-label="Quick actions">
+            {chips.map((c) => (
+              <button key={c.label} type="button" className="chip" disabled={busy} onClick={c.action}>
+                {c.label}
+              </button>
+            ))}
+          </div>
+
           <form className="chat-input-row" onSubmit={send}>
             <input
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Type your answer…"
-              aria-label="Message the agent"
+              placeholder="Ask your agent… e.g. “apply all jobs” or “find remote nurse jobs”"
+              aria-label="Ask your agent"
             />
-            <button type="submit" className="btn" disabled={busy}>Send</button>
+            <button type="submit" className="btn btn-round" disabled={busy} aria-label="Send">➤</button>
           </form>
         </div>
       </div>
 
-      <div className="card">
-        <h3>Upload your resume</h3>
-        <p className="small muted">PDF or Word (.doc / .docx). Jobfinda reads it and tailors every application to the job.</p>
-        {notice && <div className="error">{notice}</div>}
-        <div
-          className="upload-drop"
-          role="button"
-          tabIndex={0}
-          onClick={() => fileRef.current?.click()}
-          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') fileRef.current?.click(); }}
-          onDragOver={(e) => e.preventDefault()}
-          onDrop={(e) => { e.preventDefault(); onResume(e.dataTransfer.files?.[0]); }}
-        >
-          <input
-            ref={fileRef}
-            type="file"
-            accept={ACCEPTED}
-            onChange={(e) => onResume(e.target.files?.[0])}
-          />
-          {resumeName ? (
-            <span>📄 <strong>{resumeName}</strong> — uploaded ✓ (click to replace)</span>
-          ) : (
-            <span>📎 <strong>Drop your resume here</strong> or click to browse<br /><span className="small">PDF or Word (.doc / .docx)</span></span>
-          )}
-        </div>
-        <div className="chip-row" style={{ marginTop: 16 }}>
-          <span className="small muted">Your answers so far:</span>
-          {Object.entries(answers).map(([k, v]) => (
-            <span key={k} className="pill">{k}: {v}</span>
-          ))}
-          {Object.keys(answers).length === 0 && <span className="small muted">Answer the questions above and they&apos;ll show up here.</span>}
-        </div>
+      <div className="chip-row" style={{ marginTop: 16 }}>
+        <span className="small muted">Your answers so far:</span>
+        {Object.entries(answers).map(([k, v]) => (
+          <span key={k} className="pill">{k}: {v}</span>
+        ))}
+        {Object.keys(answers).length === 0 && <span className="small muted">Answer the questions above and they&apos;ll show up here.</span>}
+        {resumeName && <span className="pill pill-green">📄 {resumeName}</span>}
+        <button type="button" className="btn btn-outline btn-sm" style={{ marginLeft: 'auto' }} onClick={() => onSelectTab?.('jobs')}>
+          See matching jobs →
+        </button>
       </div>
     </div>
   );
