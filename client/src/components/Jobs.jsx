@@ -55,17 +55,31 @@ export default function Jobs({ user, onApplied }) {
   const [error, setError] = useState('');
   const [confirming, setConfirming] = useState(false);
   const [usingFallback, setUsingFallback] = useState(false);
+  // Result of the last explicit scan (null until the user scans): total jobs
+  // found and per-board status from the server, so the user can see the
+  // scan actually ran and which boards answered.
+  const [scanInfo, setScanInfo] = useState(null);
 
-  const load = async (params = {}) => {
+  const load = async (params = {}, isScan = false) => {
     setLoading(true);
     setError('');
     try {
       const data = await api.getJobs(params);
       setJobs(data.jobs || data || []);
       setUsingFallback(false);
+      if (isScan) {
+        const jobs = data.jobs || data || [];
+        setScanInfo({
+          total: jobs.length,
+          boards: data.boardStatus || [],
+          sample: jobs.length > 0 && jobs.every((j) => j.isSample),
+          failed: false,
+        });
+      }
     } catch {
       setJobs(FALLBACK_JOBS);
       setUsingFallback(true);
+      if (isScan) setScanInfo({ total: FALLBACK_JOBS.length, boards: [], sample: true, failed: true });
     } finally {
       setLoading(false);
     }
@@ -76,7 +90,16 @@ export default function Jobs({ user, onApplied }) {
   const scan = (e) => {
     e.preventDefault();
     const query = [title, keywords].filter(Boolean).join(' ');
-    load({ query, location, workType: workType === 'Any' ? undefined : workType });
+    // An empty scan used to call GET /jobs with no params at all, which the
+    // server treats as "list stored jobs" — on a fresh account that is 0
+    // jobs, so tapping "Scan for jobs" silently showed "No matching jobs
+    // yet" and looked broken. Require a title (or keywords) instead.
+    if (!query.trim()) {
+      setError('Enter a job title (or keywords) to scan for — e.g. Cybersecurity Analyst — then tap “Scan for jobs”.');
+      return;
+    }
+    setError('');
+    load({ query, location, workType: workType === 'Any' ? undefined : workType }, true);
   };
 
   // Board sources arrive from the server as lowercase ids ('linkedin',
@@ -173,6 +196,24 @@ export default function Jobs({ user, onApplied }) {
       </div>
 
       <h2>Matching jobs</h2>
+      {scanInfo && (
+        <p className="small muted" style={{ marginTop: -8, marginBottom: 12 }}>
+          {scanInfo.failed
+            ? 'Live board scan is unavailable right now — showing sample jobs. Try “Scan for jobs” again in a moment.'
+            : (
+              <>
+                {`Found ${scanInfo.total} job${scanInfo.total === 1 ? '' : 's'}`}
+                {scanInfo.boards.filter((b) => b.status === 'live' && b.count > 0).length > 0 && (
+                  <> — {scanInfo.boards.filter((b) => b.status === 'live' && b.count > 0).map((b) => `${sourceLabel(b.board)} ${b.count}`).join(' · ')}</>
+                )}
+                {scanInfo.boards.filter((b) => b.status === 'error').length > 0 && (
+                  <> — {scanInfo.boards.filter((b) => b.status === 'error').map((b) => sourceLabel(b.board)).join(', ')} didn&apos;t respond this time; try again in a moment.</>
+                )}
+                {scanInfo.sample ? ' (sample data)' : ''}
+              </>
+            )}
+        </p>
+      )}
       {usingFallback && (
         <div className="success" style={{ marginBottom: 16 }}>
           Showing sample jobs — the live board scan is unavailable right now. Try “Scan for jobs” again in a moment.
@@ -248,9 +289,11 @@ export default function Jobs({ user, onApplied }) {
         <p className="muted">Scanning LinkedIn, Indeed, ZipRecruiter and more…</p>
       ) : visible.length === 0 ? (
         <div className="card">
-          <p style={{ marginBottom: 4 }}><strong>No matching jobs yet</strong></p>
+          <p style={{ marginBottom: 4 }}><strong>{scanInfo ? 'No matching jobs found for that search' : 'No jobs scanned yet'}</strong></p>
           <p className="small muted" style={{ marginBottom: 0 }}>
-            Try a different job title, location or keywords above, then tap “Scan for jobs”.
+            {scanInfo
+              ? 'Try a different job title, location or keywords above, then tap “Scan for jobs”.'
+              : 'Enter a job title above — e.g. Cybersecurity Analyst — and tap “Scan for jobs” to search LinkedIn, Dice, SimplyHired and the other boards.'}
             {jobs.length > 0 ? ' Some jobs are hidden by the board or match filters — try “All” and “All boards”.' : ''}
           </p>
         </div>

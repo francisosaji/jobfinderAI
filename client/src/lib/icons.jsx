@@ -52,6 +52,9 @@ export const EyeOffIcon = ({ size = 18 }) => (
 export const CheckIcon = ({ size = 16 }) => (
   <svg {...svgProps(size)}><polyline points="20 6 9 17 4 12" /></svg>
 );
+export const ShieldCheckIcon = ({ size = 16 }) => (
+  <svg {...svgProps(size)}><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><polyline points="9 12 11 14 15 10" /></svg>
+);
 export const ChevronDownIcon = ({ size = 16 }) => (
   <svg {...svgProps(size)}><polyline points="6 9 12 15 18 9" /></svg>
 );

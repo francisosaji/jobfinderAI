@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { BanIcon, CheckIcon, CoinsIcon, GearIcon, SendIcon, TrashIcon, UserPlusIcon, WalletIcon } from '../lib/icons.jsx';
+import { BanIcon, CheckIcon, CoinsIcon, GearIcon, SendIcon, ShieldCheckIcon, TrashIcon, UserPlusIcon, WalletIcon } from '../lib/icons.jsx';
 import { api, setToken } from '../lib/api.js';
 
 // Settings (Muse v34) — for a Super Admin: "Settings · Admin dashboard" with
@@ -164,21 +164,33 @@ export default function Settings({ user, onLogout, onSelectTab }) {
   };
 
   const admins = users.filter((u) => u.role === 'admin' || u.role === 'super_admin');
+  const activeAdmins = admins.filter((a) => a.status === 'active' || !a.status).length;
+  const invitedWaiting = users.filter((u) => u.invitedRole && u.role === 'user').length;
 
   return (
     <div>
-      <h1>{isAdmin ? 'Settings · Admin dashboard' : 'Settings'}</h1>
-      {isSuperAdmin && (
-        <p className="muted">
-          <strong>{user?.name || 'Super Admin'}</strong> <span className="pill">Super Admin</span><br />
-          {user?.email} · {Number(user?.credits ?? 0).toLocaleString()} credits · Super Admin level: full access — you invite and manage other admins, change admin levels, manually credit any user, and suspend or unsuspend accounts here.
-        </p>
+      {/* Muse: small-caps "SETTINGS · ADMIN DASHBOARD" label with a gear icon,
+          then the admin's name as the heading with the solid blue
+          Super Admin badge beside it. */}
+      {isAdmin && (
+        <p className="how-eyebrow" style={{ display: 'flex', alignItems: 'center', gap: 6 }}><GearIcon size={14} /> Settings · Admin dashboard</p>
       )}
-      {isAdmin && !isSuperAdmin && (
-        <p className="muted">
-          <strong>{user?.name || 'Admin'}</strong> <span className="pill">Admin</span><br />
-          {user?.email} · {Number(user?.credits ?? 0).toLocaleString()} credits
-        </p>
+      {isSuperAdmin ? (
+        <>
+          <h1>{user?.name || 'Super Admin'} <span className="pill pill-blue"><ShieldCheckIcon size={14} /> Super Admin</span></h1>
+          <p className="muted">
+            {user?.email} · {Number(user?.credits ?? 0).toLocaleString()} credits · Super Admin level: full access — you invite and manage other admins, change admin levels, manually credit any user, and suspend or unsuspend accounts here.
+          </p>
+        </>
+      ) : isAdmin ? (
+        <>
+          <h1>{user?.name || 'Admin'} <span className="pill">Admin</span></h1>
+          <p className="muted">
+            {user?.email} · {Number(user?.credits ?? 0).toLocaleString()} credits
+          </p>
+        </>
+      ) : (
+        <h1>Settings</h1>
       )}
 
       {notice && <div className="success"><CheckIcon size={15} /> {notice}</div>}
@@ -199,7 +211,10 @@ export default function Settings({ user, onLogout, onSelectTab }) {
 
       {isSuperAdmin && (
         <div className="card" style={{ marginBottom: 20 }}>
-          <h3>Invite &amp; manage admins</h3>
+          <h3 style={{ display: 'flex', alignItems: 'center', gap: 8 }}><ShieldCheckIcon size={18} /> Invite &amp; manage admins</h3>
+          <p className="muted">
+            Two levels: <strong>Super Admin</strong> has full access and is the only level that can invite and manage other admins, change admin levels, remove admins, and suspend accounts. <strong>Admin</strong> is the lower level, with only the permissions you give them. Invite by email — they receive an email notification with the sign-up / log-in link, the level attaches when they sign up or log in with that email, and they land on the dashboard. {activeAdmins} active · {invitedWaiting} invited, waiting to join.
+          </p>
           {adminError && <div className="error">{adminError}</div>}
 
           <form onSubmit={invite}>
@@ -256,7 +271,7 @@ export default function Settings({ user, onLogout, onSelectTab }) {
               <div key={a.id} className="card" style={{ marginBottom: 12, padding: 16 }}>
                 <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
                   <div style={{ flex: '1 1 200px' }}>
-                    <strong>{a.name || '—'}</strong> <span className={`pill ${a.role === 'super_admin' ? '' : 'pill-grey'}`}>{a.role === 'super_admin' ? 'Super Admin' : 'Admin'}</span>{' '}
+                    <strong>{a.name || '—'}</strong> <span className={`pill ${a.role === 'super_admin' ? 'pill-blue' : 'pill-grey'}`}>{a.role === 'super_admin' ? 'Super Admin' : 'Admin'}</span>{' '}
                     <span className={`pill ${a.status === 'active' ? 'pill-green' : 'pill-amber'}`}>{a.status === 'active' ? 'Active' : a.status}</span>
                     {a.invitedRole && a.role === 'user' && <span className="pill pill-amber">Invited — waiting to join</span>}
                     <p className="small muted" style={{ margin: '4px 0 0' }}>{a.email} · {a.credits ?? 0} credits</p>

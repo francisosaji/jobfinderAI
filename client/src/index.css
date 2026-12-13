@@ -89,6 +89,8 @@ p { margin: 0 0 1em; }
 .pill-green { background: #e3f4ea; color: var(--green); }
 .pill-amber { background: #fdf1d7; color: var(--amber); }
 .pill-grey { background: #eef1f6; color: var(--muted); }
+/* Solid blue pill (Muse): white text on royal blue, e.g. the Super Admin badge. */
+.pill-blue { background: var(--blue); color: #fff; }
 
 .field { margin-bottom: 16px; }
 .field label { display: block; font-weight: 600; color: var(--navy); margin-bottom: 6px; font-size: 0.95rem; }
@@ -242,7 +244,9 @@ p { margin: 0 0 1em; }
 /* Dashboard layout */
 .dash { display: flex; min-height: calc(100vh - 65px); }
 .sidebar {
-  width: 248px; flex-shrink: 0; background: #fff; border-right: 1px solid var(--border);
+  /* Wide enough that the longest tab label ("Settings · Super Admin")
+     reads in full on one line — never truncated with an ellipsis. */
+  width: 288px; flex-shrink: 0; background: #fff; border-right: 1px solid var(--border);
   padding: 12px 16px; display: flex; flex-direction: column; gap: 2px;
   position: sticky; top: 65px; height: calc(100vh - 65px); overflow-y: auto;
 }
@@ -261,7 +265,9 @@ p { margin: 0 0 1em; }
 .sidebar nav button:hover { background: var(--section); }
 .sidebar nav button.active { background: var(--blue-soft); color: var(--blue); }
 .sidebar nav button .tab-icon { display: inline-flex; color: inherit; flex-shrink: 0; }
-.sidebar nav button .tab-label { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Sidebar tab labels wrap instead of truncating — "Automation / Schedule"
+   and "Settings · Super Admin" must read in full, never "Sched…" / "Super …". */
+.sidebar nav button .tab-label { flex: 1; min-width: 0; white-space: normal; line-height: 1.3; }
 .sidebar nav button .tab-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--blue); flex-shrink: 0; }
 .dash-main { flex: 1; min-width: 0; padding: 28px; }
 .dash-main h1 { font-size: 1.6rem; }
@@ -307,9 +313,9 @@ p { margin: 0 0 1em; }
   width: 48px; height: 48px; border-radius: 50%; padding: 0; flex-shrink: 0;
   font-size: 1.2rem;
 }
-.stat-card { text-align: center; }
+.stat-card { text-align: center; min-width: 0; }
 .stat-card strong { display: block; font-size: 1.6rem; color: var(--blue); }
-.stat-card span { font-size: 0.88rem; color: var(--muted); }
+.stat-card span { font-size: 0.88rem; color: var(--muted); overflow-wrap: anywhere; }
 .assurance strong { color: var(--navy); display: block; margin-bottom: 2px; }
 .bulk-bar { background: var(--section); border-radius: 12px; padding: 10px 14px; }
 
@@ -350,7 +356,12 @@ th { color: var(--navy); font-size: 0.88rem; text-transform: uppercase; letter-s
 .job-meta strong { color: var(--navy); display: block; }
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
 .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
-.grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; }
+.grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 20px; width: 100%; }
+/* Two columns below 1240px so all four stat cards always fit in the row —
+   the 4th card must never be cut off the right edge of the screen. */
+@media (max-width: 1240px) {
+  .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .pack { text-align: center; }
 .pack strong { font-size: 1.6rem; color: var(--navy); display: block; }
 .pack .price { font-size: 1.9rem; font-weight: 800; color: var(--blue); }
