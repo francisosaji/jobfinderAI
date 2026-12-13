@@ -70,7 +70,12 @@ router.post('/auth/close-account', auth.requireAuth, asyncHandler(async (req, re
   await auth.closeAccount(req.user.id, req.body?.password);
   res.json({ ok: true });
 }));
-router.get('/auth/me', auth.requireAuth, (req, res) => res.json({ user: req.user }));
+router.get('/auth/me', auth.requireAuth, (req, res) => {
+  // Sliding refresh: a token in use for > 6h is rotated here so the JWT
+  // never goes stale mid-session; the client stores the fresh token.
+  const token = auth.maybeRotateToken(req.token);
+  res.json({ user: req.user, ...(token ? { token } : {}) });
+});
 
 // ---- Agent chat ----
 router.post('/agent/start', asyncHandler(async (req, res) => {

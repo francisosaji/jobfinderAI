@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api, saveGuestState } from '../lib/api.js';
+import { AlertIcon, CheckIcon, ExternalIcon, PlayIcon, SearchIcon } from '../lib/icons.jsx';
 
 export const BOARDS = [
   'LinkedIn', 'Indeed', 'ZipRecruiter', 'Glassdoor', 'Monster',
@@ -15,6 +16,19 @@ const FALLBACK_JOBS = [
   { id: 'sample-2', title: 'Registered Nurse — Emergency', company: 'St. Mary Medical Center', location: 'Brooklyn, NY', source: 'LinkedIn', matchScore: 91, salaryMin: 82000, salaryMax: 100000, workType: 'Full-time', applyType: 'board' },
   { id: 'sample-3', title: 'Registered Nurse — Pediatrics', company: 'City Children’s Hospital', location: 'Queens, NY', source: 'ZipRecruiter', matchScore: 88, salaryMin: 80000, salaryMax: 98000, workType: 'Full-time', applyType: 'company' },
 ];
+
+// "5 days ago" style label from the posting date (or when the job was first
+// found by a scan, if the board gave no date). Never invented — no date, no label.
+function postedLabel(job) {
+  const raw = job.postedAt || job.createdAt;
+  if (!raw) return '';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return '';
+  const days = Math.floor((Date.now() - d.getTime()) / 86400000);
+  if (days <= 0) return 'Today';
+  if (days === 1) return '1 day ago';
+  return `${days} days ago`;
+}
 
 function salary(job) {
   if (job.salaryMin != null || job.salaryMax != null) {
@@ -92,7 +106,7 @@ export default function Jobs({ user, onApplied }) {
       const results = data.results || [];
       const submitted = results.filter((r) => r.status === 'submitted').length;
       const needsAccount = results.filter((r) => r.status === 'needs_account').length;
-      setNotice(`✓ ${submitted} application(s) submitted${needsAccount ? `, ${needsAccount} need your own board account` : ''}. ${submitted * CREDITS_PER_APPLICATION} credits used — one confirmation email per submitted job.`);
+      setNotice(`${submitted} application(s) submitted${needsAccount ? `, ${needsAccount} need your own board account` : ''}. ${submitted * CREDITS_PER_APPLICATION} credits used — one confirmation email per submitted job.`);
       setSelected(new Set());
       setConfirming(false);
       saveGuestState({ lastApplied: ids });
@@ -150,7 +164,7 @@ export default function Jobs({ user, onApplied }) {
               <input id="jobs-keywords" type="text" value={keywords} onChange={(e) => setKeywords(e.target.value)} placeholder="e.g. ICU, night shift" />
             </div>
           </div>
-          <button type="submit" className="btn" disabled={loading}>{loading ? 'Scanning…' : 'Scan for jobs'}</button>
+          <button type="submit" className="btn" disabled={loading}><SearchIcon size={16} /> {loading ? 'Scanning…' : 'Scan for jobs'}</button>
         </form>
       </div>
 
@@ -160,7 +174,7 @@ export default function Jobs({ user, onApplied }) {
           Showing sample jobs — the live board scan is unavailable right now. Try “Scan for jobs” again in a moment.
         </div>
       )}
-      {notice && <div className="success">{notice}</div>}
+      {notice && <div className="success"><CheckIcon size={15} /> {notice}</div>}
       {error && <div className="error">{error}</div>}
 
       <div className="toolbar">
@@ -210,11 +224,11 @@ export default function Jobs({ user, onApplied }) {
             {user ? ` (balance: ${user.credits ?? 0})` : ''}?
           </p>
           {autoJobs.length > 0 && (
-            <p className="small">✓ {autoJobs.length} will be submitted automatically after review: {autoJobs.map((j) => j.title).join(', ')}</p>
+            <p className="small"><CheckIcon size={14} /> {autoJobs.length} will be submitted automatically after review: {autoJobs.map((j) => j.title).join(', ')}</p>
           )}
           {needsAccount.length > 0 && (
             <p className="small">
-              ⚠ {needsAccount.length} need your own board account, so Jobfinda will prepare the
+              <AlertIcon size={14} /> {needsAccount.length} need your own board account, so Jobfinda will prepare the
               tailored packet for you to submit there instead: {needsAccount.map((j) => j.title).join(', ')}
             </p>
           )}
@@ -241,8 +255,18 @@ export default function Jobs({ user, onApplied }) {
                 aria-label={`Select ${job.title} at ${job.company}`}
               />
               <div className="job-meta">
-                <strong>{job.title}</strong>
+                <div className="job-title-row">
+                  <strong>{job.title}</strong>
+                  {postedLabel(job) && <span className="small muted job-posted">{postedLabel(job)}</span>}
+                </div>
                 <span className="small muted">{job.company} · {job.location} · {job.workType || job.type || ''}</span>
+                {job.description && (
+                  <ul className="job-points">
+                    {String(job.description).split(';').map((s) => s.trim()).filter(Boolean).slice(0, 3).map((point, idx) => (
+                      <li key={idx}><CheckIcon size={15} /> {point}</li>
+                    ))}
+                  </ul>
+                )}
                 <div style={{ marginTop: 6, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   <span className="pill pill-green">{match}% match</span>
                   <span className="pill">{job.source || job.board || 'Company pages'}</span>
@@ -250,25 +274,32 @@ export default function Jobs({ user, onApplied }) {
                   {(job.applyType || '') === 'board' && <span className="pill pill-amber">Needs your board account</span>}
                 </div>
               </div>
-              <button
-                type="button"
-                className="btn btn-outline btn-sm"
-                onClick={() => setSaved((prev) => {
-                  const next = new Set(prev);
-                  if (next.has(job.id)) next.delete(job.id);
-                  else next.add(job.id);
-                  return next;
-                })}
-              >
-                {saved.has(job.id) ? 'Saved ✓' : 'Save'}
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => { setSelected(new Set([job.id])); setConfirming(true); }}
-              >
-                Apply
-              </button>
+              <div className="job-actions">
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  onClick={() => setSaved((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(job.id)) next.delete(job.id);
+                    else next.add(job.id);
+                    return next;
+                  })}
+                >
+                  {saved.has(job.id) ? <>Saved <CheckIcon size={14} /></> : 'Save'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => { setSelected(new Set([job.id])); setConfirming(true); }}
+                >
+                  <PlayIcon size={15} /> Apply live with agent · 5 credits
+                </button>
+                {job.url && (
+                  <a className="btn-ghost btn-sm job-view-link" href={job.url} target="_blank" rel="noreferrer">
+                    View posting <ExternalIcon size={14} />
+                  </a>
+                )}
+              </div>
             </div>
           );
         })

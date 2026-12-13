@@ -131,7 +131,7 @@ function serializeJob(row) {
     company: row.company, location: row.location, workType: row.work_type,
     salaryMin: row.salary_min, salaryMax: row.salary_max, description: row.description,
     url: row.url, applyType: row.apply_type, applyEmail: row.apply_email,
-    matchScore: row.match_score, postedAt: row.posted_at,
+    matchScore: row.match_score, postedAt: row.posted_at, createdAt: row.created_at,
   };
 }
 

@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
+import { CheckIcon } from '../lib/icons.jsx';
 import { api } from '../lib/api.js';
+import { BoltIcon } from '../lib/icons.jsx';
 
 const PACKS = [
   { id: 'starter', name: 'Starter', credits: 50, price: 19 },
@@ -42,7 +44,7 @@ export default function Credits({ user, refreshUser }) {
       api.verifyCheckout(sessionId)
         .then((data) => {
           if (data.status === 'paid') {
-            setNotice(`✓ Payment confirmed — ${data.credits} credits added.`);
+            setNotice(`Payment confirmed — ${data.credits} credits added.`);
             return api.getCredits();
           }
           setNotice(`Payment status: ${data.status}.`);
@@ -88,7 +90,7 @@ export default function Credits({ user, refreshUser }) {
     try {
       const data = await api.verifyCheckout(p.stripe_session_id);
       if (data.status === 'paid') {
-        setNotice(`✓ Payment confirmed — ${data.credits} credits added.`);
+        setNotice(`Payment confirmed — ${data.credits} credits added.`);
         const fresh = await api.getCredits();
         if (fresh.balance != null) setBalance(fresh.balance);
         refreshUser?.();
@@ -110,13 +112,13 @@ export default function Credits({ user, refreshUser }) {
 
       <div className="card" style={{ marginBottom: 20 }}>
         <p className="small muted" style={{ marginBottom: 4 }}>Your balance</p>
-        <p style={{ fontSize: '2rem', fontWeight: 800, color: 'var(--blue)', margin: 0 }}>⚡ {Number(balance).toLocaleString()} credits</p>
+        <p style={{ fontSize: '2rem', fontWeight: 800, color: 'var(--blue)', margin: 0 }}><BoltIcon size={26} /> {Number(balance).toLocaleString()} credits</p>
         <p className="small muted" style={{ marginBottom: 0 }}>
           Enough for {Math.floor(balance / 5)} job applications (5 credits each). Credits never expire, and scanning, tailoring and cover letters are included.
         </p>
       </div>
 
-      {notice && <div className="success">{notice}</div>}
+      {notice && <div className="success"><CheckIcon size={15} /> {notice}</div>}
       {error && <div className="error">{error}</div>}
 
       <h2>Top up credits</h2>

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api } from '../lib/api.js';
+import { ArrowLeftIcon, EyeIcon, EyeOffIcon } from '../lib/icons.jsx';
 
 export default function Signup({ onAuth }) {
   const [name, setName] = useState('');
@@ -30,7 +31,7 @@ export default function Signup({ onAuth }) {
 
   return (
     <div className="auth-page">
-      <Link to="/" className="back-link">← Back to home</Link>
+      <Link to="/" className="back-link"><ArrowLeftIcon size={14} /> Back to home</Link>
       <div className="card">
         <h1>Sign up</h1>
         <p className="muted">Create your account — anything you did as a guest carries over automatically.</p>
@@ -58,7 +59,7 @@ export default function Signup({ onAuth }) {
                 placeholder="At least 8 characters"
               />
               <button type="button" className="eye-btn" aria-label={showPassword ? 'Hide password' : 'Show password'} onClick={() => setShowPassword((v) => !v)}>
-                {showPassword ? '🙈' : '👁️'}
+                {showPassword ? <EyeOffIcon /> : <EyeIcon />}
               </button>
             </div>
           </div>

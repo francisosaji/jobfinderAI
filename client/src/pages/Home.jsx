@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { ArrowRightIcon, PlayIcon, SparkleIcon } from '../lib/icons.jsx';
 import { Link, useNavigate } from 'react-router-dom';
 import BrandLogo from '../lib/logo.jsx';
 import SampleDemo from '../components/SampleDemo.jsx';
@@ -20,7 +21,7 @@ export default function Home() {
       <section className="hero">
         <div className="container">
           <BrandLogo size={64} showWordmark={false} />
-          <p className="hero-badge">✦ AI agent for job seekers · free to start</p>
+          <p className="hero-badge"><SparkleIcon size={15} /> AI agent for job seekers · free to start</p>
           <h1>
             Your next job,<br />
             applied for <span>with you watching.</span>
@@ -46,8 +47,8 @@ export default function Home() {
           </p>
 
           <div className="hero-actions">
-            <a href="#sample-demo" className="btn btn-outline">▶ Watch sample demo</a>
-            <Link to="/how-it-works" className="btn-ghost">How it works →</Link>
+            <a href="#sample-demo" className="btn btn-outline"><PlayIcon size={16} /> Watch sample demo</a>
+            <Link to="/how-it-works" className="btn-ghost">How it works <ArrowRightIcon size={15} /></Link>
           </div>
         </div>
       </section>

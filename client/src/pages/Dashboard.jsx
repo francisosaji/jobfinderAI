@@ -1,6 +1,6 @@
 import React, { useContext, useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import Sidebar, { DASH_TABS } from '../components/Sidebar.jsx';
+import Sidebar, { DASH_TABS, ICONS } from '../components/Sidebar.jsx';
 import Chat from '../components/Chat.jsx';
 import Jobs from '../components/Jobs.jsx';
 import Resume from '../components/Resume.jsx';
@@ -157,6 +157,7 @@ export default function Dashboard({ user }) {
             onClick={() => selectTab(t.id)}
             aria-current={tab === t.id ? 'page' : undefined}
           >
+            <span className="tab-icon" aria-hidden="true">{ICONS[t.id]}</span>
             {t.short}
           </button>
         ))}

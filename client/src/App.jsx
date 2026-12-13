@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Routes, Route, Navigate, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import Header from './components/Header.jsx';
+import BrandLogo from './lib/logo.jsx';
 import Home from './pages/Home.jsx';
 import Demo from './pages/Demo.jsx';
 import HowItWorks from './pages/HowItWorks.jsx';
@@ -22,16 +24,14 @@ function loadCachedUser() {
   }
 }
 
+// Muse footer: small and centred — J logo + "Jobfinda AI" and a "How it
+// works" link only. No long paragraph, no copyright line.
 function Footer() {
   return (
     <footer className="footer">
-      <div className="container">
-        <p>
-          Jobfinda AI chats with you, tailors your resume, scouts every major job board and
-          applies live while you watch. You get 15 free credits when you sign up — each job
-          application uses 5 credits.
-        </p>
-        <p className="small">© {new Date().getFullYear()} Jobfinda AI. All rights reserved.</p>
+      <div className="container footer-inner">
+        <span className="footer-brand"><BrandLogo size={26} showWordmark={false} /> <strong>Jobfinda AI</strong></span>
+        <Link to="/how-it-works">How it works</Link>
       </div>
     </footer>
   );

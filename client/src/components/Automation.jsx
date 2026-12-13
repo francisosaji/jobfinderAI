@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { CheckIcon } from '../lib/icons.jsx';
 import { api } from '../lib/api.js';
 
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -55,7 +56,7 @@ export default function Automation({ user }) {
         minMatch: form.minMatch,
         savedSearch: form.savedSearch ? { query: form.savedSearch } : {},
       });
-      setNotice('✓ Automation schedule saved. Jobfinda will prepare applications on your schedule, within your caps — and never applies to the same job twice.');
+      setNotice('Automation schedule saved. Jobfinda will prepare applications on your schedule, within your caps — and never applies to the same job twice.');
       load();
     } catch (err) {
       setError(err.message || 'Could not save the schedule.');
@@ -68,7 +69,7 @@ export default function Automation({ user }) {
     setError('');
     try {
       await api.automationAction(id, action);
-      setNotice(`✓ Schedule ${action === 'run-now' ? 'ran now' : `${action}d`}.`);
+      setNotice(`Schedule ${action === 'run-now' ? 'ran now' : `${action}d`}.`);
       load();
     } catch (err) {
       setError(err.message || `Could not ${action} the schedule.`);
@@ -99,7 +100,7 @@ export default function Automation({ user }) {
         <span className={`pill ${statusLabel === 'Active' ? 'pill-green' : 'pill-grey'}`}>{statusLabel}</span>
       </p>
 
-      {notice && <div className="success">{notice}</div>}
+      {notice && <div className="success"><CheckIcon size={15} /> {notice}</div>}
       {error && <div className="error">{error}</div>}
 
       <div className="grid-3" style={{ marginBottom: 20 }}>

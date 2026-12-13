@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../lib/api.js';
+import { ChevronDownIcon, ChevronUpIcon, ExternalIcon } from '../lib/icons.jsx';
 
 // Job History (Muse v34) — summary pills, desktop table (Job / Date
 // submitted / Status / Credits used), empty state, then the Application
@@ -139,14 +140,14 @@ export default function Applications() {
             {a.coverLetter && (
               <div style={{ marginTop: 12 }}>
                 <button type="button" className="btn-ghost btn-sm" onClick={() => setOpenCover((o) => ({ ...o, [a.id]: !o[a.id] }))}>
-                  {openCover[a.id] ? 'Hide cover letter' : 'Cover letter sent with this application'} {openCover[a.id] ? '▴' : '▾'}
+                  {openCover[a.id] ? 'Hide cover letter' : 'Cover letter sent with this application'} {openCover[a.id] ? <ChevronUpIcon size={14} /> : <ChevronDownIcon size={14} />}
                 </button>
                 {openCover[a.id] && <p className="small" style={{ whiteSpace: 'pre-wrap', marginTop: 8 }}>{a.coverLetter}</p>}
               </div>
             )}
             {a.job?.url && (
               <p className="small" style={{ margin: '10px 0 0' }}>
-                <a href={a.job.url} target="_blank" rel="noreferrer">Reopen posting ↗</a>
+                <a href={a.job.url} target="_blank" rel="noreferrer">Reopen posting <ExternalIcon size={14} /></a>
               </p>
             )}
           </div>

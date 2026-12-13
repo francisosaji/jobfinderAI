@@ -117,6 +117,7 @@ p { margin: 0 0 1em; }
 }
 .header-inner { display: flex; align-items: center; gap: 16px; height: 64px; }
 .header-nav { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.header-nav a svg, .header-nav button svg, .mobile-menu button svg, .pill svg { vertical-align: -3px; }
 .header-nav a, .header-nav button {
   color: var(--navy); font-weight: 600; padding: 8px 12px; border-radius: 8px;
   background: none; border: none; font-size: 0.95rem; white-space: nowrap;
@@ -242,11 +243,12 @@ p { margin: 0 0 1em; }
 .dash { display: flex; min-height: calc(100vh - 65px); }
 .sidebar {
   width: 248px; flex-shrink: 0; background: #fff; border-right: 1px solid var(--border);
-  padding: 20px 16px; display: flex; flex-direction: column; gap: 4px;
+  padding: 12px 16px; display: flex; flex-direction: column; gap: 2px;
   position: sticky; top: 65px; height: calc(100vh - 65px); overflow-y: auto;
 }
 .sidebar-brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 16px; color: var(--navy); font-size: 1.1rem; }
-.sidebar-user { padding: 14px; background: var(--section); border-radius: 12px; margin-top: 16px; overflow-wrap: anywhere; }
+.sidebar-brand strong { white-space: nowrap; font-family: 'Plus Jakarta Sans', 'Public Sans', sans-serif; font-weight: 800; letter-spacing: -0.02em; }
+.sidebar-user { padding: 14px; background: var(--section); border-radius: 12px; margin-top: auto; overflow-wrap: anywhere; }
 .sidebar-user strong { display: block; color: var(--navy); }
 .sidebar-user span { font-size: 0.88rem; color: var(--muted); word-break: break-all; }
 .sidebar-user .credits-line { margin-top: 8px; font-weight: 700; color: var(--blue); font-size: 1.05rem; }
@@ -255,13 +257,13 @@ p { margin: 0 0 1em; }
   display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 1.2rem; margin-bottom: 8px;
 }
 .sidebar nav button {
-  display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 11px 14px;
+  display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 9px 14px;
   background: none; border: none; border-radius: 10px; font-weight: 600; color: var(--navy); font-size: 0.97rem;
 }
 .sidebar nav button:hover { background: var(--section); }
 .sidebar nav button.active { background: var(--blue-soft); color: var(--blue); }
 .sidebar nav button .tab-icon { display: inline-flex; color: inherit; flex-shrink: 0; }
-.sidebar nav button .tab-label { flex: 1; min-width: 0; }
+.sidebar nav button .tab-label { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sidebar nav button .tab-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--blue); flex-shrink: 0; }
 .dash-main { flex: 1; min-width: 0; padding: 28px; }
 .dash-main h1 { font-size: 1.6rem; }
@@ -290,6 +292,13 @@ p { margin: 0 0 1em; }
 .agent-avatar {
   width: 44px; height: 44px; border-radius: 50%; background: var(--blue); color: #fff;
   display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 1.2rem; flex-shrink: 0;
+}
+/* Agent header logo — Muse: square blue J mark with a small blue online dot
+   at its lower-right corner (not a round circle with a letter). */
+.agent-logo-wrap { position: relative; display: inline-flex; flex-shrink: 0; line-height: 0; }
+.agent-logo-wrap .online-dot {
+  position: absolute; right: -2px; bottom: -2px; width: 12px; height: 12px;
+  border-radius: 50%; background: var(--blue); border: 2px solid #fff;
 }
 .msg-wrap { display: flex; flex-direction: column; gap: 4px; }
 .msg-wrap-agent { align-items: flex-start; }
@@ -416,7 +425,10 @@ th { color: var(--navy); font-size: 0.88rem; text-transform: uppercase; letter-s
   .mobile-tabs button {
     flex: 1; min-width: 0; background: none; border: none; padding: 8px 2px;
     font-size: 0.72rem; font-weight: 700; color: var(--muted); border-radius: 8px;
+    display: flex; flex-direction: column; align-items: center; gap: 3px;
   }
+  .mobile-tabs button .tab-icon { display: inline-flex; }
+  .mobile-tabs button .tab-icon svg { width: 18px; height: 18px; }
   .mobile-tabs button.active { color: var(--blue); background: var(--blue-soft); }
   .grid-2, .grid-3 { grid-template-columns: 1fr; }
   .section { padding: 44px 0; }
@@ -430,3 +442,34 @@ th { color: var(--navy); font-size: 0.88rem; text-transform: uppercase; letter-s
   .how-card { width: 100%; margin-left: 72px; }
   .how-assurance { margin-top: 32px; }
 }
+
+/* --- Icon + Muse-match layout (2026-12-12) --- */
+/* Small centred Muse footer: J logo + "Jobfinda AI" + How it works only. */
+.footer { padding: 20px 0; }
+.footer-inner { display: flex; align-items: center; justify-content: center; gap: 28px; }
+.footer-brand { display: inline-flex; align-items: center; gap: 8px; color: var(--navy); font-weight: 700; }
+.footer a { color: var(--blue); font-weight: 600; text-decoration: none; }
+/* Inline SVG icons sit on the text baseline everywhere. */
+.btn svg, .btn-ghost svg, .btn-outline svg, .chip svg, .pill svg,
+.success svg, .error svg, .hero-badge svg, .back-link svg, .eye-btn svg,
+.job-points svg, .how-check svg, .how-file-check svg, .demo-rail-num svg,
+.msg-label svg, .credits-line svg, .sidebar-user .btn svg, .job-view-link svg {
+  vertical-align: -3px; flex-shrink: 0;
+}
+.chip { display: inline-flex; align-items: center; gap: 6px; }
+.btn, .btn-ghost, .btn-outline { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.back-link { display: inline-flex; align-items: center; gap: 6px; }
+.hero-badge { display: inline-flex; align-items: center; gap: 6px; }
+.success { display: flex; align-items: flex-start; gap: 6px; }
+/* Chat bubbles (Muse): agent label row with square J logo + timestamp. */
+.msg-label { display: flex; align-items: center; gap: 6px; font-size: 0.8rem; font-weight: 700; color: var(--muted); margin-bottom: 4px; }
+.msg-label .msg-time { font-weight: 500; font-size: 0.75rem; color: var(--muted); }
+.msg-label-user { justify-content: flex-end; }
+/* Job cards (Muse): title row with posted date, blue-check description points. */
+.job-title-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.job-posted { white-space: nowrap; }
+.job-points { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; }
+.job-points li { display: flex; align-items: flex-start; gap: 6px; font-size: 0.92rem; color: var(--text); }
+.job-points li svg { color: var(--blue); margin-top: 2px; }
+.job-actions { display: flex; flex-direction: column; gap: 8px; align-items: stretch; flex-shrink: 0; }
+.job-view-link { justify-content: center; color: var(--blue); font-weight: 600; text-decoration: none; }

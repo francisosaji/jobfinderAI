@@ -1,4 +1,5 @@
 import React from 'react';
+import { ArrowLeftIcon, CheckIcon } from '../lib/icons.jsx';
 import { Link } from 'react-router-dom';
 
 // How it works — matches the Muse-hosted Jobfinda AI page (v34) exactly:
@@ -63,7 +64,7 @@ const STEPS = [
     body: 'Add your resume as MS Word (.doc / .docx), PDF or text — or paste the text, or skip it and the agent builds from your answers. It reads your experience and skills so it can tailor everything that follows.',
     detail: (
       <div className="how-detail">
-        <p className="how-file"><span className="how-file-check" aria-hidden="true">✓</span> your-resume.docx</p>
+        <p className="how-file"><span className="how-file-check" aria-hidden="true"><CheckIcon size={15} /></span> your-resume.docx</p>
         <div className="chip-row">
           {['.docx', '.doc', 'PDF', 'Paste text', 'Or skip'].map((c) => (
             <span key={c} className="chip">{c}</span>
@@ -99,7 +100,7 @@ const STEPS = [
     detail: (
       <ul className="how-checklist">
         {['Reading the posting', 'Tailoring your resume to this', 'Writing your cover letter', 'Filling in your application fields', 'Review your application packet', 'Applying for the job automatically'].map((item) => (
-          <li key={item}><span className="how-check" aria-hidden="true">✓</span> {item}</li>
+          <li key={item}><span className="how-check" aria-hidden="true"><CheckIcon size={15} /></span> {item}</li>
         ))}
       </ul>
     ),
@@ -143,7 +144,7 @@ export default function HowItWorks() {
       <section className="hero" style={{ paddingBottom: 24 }}>
         <div className="container">
           <div style={{ textAlign: 'left', marginBottom: 8 }}>
-            <Link to="/" className="back-link" style={{ marginBottom: 0 }}>← Back</Link>
+            <Link to="/" className="back-link" style={{ marginBottom: 0 }}><ArrowLeftIcon size={14} /> Back</Link>
           </div>
           <span className="hero-badge">How it works</span>
           <h1>From first chat to <span>submitted.</span></h1>

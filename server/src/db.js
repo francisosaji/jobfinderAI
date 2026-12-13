@@ -1,7 +1,7 @@
 'use strict';
 /**
  * Jobfinda AI — database layer (node:sqlite, built into Node 22+).
- * WAL mode. Migrations 0001-0010, applied in order, tracked in `migrations`.
+ * WAL mode. Migrations 0001-0011, applied in order, tracked in `migrations`.
  * Data dir: env DATA_DIR (default ./data, relative to server root).
  * No secrets or real user data are seeded. The only seeded account-adjacent
  * fact is the Super Admin email (donfrancis89@gmail.com) from the product

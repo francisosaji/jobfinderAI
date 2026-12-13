@@ -6,6 +6,12 @@
  * APP_URL, SMTP_*, EMAIL_FROM, EMAIL_MODE, CORS_ORIGIN, CLIENT_DIR.
  */
 require('dotenv').config();
+// Also try the server-local and repo-root .env files (no override of vars
+// already set): under systemd the working directory is not always the repo
+// root, and a missed .env used to mean the JWT secret silently fell back
+// to the dev default. Env vars / EnvironmentFile still win.
+require('dotenv').config({ path: require('path').join(__dirname, '.env') });
+require('dotenv').config({ path: require('path').join(__dirname, '..', '..', '.env') });
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');

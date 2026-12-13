@@ -20,11 +20,73 @@ const { sendEmail, notify, TEMPLATES } = require('./email');
 const SUPER_ADMIN_EMAIL = 'donfrancis89@gmail.com';
 const SUPER_ADMIN_GRANT_CREDITS = 1000; // exactly once; total 1015 with welcome credits
 const IDLE_TIMEOUT_MS = 12 * 60 * 60 * 1000; // 12 hours
-const JWT_SECRET = process.env.JWT_SECRET || 'dev-only-change-me';
+const TOKEN_ROTATE_AFTER_MS = 6 * 60 * 60 * 1000; // rotate a token in use > 6h
+// The JWT itself is long-lived; the server-side session row is the real
+// authority (12h idle expiry, sliding on every authed call). The old code
+// signed JWTs with expiresIn '12h', so a token died exactly 12h after
+// login even for an active user — contradicting the "12h of inactivity"
+// rule. Now the JWT only dies if its session row is idle-expired/revoked.
+const JWT_TTL = '30d';
+
+// Resolve the JWT secret, stable across restarts:
+// 1. JWT_SECRET env (preferred — set it in the VPS env file).
+// 2. A persisted secret in DATA_DIR/jwt_secret (0600), created once.
+// 3. Dev fallback only (never in production).
+// The old code fell back to the literal 'dev-only-change-me' whenever the
+// env file was not loaded (e.g. dotenv reading the wrong cwd under systemd).
+// That string is stable, so it alone did not rotate secrets — but any setup
+// running two processes with different secrets (one from env, one fallback)
+// makes tokens signed by one fail on the other with 401, which used to drop
+// the user to the login page. A persisted secret removes that class entirely.
+function resolveJwtSecret() {
+  if (process.env.JWT_SECRET && process.env.JWT_SECRET !== 'dev-only-change-me') {
+    return process.env.JWT_SECRET;
+  }
+  const fs = require('fs');
+  const path = require('path');
+  const { DATA_DIR } = require('./db');
+  const secretFile = path.join(DATA_DIR, 'jwt_secret');
+  try {
+    const saved = fs.readFileSync(secretFile, 'utf8').trim();
+    if (saved.length >= 32) return saved;
+  } catch { /* no persisted secret yet */ }
+  if (process.env.NODE_ENV === 'production') {
+    console.warn('[auth] WARNING: JWT_SECRET is not set — generating and persisting a secret in DATA_DIR. Set JWT_SECRET in the environment for multi-instance setups.');
+  }
+  const secret = crypto.randomBytes(32).toString('hex');
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(secretFile, secret, { mode: 0o600 });
+  } catch (err) {
+    console.warn('[auth] could not persist JWT secret, using in-memory secret:', err.message);
+  }
+  return secret;
+}
+const JWT_SECRET = resolveJwtSecret();
 const RESET_CODE_TTL_MS = 15 * 60 * 1000;
 
 function hashToken(t) { return crypto.createHash('sha256').update(t).digest('hex'); }
-function newToken(userId) { return jwt.sign({ sub: userId }, JWT_SECRET, { expiresIn: '12h' }); }
+function newToken(userId) { return jwt.sign({ sub: userId }, JWT_SECRET, { expiresIn: JWT_TTL }); }
+
+/**
+ * Sliding refresh: if the presented token was issued more than 6h ago,
+ * mint a fresh token for the same session row and return it (null otherwise).
+ * The old token stops working once the row's hash is replaced, so callers
+ * must store the returned token — /auth/me returns it and api.js picks it
+ * up automatically. Rotation only happens on /auth/me (one call per app
+ * load), never mid-flight on other endpoints.
+ */
+function maybeRotateToken(token) {
+  let payload;
+  try { payload = jwt.verify(token, JWT_SECRET); } catch { return null; }
+  if (!payload.iat || Date.now() - payload.iat * 1000 < TOKEN_ROTATE_AFTER_MS) return null;
+  const d = getDb();
+  const row = d.prepare('SELECT * FROM sessions WHERE token_hash=? AND revoked_at IS NULL').get(hashToken(token));
+  if (!row) return null;
+  const fresh = newToken(payload.sub);
+  d.prepare('UPDATE sessions SET token_hash=? WHERE id=?').run(hashToken(fresh), row.id);
+  return fresh;
+}
 
 function createSession(userId, req) {
   const d = getDb();
@@ -184,4 +246,5 @@ module.exports = {
   SUPER_ADMIN_EMAIL, IDLE_TIMEOUT_MS, signup, login, publicUser,
   requestPasswordReset, confirmPasswordReset, changePassword, closeAccount,
   requireAuth, revokeSession, revokeAllSessions, createSession, verifyToken,
+  maybeRotateToken,
 };

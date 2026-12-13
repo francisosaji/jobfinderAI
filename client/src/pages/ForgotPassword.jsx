@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../lib/api.js';
+import { ArrowLeftIcon } from '../lib/icons.jsx';
 
 export default function ForgotPassword() {
   const [email, setEmail] = useState('');
@@ -24,7 +25,7 @@ export default function ForgotPassword() {
 
   return (
     <div className="auth-page">
-      <Link to="/" className="back-link">← Back to home</Link>
+      <Link to="/" className="back-link"><ArrowLeftIcon size={14} /> Back to home</Link>
       <div className="card">
         <h1>Forgot password</h1>
         <p className="muted">Enter the email you signed up with and we&apos;ll send you a reset link.</p>

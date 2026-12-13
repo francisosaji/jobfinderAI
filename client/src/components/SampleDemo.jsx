@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { ArrowLeftIcon, ArrowRightIcon, CheckIcon, FileIcon, PauseIcon, PlayIcon, RestartIcon } from '../lib/icons.jsx';
 import { Link } from 'react-router-dom';
 
 // Sample demo — fully self-contained, no login, no credits, nothing is
@@ -145,7 +146,7 @@ export default function SampleDemo() {
                   className={`demo-rail-item ${i === step ? 'active' : ''} ${i < step ? 'done' : ''}`}
                   onClick={() => { setPlaying(false); setStep(i); }}
                 >
-                  <span className="demo-rail-num">{i < step ? '✓' : i + 1}</span>
+                  <span className="demo-rail-num">{i < step ? <CheckIcon size={14} /> : i + 1}</span>
                   {s.label}
                 </button>
               </li>
@@ -165,7 +166,7 @@ export default function SampleDemo() {
                   ))}
                 </div>
                 {current.attachment && (
-                  <p className="small muted" style={{ margin: '8px 0 0' }}>📄 {current.attachment}</p>
+                  <p className="small muted" style={{ margin: '8px 0 0' }}><FileIcon size={14} /> {current.attachment}</p>
                 )}
               </div>
             )}
@@ -181,7 +182,7 @@ export default function SampleDemo() {
 
             {current.bullets && (
               <ul className="demo-list">
-                {current.bullets.map((b) => (<li key={b}>✓ {b}</li>))}
+                {current.bullets.map((b) => (<li key={b}><CheckIcon size={14} /> {b}</li>))}
               </ul>
             )}
 
@@ -204,7 +205,7 @@ export default function SampleDemo() {
 
             {current.submitted && (
               <div className="success" style={{ marginTop: 12 }}>
-                <strong>✓ Application submitted</strong> — Mercy General Hospital received Maya&apos;s
+                <strong><CheckIcon size={15} /> Application submitted</strong> — Mercy General Hospital received Maya&apos;s
                 application. Confirmation email sent, and the job is now in Job History.
                 <p className="small muted" style={{ margin: '8px 0 0' }}>No application was sent and no credits were used — this is a sample.</p>
               </div>
@@ -214,11 +215,11 @@ export default function SampleDemo() {
 
         <div className="toolbar demo-controls">
           <button type="button" className="btn btn-sm" onClick={() => setPlaying((p) => !p)}>
-            {playing ? '⏸ Pause' : '▶ Play'}
+            {playing ? <><PauseIcon size={15} /> Pause</> : <><PlayIcon size={15} /> Play</>}
           </button>
-          <button type="button" className="btn btn-outline btn-sm" onClick={() => setStep((s) => Math.max(0, s - 1))} disabled={step === 0}>← Back</button>
-          <button type="button" className="btn btn-outline btn-sm" onClick={() => setStep((s) => Math.min(DEMO_STEPS.length - 1, s + 1))} disabled={finished}>Next →</button>
-          <button type="button" className="btn-ghost btn-sm" onClick={restart}>↺ Restart</button>
+          <button type="button" className="btn btn-outline btn-sm" onClick={() => setStep((s) => Math.max(0, s - 1))} disabled={step === 0}><ArrowLeftIcon size={14} /> Back</button>
+          <button type="button" className="btn btn-outline btn-sm" onClick={() => setStep((s) => Math.min(DEMO_STEPS.length - 1, s + 1))} disabled={finished}>Next <ArrowRightIcon size={14} /></button>
+          <button type="button" className="btn-ghost btn-sm" onClick={restart}><RestartIcon size={14} /> Restart</button>
           <span className="spacer" />
           <span className="small muted">Step {step + 1} of {DEMO_STEPS.length}</span>
         </div>

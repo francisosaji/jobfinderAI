@@ -1,5 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { api, saveGuestState } from '../lib/api.js';
+import BrandLogo from '../lib/logo.jsx';
+import { ArrowRightIcon, CheckIcon, CompassIcon, FileIcon, HistoryIcon, PaperclipIcon, PlayIcon, SearchIcon, SendIcon, SparkleIcon, UploadIcon } from '../lib/icons.jsx';
 
 // Agent tab (Muse v34) — chat card with the agent header ("online · replies
 // instantly" / "typing…" while busy), bubbles labelled "Jobfinda AI agent",
@@ -21,8 +23,14 @@ const PROMPTS = [
 const ACCEPTED = '.pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
 export default function Chat({ user, onSelectTab }) {
+  // Muse v34 returning-user greeting, personalised with what we know
+  // (first name + credit balance); guests get the generic greeting.
+  const firstName = (user?.name || '').trim().split(/\s+/)[0];
+  const greeting = firstName
+    ? `Welcome back, ${firstName} — continuing where you left off. You have ${Number(user?.credits ?? 0).toLocaleString()} credits in your account. Scanning and tailoring are included; each job application form I complete takes 5 credits. Tell me what job you're looking for, or tap “Apply live” on any posting, select up to 10 jobs, or say “apply all jobs” — after you review, I apply automatically.`
+    : `Hi! I'm Jobfinda AI. Tell me what job you're looking for and I'll scout the boards and apply for you — while you watch.`;
   const [messages, setMessages] = useState([
-    { from: 'agent', text: `Hi${user?.name ? ` ${user.name}` : ''}! I'm Jobfinda AI. Tell me what job you're looking for and I'll scout the boards and apply for you — while you watch.` },
+    { from: 'agent', text: greeting },
     { from: 'agent', text: PROMPTS[0].question },
   ]);
   const [input, setInput] = useState('');
@@ -34,7 +42,7 @@ export default function Chat({ user, onSelectTab }) {
   const [showUpload, setShowUpload] = useState(false);
   const fileRef = useRef(null);
 
-  const push = (from, text) => setMessages((m) => [...m, { from, text }]);
+  const push = (from, text) => setMessages((m) => [...m, { from, text, at: Date.now() }]);
 
   const sendText = async (text) => {
     const clean = text.trim();
@@ -71,19 +79,19 @@ export default function Chat({ user, onSelectTab }) {
 
   const role = answers.role || '';
   const chips = [
-    { label: 'Upload my resume', action: () => setShowUpload(true) },
-    { label: role ? `Find me fresh ${role} jobs` : 'Find me fresh jobs', action: () => sendText(role ? `Find me fresh ${role} jobs` : 'Find me fresh jobs') },
-    { label: role ? `Tailor my resume for ${role}` : 'Tailor my resume', action: () => sendText(role ? `Tailor my resume for ${role}` : 'Tailor my resume') },
-    { label: 'Apply all jobs', action: () => sendText('apply all jobs') },
-    { label: 'How are my applications doing?', action: () => sendText('How are my applications doing?') },
-    { label: 'What should I do next?', action: () => sendText('What should I do next?') },
+    { label: 'Upload my resume', icon: <UploadIcon />, action: () => setShowUpload(true) },
+    { label: role ? `Find me fresh ${role} jobs` : 'Find me fresh jobs', icon: <SearchIcon />, action: () => sendText(role ? `Find me fresh ${role} jobs` : 'Find me fresh jobs') },
+    { label: role ? `Tailor my resume for ${role}` : 'Tailor my resume', icon: <SparkleIcon />, action: () => sendText(role ? `Tailor my resume for ${role}` : 'Tailor my resume') },
+    { label: 'Apply all jobs', icon: <PlayIcon />, action: () => sendText('apply all jobs') },
+    { label: 'How are my applications doing?', icon: <HistoryIcon />, action: () => sendText('How are my applications doing?') },
+    { label: 'What should I do next?', icon: <CompassIcon />, action: () => sendText('What should I do next?') },
   ];
 
   const onResume = async (file) => {
     if (!file) return;
     setResumeName(file.name);
     setNotice('');
-    push('user', `📎 Uploaded resume: ${file.name}`);
+    push('user', `Uploaded resume: ${file.name}`);
     try {
       await api.uploadResume(file);
       push('agent', `Got your resume (${file.name}). I'll use it to tailor every application.`);
@@ -98,7 +106,12 @@ export default function Chat({ user, onSelectTab }) {
     <div>
       <div className="card agent-card">
         <div className="agent-head">
-          <div className="agent-avatar" aria-hidden="true">J</div>
+          {/* Muse: square blue J logo (not a round circle) with a small blue
+              online dot at its lower-right corner. */}
+          <span className="agent-logo-wrap" aria-hidden="true">
+            <BrandLogo size={44} showWordmark={false} />
+            <span className="online-dot" />
+          </span>
           <div>
             <strong>Jobfinda AI agent</strong>
             <span className="small muted" style={{ display: 'block' }}>{busy ? 'typing…' : 'online · replies instantly'}</span>
@@ -109,13 +122,17 @@ export default function Chat({ user, onSelectTab }) {
           <div className="chat-messages" aria-live="polite">
             {messages.map((m, i) => (
               <div key={i} className={`msg-wrap msg-wrap-${m.from}`}>
-                {m.from === 'agent' && <span className="msg-label">Jobfinda AI agent</span>}
+                {m.from === 'agent' ? (
+                  <span className="msg-label"><BrandLogo size={22} showWordmark={false} /> Jobfinda AI agent{m.at ? <span className="msg-time">{new Date(m.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span> : null}</span>
+                ) : (
+                  m.at ? <span className="msg-label msg-label-user"><span className="msg-time">{new Date(m.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span></span> : null
+                )}
                 <div className={`msg msg-${m.from}`}>{m.text}</div>
               </div>
             ))}
             {busy && (
               <div className="msg-wrap msg-wrap-agent">
-                <span className="msg-label">Jobfinda AI agent</span>
+                <span className="msg-label"><BrandLogo size={22} showWordmark={false} /> Jobfinda AI agent</span>
                 <div className="msg msg-agent">Jobfinda is thinking…</div>
               </div>
             )}
@@ -139,9 +156,9 @@ export default function Chat({ user, onSelectTab }) {
                   onChange={(e) => onResume(e.target.files?.[0])}
                 />
                 {resumeName ? (
-                  <span>📄 <strong>{resumeName}</strong> — uploaded ✓ (click to replace)</span>
+                  <span><FileIcon size={18} /> <strong>{resumeName}</strong> — uploaded <CheckIcon size={15} /> (click to replace)</span>
                 ) : (
-                  <span>📎 <strong>Drop your resume here</strong> or click to browse<br /><span className="small">PDF or Word (.doc / .docx)</span></span>
+                  <span><PaperclipIcon size={18} /> <strong>Drop your resume here</strong> or click to browse<br /><span className="small">PDF or Word (.doc / .docx)</span></span>
                 )}
               </div>
               {notice && <div className="error" style={{ marginTop: 10 }}>{notice}</div>}
@@ -154,7 +171,7 @@ export default function Chat({ user, onSelectTab }) {
           <div className="chip-row" style={{ marginBottom: 12 }} aria-label="Quick actions">
             {chips.map((c) => (
               <button key={c.label} type="button" className="chip" disabled={busy} onClick={c.action}>
-                {c.label}
+                {c.icon} {c.label}
               </button>
             ))}
           </div>
@@ -167,7 +184,7 @@ export default function Chat({ user, onSelectTab }) {
               placeholder="Ask your agent… e.g. “apply all jobs” or “find remote nurse jobs”"
               aria-label="Ask your agent"
             />
-            <button type="submit" className="btn btn-round" disabled={busy} aria-label="Send">➤</button>
+            <button type="submit" className="btn btn-round" disabled={busy} aria-label="Send"><SendIcon /></button>
           </form>
         </div>
       </div>
@@ -178,9 +195,9 @@ export default function Chat({ user, onSelectTab }) {
           <span key={k} className="pill">{k}: {v}</span>
         ))}
         {Object.keys(answers).length === 0 && <span className="small muted">Answer the questions above and they&apos;ll show up here.</span>}
-        {resumeName && <span className="pill pill-green">📄 {resumeName}</span>}
+        {resumeName && <span className="pill pill-green"><FileIcon size={14} /> {resumeName}</span>}
         <button type="button" className="btn btn-outline btn-sm" style={{ marginLeft: 'auto' }} onClick={() => onSelectTab?.('jobs')}>
-          See matching jobs →
+          See matching jobs <ArrowRightIcon size={14} />
         </button>
       </div>
     </div>

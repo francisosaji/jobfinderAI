@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { CheckIcon } from '../lib/icons.jsx';
 import { api } from '../lib/api.js';
+import { DownloadIcon, FileIcon } from '../lib/icons.jsx';
 
 // Resume Studio (Muse v34) — two columns: left "Your resume" card + "Tailor
 // for a job type" form; right "Tailored versions" list. Downloads are PDF or
@@ -40,7 +42,7 @@ export default function Resume({ user }) {
     setError('');
     try {
       const data = await api.uploadResume(file);
-      setNotice(`✓ Resume uploaded: ${data.resume?.originalName || file.name}.`);
+      setNotice(`Resume uploaded: ${data.resume?.originalName || file.name}.`);
       load();
     } catch (err) {
       setError(err.message || 'Resume upload failed. Please try a PDF or Word file.');
@@ -68,7 +70,7 @@ export default function Resume({ user }) {
       a.click();
       a.remove();
       URL.revokeObjectURL(a.href);
-      setNotice(`✓ Resume downloaded as ${format === 'docx' ? 'Word (.docx)' : 'PDF'}.`);
+      setNotice(`Resume downloaded as ${format === 'docx' ? 'Word (.docx)' : 'PDF'}.`);
     } catch (err) {
       setError(err.message || 'Download failed. Make sure a resume has been uploaded in the Agent tab.');
     }
@@ -96,7 +98,7 @@ export default function Resume({ user }) {
       }
       const data = await api.tailorResume(latest.id, job.id);
       setTailored((t) => [{ id: latest.id, name: latest.original_name || latest.originalName, tailoredFor: job.id, jobTitle: job.title, company: job.company, text: data.resume?.tailoredText || '' }, ...t]);
-      setNotice(`✓ Resume tailored for ${job.title} at ${job.company}${emphasis ? `, emphasizing: ${emphasis}` : ''}.`);
+      setNotice(`Resume tailored for ${job.title} at ${job.company}${emphasis ? `, emphasizing: ${emphasis}` : ''}.`);
       load();
     } catch (err) {
       setError(err.message || 'Tailoring failed. Please try again.');
@@ -113,7 +115,7 @@ export default function Resume({ user }) {
         PDF or Word — never as plain text.
       </p>
 
-      {notice && <div className="success">{notice}</div>}
+      {notice && <div className="success"><CheckIcon size={15} /> {notice}</div>}
       {error && <div className="error">{error}</div>}
 
       <div className="grid-2" style={{ alignItems: 'start' }}>
@@ -122,7 +124,7 @@ export default function Resume({ user }) {
             <h3>Your resume</h3>
             {latest ? (
               <>
-                <p style={{ marginBottom: 4 }}><strong>📄 {latest.original_name || latest.originalName}</strong></p>
+                <p style={{ marginBottom: 4 }}><strong><FileIcon size={16} /> {latest.original_name || latest.originalName}</strong></p>
                 <p className="small muted">
                   Uploaded {latest.created_at ? new Date(latest.created_at).toLocaleDateString() : ''}
                   {latest.size_bytes ? ` · ${Math.round(latest.size_bytes / 1024)} KB` : ''}
@@ -161,7 +163,7 @@ export default function Resume({ user }) {
                   className="btn btn-outline btn-sm"
                   onClick={() => {
                     try { localStorage.setItem('jobfinda_pasted_resume', pasteText); } catch { /* ignore */ }
-                    setNotice('✓ Pasted resume text saved on this device.');
+                    setNotice('Pasted resume text saved on this device.');
                     setPasteOpen(false);
                   }}
                 >
@@ -173,8 +175,8 @@ export default function Resume({ user }) {
               Accepted formats: MS Word (.doc / .docx), PDF. Your original resume is never overwritten — each application keeps its own tailored copy.
             </p>
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 16 }}>
-              <button type="button" className="btn btn-outline btn-sm" onClick={() => download('pdf')}>⬇ Download as PDF</button>
-              <button type="button" className="btn btn-outline btn-sm" onClick={() => download('docx')}>⬇ Download as Word (.docx)</button>
+              <button type="button" className="btn btn-outline btn-sm" onClick={() => download('pdf')}><DownloadIcon size={15} /> Download as PDF</button>
+              <button type="button" className="btn btn-outline btn-sm" onClick={() => download('docx')}><DownloadIcon size={15} /> Download as Word (.docx)</button>
             </div>
           </div>
 

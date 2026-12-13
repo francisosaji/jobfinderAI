@@ -64,6 +64,10 @@ async function request(path, { method = 'GET', body, headers = {}, isForm = fals
     err.data = data;
     throw err;
   }
+  // Sliding session refresh: the server rotates long-used tokens on
+  // /auth/me and returns the fresh token in the body — store it so the
+  // session never dies just because the JWT aged out.
+  if (data && typeof data.token === 'string' && data.token !== token) setToken(data.token);
   return data;
 }
 

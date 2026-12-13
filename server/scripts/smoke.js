@@ -94,8 +94,8 @@ initDb();
 
   // 12. Migrations applied.
   const migs = getDb().prepare('SELECT COUNT(*) c FROM migrations').get();
-  assert.strictEqual(migs.c, 10, '10 migrations');
-  console.log('12. migrations (10) OK');
+  assert.strictEqual(migs.c, 11, '11 migrations');
+  console.log('12. migrations (11) OK');
 
   console.log(`\nSMOKE OK — temp data dir: ${tmp}`);
   process.exit(0);

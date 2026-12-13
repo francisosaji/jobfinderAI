@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { BanIcon, CheckIcon, CoinsIcon, GearIcon, SendIcon, TrashIcon, UserPlusIcon, WalletIcon } from '../lib/icons.jsx';
 import { api, setToken } from '../lib/api.js';
 
 // Settings (Muse v34) — for a Super Admin: "Settings · Admin dashboard" with
@@ -58,7 +59,7 @@ export default function Settings({ user, onLogout, onSelectTab }) {
     setError('');
     try {
       await api.updateProfile({ name });
-      setNotice('✓ Profile updated.');
+      setNotice('Profile updated.');
     } catch (err) {
       setError(err.message || 'Could not save your profile.');
     }
@@ -69,7 +70,7 @@ export default function Settings({ user, onLogout, onSelectTab }) {
     setAdminError('');
     try {
       await api.adminInvite({ email: inviteEmail, role: inviteRole, permissions: invitePerms });
-      setNotice(`✓ Admin invite sent to ${inviteEmail} (${inviteRole === 'super_admin' ? 'Super Admin' : 'Admin'}).`);
+      setNotice(`Admin invite sent to ${inviteEmail} (${inviteRole === 'super_admin' ? 'Super Admin' : 'Admin'}).`);
       setInviteEmail('');
       setInvitePerms([]);
       loadAdmin();
@@ -83,7 +84,7 @@ export default function Settings({ user, onLogout, onSelectTab }) {
     if (!amount) return;
     try {
       await api.adminCredit({ userId: target.id, credits: amount });
-      setNotice(`✓ ${amount} credits added to ${target.email}.`);
+      setNotice(`${amount} credits added to ${target.email}.`);
       loadAdmin();
     } catch (err) {
       setAdminError(err.message || 'Could not add credits.');
@@ -94,7 +95,7 @@ export default function Settings({ user, onLogout, onSelectTab }) {
     if (suspend && !window.confirm(`Suspend ${target.email}? They will not be able to log in.`)) return;
     try {
       await api.adminSuspend({ userId: target.id, suspend });
-      setNotice(`✓ ${target.email} ${suspend ? 'suspended' : 'unsuspended'}.`);
+      setNotice(`${target.email} ${suspend ? 'suspended' : 'unsuspended'}.`);
       loadAdmin();
     } catch (err) {
       setAdminError(err.message || 'Could not change that account.');
@@ -114,7 +115,7 @@ export default function Settings({ user, onLogout, onSelectTab }) {
     if (!window.confirm(`Make ${target.email} a Super Admin? They will have full access.`)) return;
     try {
       await api.adminSetRole(target.id, 'super_admin');
-      setNotice(`✓ ${target.email} is now a Super Admin.`);
+      setNotice(`${target.email} is now a Super Admin.`);
       loadAdmin();
     } catch (err) {
       setAdminError(err.message || 'Could not change that level.');
@@ -125,7 +126,7 @@ export default function Settings({ user, onLogout, onSelectTab }) {
     if (!window.confirm(`Remove ${target.email} as an admin? They will become a regular user.`)) return;
     try {
       await api.adminRemove(target.id);
-      setNotice(`✓ ${target.email} is no longer an admin.`);
+      setNotice(`${target.email} is no longer an admin.`);
       loadAdmin();
     } catch (err) {
       setAdminError(err.message || 'Could not remove that admin.');
@@ -136,7 +137,7 @@ export default function Settings({ user, onLogout, onSelectTab }) {
     setAdminError('');
     try {
       await api.adminInvite({ email: target.email, role: target.role === 'super_admin' ? 'super_admin' : 'admin', permissions: target.permissions || [] });
-      setNotice(`✓ Invite email resent to ${target.email}.`);
+      setNotice(`Invite email resent to ${target.email}.`);
     } catch (err) {
       setAdminError(err.message || 'Resend failed.');
     }
@@ -144,7 +145,7 @@ export default function Settings({ user, onLogout, onSelectTab }) {
 
   const saveInviteLink = () => {
     try { localStorage.setItem('jobfinda_invite_link', inviteLink); } catch { /* ignore */ }
-    setNotice('✓ Invite link saved. It will be included in admin invite emails.');
+    setNotice('Invite link saved. It will be included in admin invite emails.');
   };
 
   const closeAccount = async () => {
@@ -180,11 +181,11 @@ export default function Settings({ user, onLogout, onSelectTab }) {
         </p>
       )}
 
-      {notice && <div className="success">{notice}</div>}
+      {notice && <div className="success"><CheckIcon size={15} /> {notice}</div>}
       {error && <div className="error">{error}</div>}
 
       <div style={{ marginBottom: 20 }}>
-        <button type="button" className="btn btn-sm" onClick={() => onSelectTab?.('credits')}>Top up credits</button>
+        <button type="button" className="btn btn-sm" onClick={() => onSelectTab?.('credits')}><WalletIcon size={15} /> Top up credits</button>
       </div>
 
       {isAdmin && stats && (
@@ -231,14 +232,14 @@ export default function Settings({ user, onLogout, onSelectTab }) {
                 </div>
               </div>
             )}
-            <button type="submit" className="btn btn-sm">{inviteRole === 'super_admin' ? 'Invite Super Admin' : 'Invite Admin'}</button>
+            <button type="submit" className="btn btn-sm"><UserPlusIcon size={15} /> {inviteRole === 'super_admin' ? 'Invite Super Admin' : 'Invite Admin'}</button>
           </form>
 
           <div className="field" style={{ marginTop: 20 }}>
             <label htmlFor="invite-link">Jobfinda AI sign-up / log-in link for invite emails</label>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <input id="invite-link" type="text" value={inviteLink} onChange={(e) => setInviteLink(e.target.value)} style={{ flex: '1 1 240px', padding: '11px 14px', border: '1.5px solid var(--border)', borderRadius: 10 }} />
-              <button type="button" className="btn btn-outline btn-sm" onClick={saveInviteLink}>Save invite link</button>
+              <button type="button" className="btn btn-outline btn-sm" onClick={saveInviteLink}><CheckIcon size={15} /> Save invite link</button>
             </div>
           </div>
 
@@ -278,11 +279,11 @@ export default function Settings({ user, onLogout, onSelectTab }) {
                     </div>
                   </div>
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    <button type="button" className="btn btn-outline btn-sm" onClick={() => creditUser(a)}>Add credits</button>
-                    <button type="button" className="btn btn-outline btn-sm" onClick={() => creditUser(a)}>Grant credits</button>
-                    <button type="button" className="btn btn-outline btn-sm" onClick={() => resendInvite(a)}>Resend invite email</button>
-                    {a.role === 'admin' && <button type="button" className="btn btn-outline btn-sm" onClick={() => makeSuperAdmin(a)}>Make Super Admin</button>}
-                    {a.role === 'admin' && <button type="button" className="btn-ghost btn-sm" onClick={() => removeAdmin(a)}>Remove</button>}
+                    <button type="button" className="btn btn-outline btn-sm" onClick={() => creditUser(a)}><CoinsIcon size={15} /> Add credits</button>
+                    <button type="button" className="btn btn-outline btn-sm" onClick={() => creditUser(a)}><CoinsIcon size={15} /> Grant credits</button>
+                    <button type="button" className="btn btn-outline btn-sm" onClick={() => resendInvite(a)}><SendIcon size={15} /> Resend invite email</button>
+                    {a.role === 'admin' && <button type="button" className="btn btn-outline btn-sm" onClick={() => makeSuperAdmin(a)}><GearIcon size={15} /> Make Super Admin</button>}
+                    {a.role === 'admin' && <button type="button" className="btn-ghost btn-sm" onClick={() => removeAdmin(a)}><TrashIcon size={15} /> Remove</button>}
                   </div>
                 </div>
               </div>
@@ -307,12 +308,12 @@ export default function Settings({ user, onLogout, onSelectTab }) {
                       <td>{u.role || 'user'}</td>
                       <td>{u.credits ?? 0}</td>
                       <td>
-                        <button type="button" className="btn btn-outline btn-sm" onClick={() => creditUser(u)} style={{ marginRight: 6 }}>+ Credits</button>
+                        <button type="button" className="btn btn-outline btn-sm" onClick={() => creditUser(u)} style={{ marginRight: 6 }}><CoinsIcon size={15} /> Credits</button>
                         {u.role !== 'super_admin' && u.status === 'active' && (
-                          <button type="button" className="btn-ghost btn-sm" onClick={() => suspendUser(u, true)}>Suspend</button>
+                          <button type="button" className="btn-ghost btn-sm" onClick={() => suspendUser(u, true)}><BanIcon size={15} /> Suspend</button>
                         )}
                         {u.status === 'suspended' && (
-                          <button type="button" className="btn-ghost btn-sm" onClick={() => suspendUser(u, false)}>Unsuspend</button>
+                          <button type="button" className="btn-ghost btn-sm" onClick={() => suspendUser(u, false)}><CheckIcon size={15} /> Unsuspend</button>
                         )}
                       </td>
                     </tr>
@@ -361,7 +362,7 @@ export default function Settings({ user, onLogout, onSelectTab }) {
             <label htmlFor="settings-email">Email</label>
             <input id="settings-email" type="email" value={user?.email || ''} disabled />
           </div>
-          <button type="submit" className="btn btn-sm">Save profile</button>
+          <button type="submit" className="btn btn-sm"><CheckIcon size={15} /> Save profile</button>
         </form>
       </div>
 
