@@ -431,6 +431,13 @@ th { color: var(--navy); font-size: 0.88rem; text-transform: uppercase; letter-s
 /* Responsive — mobile first */
 @media (max-width: 860px) {
   .header-nav { display: none; }
+  /* The desktop nav is hidden on phones, so the hamburger MUST show —
+     without this rule it stayed display:none and mobile users could not
+     reach Log in / Sign up at all. 44px tap target, right end of header. */
+  .hamburger {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 44px; min-height: 44px; padding: 10px; margin-left: auto;
+  }
   .sidebar { display: none; }
   .dash-main { padding: 20px 16px 84px; }
   .mobile-tabs {
