@@ -390,17 +390,17 @@ export default function Settings({ user, onLogout, onSelectTab }) {
       {isAdmin && allHistory.length > 0 && (
         <div className="card" style={{ marginBottom: 20 }}>
           <h3>Job History — all users</h3>
-          <div className="table-wrap">
+          <div className="table-wrap stacked-table">
             <table>
               <thead><tr><th>User</th><th>Job</th><th>Date</th><th>Status</th><th>Credits</th></tr></thead>
               <tbody>
                 {allHistory.map((h) => (
                   <tr key={h.id}>
-                    <td>{h.user_email || h.userEmail || '—'}</td>
-                    <td><strong>{h.job_title || h.job?.title}</strong><br /><span className="small muted">{h.job_company || h.job?.company}</span></td>
-                    <td>{h.submitted_at ? new Date(h.submitted_at).toLocaleDateString() : '—'}</td>
-                    <td>{h.status}</td>
-                    <td>{h.credits_charged ?? h.creditsCharged ?? 0}</td>
+                    <td data-label="User">{h.user_email || h.userEmail || '—'}</td>
+                    <td data-label="Job"><strong>{h.job_title || h.job?.title}</strong><br /><span className="small muted">{h.job_company || h.job?.company}</span></td>
+                    <td data-label="Date">{h.submitted_at ? new Date(h.submitted_at).toLocaleDateString() : '—'}</td>
+                    <td data-label="Status">{h.status}</td>
+                    <td data-label="Credits">{h.credits_charged ?? h.creditsCharged ?? 0}</td>
                   </tr>
                 ))}
               </tbody>

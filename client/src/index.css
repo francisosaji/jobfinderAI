@@ -465,6 +465,35 @@ th { color: var(--navy); font-size: 0.88rem; text-transform: uppercase; letter-s
   .how-node { left: 28px; top: 20px; width: 48px; height: 48px; }
   .how-card { width: calc(100% - 72px); margin-left: 72px; }
   .how-assurance { margin-top: 32px; }
+  /* Jobs cards on phones: title / company / location / pills first, then
+     Save and Apply live stacked full-width below them. The no-wrap flex
+     row let the long "Apply live with agent · 5 credits" button (in a
+     flex-shrink:0 column) squeeze the title to a sliver and overflow the
+     right edge, so the buttons sat on top of the job text. */
+  .job-row { flex-wrap: wrap; row-gap: 10px; }
+  .job-meta { flex: 1 1 calc(100% - 30px); }
+  .job-meta strong, .job-meta .small { overflow-wrap: anywhere; }
+  .job-title-row { flex-wrap: wrap; }
+  .job-actions { flex: 1 1 calc(100% - 30px); margin-left: 30px; }
+  .job-actions .btn, .job-actions .btn-ghost { width: 100%; white-space: normal; text-align: center; line-height: 1.35; }
+  /* Filter toolbar + bulk bar: board select never wider than the screen;
+     "Apply to selected" takes its own full-width row. */
+  .toolbar select { max-width: 100%; }
+  .toolbar.bulk-bar .spacer { display: none; }
+  .toolbar.bulk-bar .btn { flex: 1 1 100%; width: 100%; }
+  /* History tables become stacked cards on phones: each row is a card
+     with a small label above every value, so nothing is truncated or
+     runs off the right edge. */
+  .stacked-table { overflow-x: visible; }
+  .stacked-table table, .stacked-table tbody, .stacked-table tr, .stacked-table td { display: block; width: 100%; }
+  .stacked-table thead { display: none; }
+  .stacked-table tr { border: 1px solid var(--border); border-radius: 12px; padding: 8px 14px; margin-bottom: 12px; }
+  .stacked-table tr:last-child { margin-bottom: 0; }
+  .stacked-table td { border-bottom: none; padding: 5px 0; overflow-wrap: anywhere; }
+  .stacked-table td::before {
+    content: attr(data-label); display: block; font-size: 0.75rem; font-weight: 700;
+    text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 1px;
+  }
 }
 
 /* --- Icon + Muse-match layout (2026-12-12) --- */

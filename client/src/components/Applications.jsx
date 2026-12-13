@@ -75,7 +75,7 @@ export default function Applications() {
         </div>
       ) : (
         <div className="card" style={{ marginBottom: 24 }}>
-          <div className="table-wrap">
+          <div className="table-wrap stacked-table">
             <table>
               <thead>
                 <tr><th>Job</th><th>Date submitted</th><th>Status</th><th>Credits used</th></tr>
@@ -83,18 +83,18 @@ export default function Applications() {
               <tbody>
                 {submitted.map((h) => (
                   <tr key={h.id || `${h.jobId}-${h.createdAt}`}>
-                    <td>
+                    <td data-label="Job">
                       <strong>{h.job?.title || h.title || h.jobTitle}</strong>
                       <br /><span className="small muted">{h.job?.company || h.company} · {sourceLabel(h.job?.source || h.source)}</span>
                       {h.origin === 'scheduled' && <><br /><span className="pill">Scheduled</span></>}
                     </td>
-                    <td>{h.submittedAt ? new Date(h.submittedAt).toLocaleDateString() : h.createdAt ? new Date(h.createdAt).toLocaleDateString() : '—'}</td>
-                    <td>
+                    <td data-label="Date submitted">{h.submittedAt ? new Date(h.submittedAt).toLocaleDateString() : h.createdAt ? new Date(h.createdAt).toLocaleDateString() : '—'}</td>
+                    <td data-label="Status">
                       <span className={`pill ${h.status === 'submitted' ? 'pill-green' : 'pill-amber'}`}>
                         {statusLabel(h)}
                       </span>
                     </td>
-                    <td>{h.creditsCharged ?? h.creditsUsed ?? h.credits ?? 5}</td>
+                    <td data-label="Credits used">{h.creditsCharged ?? h.creditsUsed ?? h.credits ?? 5}</td>
                   </tr>
                 ))}
               </tbody>
