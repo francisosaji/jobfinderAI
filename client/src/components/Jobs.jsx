@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { api, saveGuestState } from '../lib/api.js';
 import { sourceLabel, workTypeLabel } from '../lib/jobLabels.js';
-import { AlertIcon, CheckIcon, ExternalIcon, PlayIcon, SearchIcon } from '../lib/icons.jsx';
+import { AlertIcon, CheckIcon, ExternalIcon, EyeIcon, EyeOffIcon, PlayIcon, SearchIcon } from '../lib/icons.jsx';
 
 export const BOARDS = [
   'LinkedIn', 'Indeed', 'ZipRecruiter', 'Glassdoor', 'Monster',
@@ -10,6 +10,14 @@ export const BOARDS = [
 
 const MAX_BULK = 10;
 const CREDITS_PER_APPLICATION = 5;
+const LIVE_STEPS = [
+  'Reading the posting',
+  'Tailoring your resume to this',
+  'Writing your cover letter',
+  'Filling in your application fields',
+  'Review your application packet',
+  'Submitting application',
+];
 
 // Fallback sample jobs shown only if the API is unreachable — clearly marked.
 const FALLBACK_JOBS = [
@@ -59,6 +67,21 @@ export default function Jobs({ user, onApplied }) {
   // found and per-board status from the server, so the user can see the
   // scan actually ran and which boards answered.
   const [scanInfo, setScanInfo] = useState(null);
+  // Live application run: the server works through the selected jobs one
+  // at a time and this state is refreshed by polling, so each job's step
+  // changes on screen as it happens — the user watches it submit live.
+  const [run, setRun] = useState(null);
+  const [runItems, setRunItems] = useState([]);
+  const [runError, setRunError] = useState('');
+  // Board login form, opened from a needs-login job card.
+  const [loginForm, setLoginForm] = useState(null);
+  const [loginUsername, setLoginUsername] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginShowPassword, setLoginShowPassword] = useState(false);
+  const [loginSaving, setLoginSaving] = useState(false);
+  const [loginError, setLoginError] = useState('');
+  const [savedLogins, setSavedLogins] = useState(new Set());
+  const pollRef = React.useRef(null);
 
   const load = async (params = {}, isScan = false) => {
     setLoading(true);
@@ -86,6 +109,36 @@ export default function Jobs({ user, onApplied }) {
   };
 
   useEffect(() => { load(); }, []);
+
+  // Poll the live run while it is running — every 900ms — so each job's
+  // step updates on screen as the server works through it.
+  useEffect(() => {
+    if (!run || run.status === 'done') return undefined;
+    const tick = async () => {
+      try {
+        const data = await api.getBulkRun(run.id);
+        setRun(data.run);
+        setRunItems(data.items || []);
+        if (data.run.status === 'done') {
+          const submitted = (data.items || []).filter((i) => i.status === 'submitted').length;
+          const needsLogin = (data.items || []).filter((i) => i.status === 'needs_account').length;
+          const failed = (data.items || []).filter((i) => i.status === 'failed').length;
+          const skipped = (data.items || []).filter((i) => i.status === 'skipped').length;
+          setNotice(`${submitted} application(s) submitted${needsLogin ? `, ${needsLogin} need your board login` : ''}${failed ? `, ${failed} failed` : ''}${skipped ? `, ${skipped} already applied` : ''}. ${data.run.creditsCharged || 0} credits used — one confirmation email per submitted job.`);
+          setSelected(new Set());
+          saveGuestState({ lastApplied: (data.items || []).map((i) => i.jobId) });
+          onApplied?.();
+        }
+      } catch { /* keep polling; a transient failure must not kill the view */ }
+    };
+    tick();
+    pollRef.current = setInterval(tick, 900);
+    return () => { if (pollRef.current) clearInterval(pollRef.current); };
+  }, [run && run.id, run && run.status === 'done']);
+
+  useEffect(() => {
+    api.getBoardLogins().then((d) => setSavedLogins(new Set((d.logins || []).map((l) => l.board)))).catch(() => {});
+  }, []);
 
   const scan = (e) => {
     e.preventDefault();
@@ -129,20 +182,55 @@ export default function Jobs({ user, onApplied }) {
     const ids = [...selected];
     setNotice('');
     setError('');
+    setRunError('');
+    setConfirming(false);
     try {
+      // Starts a live run and returns immediately — the progress panel
+      // below then polls the run, so the user watches each job submit.
       const data = await api.apply(ids);
-      const results = data.results || [];
-      const submitted = results.filter((r) => r.status === 'submitted').length;
-      const needsAccount = results.filter((r) => r.status === 'needs_account').length;
-      setNotice(`${submitted} application(s) submitted${needsAccount ? `, ${needsAccount} need your own board account` : ''}. ${submitted * CREDITS_PER_APPLICATION} credits used — one confirmation email per submitted job.`);
-      setSelected(new Set());
-      setConfirming(false);
-      saveGuestState({ lastApplied: ids });
-      onApplied?.();
+      setRun(data.run);
+      setRunItems(data.items || ids.map((id) => ({ jobId: id, status: 'queued', step: '', stepIndex: -1 })));
     } catch (err) {
       setError(err.message || 'Application failed. Please try again.');
-      setConfirming(false);
     }
+  };
+
+  const startRetry = async (jobId) => {
+    setRunError('');
+    try {
+      const data = await api.retryApplication(jobId);
+      setRun(data.run);
+      setRunItems(data.items || [{ jobId, status: 'queued', step: '', stepIndex: -1 }]);
+      setLoginForm(null);
+    } catch (err) {
+      setRunError(err.message || 'Retry failed. Please try again.');
+    }
+  };
+
+  const saveBoardLogin = async (e) => {
+    e.preventDefault();
+    if (!loginForm) return;
+    setLoginError('');
+    setLoginSaving(true);
+    try {
+      await api.saveBoardLogin(loginForm.board, loginUsername, loginPassword);
+      setSavedLogins((prev) => new Set(prev).add(loginForm.board));
+      setLoginPassword('');
+      // Continue the live flow with the saved login: retry the job and
+      // watch its steps update in the progress panel.
+      await startRetry(loginForm.jobId);
+    } catch (err) {
+      setLoginError(err.message || 'Could not save the login. Please try again.');
+    } finally {
+      setLoginSaving(false);
+    }
+  };
+
+  const removeBoardLogin = async (board) => {
+    try {
+      await api.deleteBoardLogin(board);
+      setSavedLogins((prev) => { const next = new Set(prev); next.delete(board); return next; });
+    } catch { /* non-fatal: the login stays listed until the next load */ }
   };
 
   const selectedJobs = visible.filter((j) => selected.has(j.id));
@@ -282,6 +370,149 @@ export default function Jobs({ user, onApplied }) {
             <button type="button" className="btn" onClick={doApply}>Confirm — apply now</button>
             <button type="button" className="btn btn-outline" onClick={() => setConfirming(false)}>Cancel</button>
           </div>
+        </div>
+      )}
+
+      {/* Live application progress — appears the moment the user confirms,
+          and updates in real time as the server submits each job. */}
+      {run && (
+        <div className="card live-progress" style={{ marginBottom: 20 }} aria-live="polite">
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
+            <h3 style={{ margin: 0 }}>
+              {run.status === 'done' ? 'Applications finished' : `Submitting ${run.done || 0} of ${run.total} — applying on your behalf`}
+            </h3>
+            {run.status !== 'done' && <span className="pill pill-blue">Live</span>}
+          </div>
+          <div className="progress-track" style={{ marginTop: 12 }}>
+            <div className="progress-fill" style={{ width: `${run.total ? Math.round(((run.done || 0) / run.total) * 100) : 0}%` }} />
+          </div>
+          <p className="small muted" style={{ marginTop: 8 }}>
+            {run.done || 0} of {run.total} done · {run.creditsCharged || 0} credits used (5 per submitted application)
+          </p>
+          {runItems.filter((i) => i.status === 'needs_account').length > 0 && (
+            <div className="needs-login-banner">
+              <AlertIcon size={18} />
+              <div>
+                <strong>{runItems.filter((i) => i.status === 'needs_account').length} job{runItems.filter((i) => i.status === 'needs_account').length === 1 ? '' : 's'} need{runItems.filter((i) => i.status === 'needs_account').length === 1 ? 's' : ''} your login</strong>
+                <span> — your packet is ready for each one below. Add your board login and the agent will continue, or open the posting and submit it yourself. No credits were charged for these.</span>
+              </div>
+            </div>
+          )}
+          {runError && <div className="error">{runError}</div>}
+          <div className="live-job-list">
+            {runItems.map((item) => {
+              const job = item.job || jobs.find((j) => j.id === item.jobId) || {};
+              const board = sourceLabel(job.source || item.job?.source);
+              const boardId = String(job.source || '').toLowerCase();
+              const isNeedsLogin = item.status === 'needs_account';
+              const isCurrent = item.status === 'working';
+              const isDone = item.status === 'submitted';
+              const isFailed = item.status === 'failed';
+              const isSkipped = item.status === 'skipped';
+              return (
+                <div key={item.jobId} className={`live-job ${isCurrent ? 'live-job-current' : ''} ${isNeedsLogin ? 'live-job-needs-login' : ''}`}>
+                  <div className="live-job-head">
+                    <div>
+                      <strong>{job.title || 'Job'}</strong>
+                      <span className="small muted"> · {job.company || ''} · {board}</span>
+                    </div>
+                    {isDone && <span className="pill pill-green"><CheckIcon size={13} /> Submitted</span>}
+                    {isNeedsLogin && <span className="pill pill-amber"><AlertIcon size={13} /> Needs your login</span>}
+                    {isCurrent && <span className="pill pill-blue">Applying now…</span>}
+                    {item.status === 'queued' && <span className="pill">Waiting</span>}
+                    {isFailed && <span className="pill pill-red">Failed</span>}
+                    {isSkipped && <span className="pill">Already applied</span>}
+                  </div>
+                  <ol className="live-steps">
+                    {LIVE_STEPS.map((step, idx) => {
+                      const doneStep = isDone || (item.stepIndex ?? -1) > idx || (isNeedsLogin && idx < LIVE_STEPS.length - 1);
+                      const activeStep = isCurrent && (item.stepIndex ?? -1) === idx;
+                      return (
+                        <li key={step} className={doneStep ? 'done' : activeStep ? 'active' : ''}>
+                          {doneStep ? <CheckIcon size={13} /> : activeStep ? <span className="live-dot" /> : <span className="live-dot live-dot-idle" />}
+                          <span className={activeStep ? 'live-step-active' : ''}>{step}{activeStep ? '…' : ''}</span>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                  {item.reason && (
+                    <p className={`small ${isNeedsLogin ? 'needs-login-text' : 'muted'}`} style={{ margin: '6px 0 0' }}>
+                      {item.reason}
+                    </p>
+                  )}
+                  {isNeedsLogin && (
+                    <div className="needs-login-actions">
+                      {job.url && (
+                        <a className="btn btn-outline btn-sm" href={job.url} target="_blank" rel="noreferrer">
+                          Open on {board} <ExternalIcon size={14} />
+                        </a>
+                      )}
+                      {savedLogins.has(boardId) ? (
+                        <>
+                          <button type="button" className="btn btn-sm" onClick={() => startRetry(item.jobId)}>
+                            <PlayIcon size={15} /> Retry with your saved {board} login
+                          </button>
+                          <button type="button" className="btn-ghost btn-sm" onClick={() => removeBoardLogin(boardId)}>
+                            Remove {board} login
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => { setLoginForm({ jobId: item.jobId, board: boardId, boardLabel: board }); setLoginUsername(''); setLoginPassword(''); setLoginError(''); }}
+                        >
+                          Add {board} login
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {loginForm && loginForm.jobId === item.jobId && (
+                    <form className="board-login-form" onSubmit={saveBoardLogin}>
+                      <p className="small" style={{ margin: '0 0 8px' }}>
+                        <strong>Add your {loginForm.boardLabel} login</strong> — the agent will use it only to submit this application.
+                        Your board login is stored securely and only used to submit applications you approve. Remove it any time.
+                      </p>
+                      <div className="grid-2">
+                        <div className="field">
+                          <label htmlFor={`bl-user-${item.jobId}`}>{loginForm.boardLabel} email / username</label>
+                          <input id={`bl-user-${item.jobId}`} type="text" autoComplete="username" value={loginUsername} onChange={(e) => setLoginUsername(e.target.value)} placeholder={`Your ${loginForm.boardLabel} email`} required />
+                        </div>
+                        <div className="field">
+                          <label htmlFor={`bl-pass-${item.jobId}`}>{loginForm.boardLabel} password</label>
+                          <div style={{ display: 'flex', gap: 6 }}>
+                            <input id={`bl-pass-${item.jobId}`} type={loginShowPassword ? 'text' : 'password'} autoComplete="current-password" value={loginPassword} onChange={(e) => setLoginPassword(e.target.value)} placeholder="Your board password" required style={{ flex: 1 }} />
+                            <button type="button" className="btn-ghost btn-sm" aria-label={loginShowPassword ? 'Hide password' : 'Show password'} onClick={() => setLoginShowPassword((v) => !v)}>
+                              {loginShowPassword ? <EyeOffIcon size={16} /> : <EyeIcon size={16} />}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                      {loginError && <div className="error">{loginError}</div>}
+                      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                        <button type="submit" className="btn btn-sm" disabled={loginSaving}>{loginSaving ? 'Saving…' : 'Save login & continue applying'}</button>
+                        <button type="button" className="btn btn-outline btn-sm" onClick={() => setLoginForm(null)}>Cancel</button>
+                      </div>
+                      <p className="small muted" style={{ marginBottom: 0 }}>
+                        Your password is encrypted on our server and is never shown back to you, never logged, and never sent anywhere except to {loginForm.boardLabel}&apos;s own sign-in. If {loginForm.boardLabel} asks for a code (2FA), the agent will tell you — it will not pretend the application went through.
+                      </p>
+                    </form>
+                  )}
+                  {isFailed && (
+                    <p className="small" style={{ margin: '6px 0 0' }}>
+                      <button type="button" className="btn-ghost btn-sm" onClick={() => startRetry(item.jobId)}>Retry this job</button>
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          {run.status === 'done' && (
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 12 }}>
+              <button type="button" className="btn btn-outline btn-sm" onClick={() => { setRun(null); setRunItems([]); }}>Close progress</button>
+              <button type="button" className="btn-ghost btn-sm" onClick={() => onApplied?.()}>View Job History</button>
+            </div>
+          )}
         </div>
       )}
 

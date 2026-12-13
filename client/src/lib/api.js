@@ -108,8 +108,16 @@ export const api = {
   },
   scanJobs: (params = {}) => api.getJobs(params),
 
-  // Applications / Job History
+  // Applications / Job History — bulk apply starts a live run and returns
+  // immediately; the client polls getBulkRun for real-time per-job progress.
   apply: (jobIds) => request('/applications/bulk', { method: 'POST', body: { jobIds } }),
+  getBulkRun: (runId) => request(`/applications/bulk/${encodeURIComponent(runId)}`),
+  retryApplication: (jobId) => request(`/applications/${encodeURIComponent(jobId)}/retry`, { method: 'POST' }),
+
+  // Board logins — passwords are never returned by the server.
+  getBoardLogins: () => request('/board-logins'),
+  saveBoardLogin: (board, username, password) => request('/board-logins', { method: 'POST', body: { board, username, password } }),
+  deleteBoardLogin: (board) => request(`/board-logins/${encodeURIComponent(board)}`, { method: 'DELETE' }),
   getHistory: () => request('/applications'),
   setApplicationStage: (id, stage) => request(`/applications/${id}/stage`, { method: 'PUT', body: { stage } }),
 

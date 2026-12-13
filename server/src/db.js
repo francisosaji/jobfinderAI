@@ -219,6 +219,54 @@ const MIGRATIONS = [
   // submission status. Added idempotently: ALTER fails on existing DBs that
   // already have the column, so initDb tolerates that.
   [`0011_application_stage`, `ALTER TABLE applications ADD COLUMN stage TEXT;`],
+  // 0012 live bulk application runs — the server works through selected jobs
+  // one at a time and the client polls the run, so the user watches each
+  // job move through the steps in real time.
+  [`0012_bulk_runs`, `
+    CREATE TABLE IF NOT EXISTS bulk_runs (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running','queued','done')),
+      total INTEGER NOT NULL DEFAULT 0,
+      done INTEGER NOT NULL DEFAULT 0,
+      credits_charged INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_bulk_runs_user ON bulk_runs(user_id);
+    CREATE TABLE IF NOT EXISTS bulk_run_items (
+      id TEXT PRIMARY KEY,
+      run_id TEXT NOT NULL REFERENCES bulk_runs(id) ON DELETE CASCADE,
+      job_id TEXT NOT NULL,
+      position INTEGER NOT NULL DEFAULT 0,
+      step TEXT NOT NULL DEFAULT '',
+      step_index INTEGER NOT NULL DEFAULT -1,
+      status TEXT NOT NULL DEFAULT 'queued'
+        CHECK (status IN ('queued','working','submitted','needs_account','failed','skipped')),
+      reason TEXT,
+      credits_charged INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_bulk_items_run ON bulk_run_items(run_id);
+  `],
+  // 0013 board logins — the applicant's own job-board credentials, stored
+  // ENCRYPTED at rest (AES-256-GCM, see server/src/boardLogins.js). The
+  // password column holds only the encrypted blob; no plain-text password
+  // is ever stored, logged, or returned by any API.
+  [`0013_board_logins`, `
+    CREATE TABLE IF NOT EXISTS board_logins (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      board TEXT NOT NULL,
+      username TEXT NOT NULL,
+      password_enc TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(user_id, board)
+    );
+    CREATE INDEX IF NOT EXISTS idx_board_logins_user ON board_logins(user_id);
+  `],
 ];
 
 function getDb() {

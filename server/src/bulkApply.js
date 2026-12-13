@@ -1,0 +1,169 @@
+'use strict';
+/**
+ * Jobfinda AI — live bulk application runs.
+ *
+ * POST /applications/bulk starts a run and returns immediately; the run
+ * then works through the selected jobs one at a time, in order, and the
+ * client polls GET /applications/bulk/:runId so each job's step changes
+ * on screen as the server works — the user watches it happen live.
+ *
+ * Steps per job (same as the single-job flow): Reading the posting ->
+ * Tailoring your resume to this -> Writing your cover letter -> Filling
+ * in your application fields -> Review your application packet ->
+ * Submitting application -> Submitted / Needs your login / Failed.
+ *
+ * Rules kept: 5 credits per confirmed submission only, never apply to
+ * the same job twice, exactly one email per submitted job (all in
+ * submitApplication). Board jobs (apply_type 'board') run through the
+ * packet steps, then end as needs_account: packet prepared and saved,
+ * Job History records "Needs account", NO credits charged, and the
+ * item is flagged prominently so the user notices it needs their own
+ * board login. Skipped/failed jobs show their reason live, no charge.
+ *
+ * The per-step pause is deliberate: the packet steps are otherwise
+ * instant, and without it the steps would flash past too fast to see.
+ */
+const { getDb, uid, nowIso } = require('./db');
+const { STEPS, prepareApplication, submitApplication, getApplication } = require('./apply');
+const { serializeJob } = require('./jobs');
+
+const LIVE_STEPS = [...STEPS, 'Submitting application'];
+const STEP_DELAY_MS = 650;
+const BOARD_LABELS = { linkedin: 'LinkedIn', indeed: 'Indeed', ziprecruiter: 'ZipRecruiter', glassdoor: 'Glassdoor', monster: 'Monster', simplyhired: 'SimplyHired', snagajob: 'Snagajob', careerbuilder: 'CareerBuilder', dice: 'Dice', usajobs: 'USAJOBS', company: 'Company pages' };
+const boardLabel = (s) => BOARD_LABELS[String(s || '').toLowerCase()] || String(s || 'the board');
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function serializeRun(row) {
+  if (!row) return null;
+  return {
+    id: row.id, userId: row.user_id, status: row.status,
+    total: row.total, done: row.done, creditsCharged: row.credits_charged,
+    createdAt: row.created_at, updatedAt: row.updated_at,
+  };
+}
+
+function serializeItem(row) {
+  if (!row) return null;
+  return {
+    id: row.id, runId: row.run_id, jobId: row.job_id,
+    job: row.job_title ? { title: row.job_title, company: row.job_company, source: row.job_source, url: row.job_url, applyType: row.job_apply_type } : null,
+    step: row.step, stepIndex: row.step_index,
+    status: row.status, reason: row.reason,
+    creditsCharged: row.credits_charged,
+    createdAt: row.created_at, updatedAt: row.updated_at,
+  };
+}
+
+function getRun(userId, runId) {
+  const d = getDb();
+  const row = d.prepare('SELECT * FROM bulk_runs WHERE id=? AND user_id=?').get(runId, userId);
+  if (!row) return null;
+  const items = d.prepare(
+    `SELECT i.*, j.title AS job_title, j.company AS job_company, j.source AS job_source,
+            j.url AS job_url, j.apply_type AS job_apply_type
+     FROM bulk_run_items i LEFT JOIN jobs j ON j.id = i.job_id
+     WHERE i.run_id=? ORDER BY i.position ASC`).all(runId);
+  return { run: serializeRun(row), items: items.map(serializeItem) };
+}
+
+function activeRunFor(userId) {
+  const row = getDb().prepare(
+    `SELECT * FROM bulk_runs WHERE user_id=? AND status IN ('running','queued') ORDER BY created_at DESC LIMIT 1`).get(userId);
+  return row ? serializeRun(row) : null;
+}
+
+function updateItem(itemId, patch) {
+  const d = getDb();
+  const sets = [];
+  const vals = [];
+  for (const [k, v] of Object.entries(patch)) { sets.push(`${k}=?`); vals.push(v); }
+  sets.push('updated_at=?'); vals.push(nowIso());
+  d.prepare(`UPDATE bulk_run_items SET ${sets.join(', ')} WHERE id=?`).run(...vals, itemId);
+  return d.prepare('SELECT * FROM bulk_run_items WHERE id=?').get(itemId);
+}
+
+function bumpRun(runId) {
+  const d = getDb();
+  d.prepare(`UPDATE bulk_runs SET done = (SELECT COUNT(*) FROM bulk_run_items WHERE run_id=? AND status IN ('submitted','needs_account','failed','skipped')), updated_at=? WHERE id=?`)
+    .run(runId, nowIso(), runId);
+}
+
+function startBulkRun(userId, jobIds) {
+  const d = getDb();
+  const existing = activeRunFor(userId);
+  if (existing) return { run: existing, alreadyRunning: true };
+  const runId = uid('run_');
+  d.prepare(`INSERT INTO bulk_runs (id, user_id, status, total, done) VALUES (?,?, 'running', ?, 0)`)
+    .run(runId, userId, jobIds.length);
+  jobIds.forEach((jobId, i) => {
+    d.prepare(`INSERT INTO bulk_run_items (id, run_id, job_id, position, step, step_index, status)
+               VALUES (?,?,?,?, '', -1, 'queued')`).run(uid('item_'), runId, jobId, i);
+  });
+  // Fire and forget — the request returns immediately with the run id;
+  // the client polls for progress. Errors inside are recorded per item.
+  processBulkRun(runId, userId).catch(() => {});
+  return { run: serializeRun(d.prepare('SELECT * FROM bulk_runs WHERE id=?').get(runId)), alreadyRunning: false };
+}
+
+async function processBulkRun(runId, userId) {
+  const d = getDb();
+  const items = d.prepare('SELECT * FROM bulk_run_items WHERE run_id=? ORDER BY position ASC').all(runId);
+  for (const item of items) {
+    const job = d.prepare('SELECT * FROM jobs WHERE id=?').get(item.job_id);
+    if (!job) {
+      updateItem(item.id, { status: 'failed', step: '', step_index: -1, reason: 'Job not found.' });
+      bumpRun(runId);
+      continue;
+    }
+    // Already applied? Never apply twice — flag it live, no charge.
+    const existing = getApplication(userId, item.job_id);
+    if (existing && existing.status === 'submitted') {
+      updateItem(item.id, { status: 'skipped', step: '', step_index: -1, reason: 'Already applied to this job — no charge.' });
+      bumpRun(runId);
+      continue;
+    }
+    updateItem(item.id, { status: 'working', step: LIVE_STEPS[0], step_index: 0 });
+    try {
+      // Walk the packet steps live so the user watches each one happen.
+      for (let i = 0; i < STEPS.length; i++) {
+        updateItem(item.id, { step: STEPS[i], step_index: i, status: 'working' });
+        await sleep(STEP_DELAY_MS);
+      }
+      // Prepare + save the packet (tailored resume, cover letter).
+      prepareApplication(userId, item.job_id, 'bulk');
+      updateItem(item.id, { step: 'Submitting application', step_index: STEPS.length, status: 'working' });
+      await sleep(STEP_DELAY_MS);
+      // Board job with a saved board login: retry with that login.
+      // Without one, submitApplication records needs_account as before.
+      const { hasBoardLogin } = require('./boardLogins');
+      const { submitWithBoardLogin } = require('./apply');
+      const result = job.apply_type === 'board' && hasBoardLogin(userId, job.source)
+        ? await submitWithBoardLogin(userId, item.job_id)
+        : await submitApplication(userId, item.job_id);
+      if (result.needsAccount) {
+        // Board job: packet is prepared and saved, but the applicant's own
+        // board login is required. Flag it prominently — never as submitted.
+        updateItem(item.id, {
+          status: 'needs_account', step: 'Submitting application', step_index: STEPS.length,
+          reason: result.explanation || `This job needs your own ${boardLabel(job.source)} account to submit — Jobfinda AI prepared your packet, but you need to log in to ${boardLabel(job.source)} to submit it.`,
+        });
+      } else {
+        updateItem(item.id, { status: 'submitted', step: 'Submitting application', step_index: STEPS.length, credits_charged: 5 });
+      }
+    } catch (err) {
+      const msg = err && err.message ? err.message : 'Application failed.';
+      const already = /already applied/i.test(msg);
+      updateItem(item.id, {
+        status: already ? 'skipped' : 'failed',
+        step: 'Submitting application', step_index: STEPS.length,
+        reason: already ? 'Already applied to this job — no charge.' : msg,
+      });
+    }
+    bumpRun(runId);
+  }
+  const charged = d.prepare(`SELECT COALESCE(SUM(credits_charged),0) AS c FROM bulk_run_items WHERE run_id=?`).get(runId).c;
+  d.prepare(`UPDATE bulk_runs SET status='done', credits_charged=?, updated_at=? WHERE id=?`).run(charged, nowIso(), runId);
+}
+
+module.exports = { LIVE_STEPS, startBulkRun, getRun, activeRunFor, serializeJob };

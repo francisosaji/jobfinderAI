@@ -11,6 +11,8 @@ const { asyncHandler } = require('./middleware');
 const { chatTurn, startChat, publicProfile, getProfileFor } = require('./agent');
 const { BOARDS, scanJobs, listJobs, serializeJob, getLastScanStatus } = require('./jobs');
 const { prepareApplication, submitApplication, listJobHistory } = require('./apply');
+const { startBulkRun, getRun } = require('./bulkApply');
+const boardLogins = require('./boardLogins');
 const { getBalance, listTransactions } = require('./credits');
 const stripeMod = require('./stripe');
 const { saveResume, tailorResume, downloadResume } = require('./resume');
@@ -141,15 +143,41 @@ router.post('/applications/bulk', auth.requireAuth, asyncHandler(async (req, res
   const jobIds = req.body?.jobIds || [];
   if (!Array.isArray(jobIds) || !jobIds.length) return res.status(400).json({ error: 'jobIds is required' });
   if (jobIds.length > 10) return res.status(400).json({ error: 'bulk apply is limited to 10 jobs at a time' });
-  const results = [];
-  for (const jobId of jobIds) {
-    try {
-      prepareApplication(req.user.id, jobId, 'bulk');
-      results.push({ jobId, ...(await submitApplication(req.user.id, jobId)) });
-    } catch (err) { results.push({ jobId, error: err.message, status: err.status || 500 }); }
-  }
-  res.json({ results });
+  // Live run: returns immediately with a run id; the server works through
+  // the jobs one at a time and the client polls GET below for real-time
+  // per-job progress. If a run is already in progress for this user, the
+  // client resumes watching that run instead of starting a second one.
+  const { run, alreadyRunning } = startBulkRun(req.user.id, jobIds);
+  res.status(alreadyRunning ? 200 : 202).json({ runId: run.id, run, alreadyRunning, items: getRun(req.user.id, run.id).items });
 }));
+// Live progress for a bulk run — polled by the client while it runs.
+router.get('/applications/bulk/:runId', auth.requireAuth, (req, res) => {
+  const found = getRun(req.user.id, req.params.runId);
+  if (!found) return res.status(404).json({ error: 'application run not found' });
+  res.json(found);
+});
+// Retry a needs-account job after saving a board login: starts a fresh
+// single-job live run so the user watches the retry in real time.
+router.post('/applications/:jobId/retry', auth.requireAuth, asyncHandler(async (req, res) => {
+  const job = getDb().prepare('SELECT * FROM jobs WHERE id=?').get(req.params.jobId);
+  if (!job) return res.status(404).json({ error: 'job not found' });
+  const { run, alreadyRunning } = startBulkRun(req.user.id, [req.params.jobId]);
+  res.status(alreadyRunning ? 200 : 202).json({ runId: run.id, run, alreadyRunning, items: getRun(req.user.id, run.id).items });
+}));
+
+// ---- Board logins ----
+// Passwords are NEVER returned by any endpoint and NEVER logged.
+// List returns only { board, username, hasLogin }.
+router.get('/board-logins', auth.requireAuth, (req, res) => {
+  res.json({ logins: boardLogins.listBoardLogins(req.user.id) });
+});
+router.post('/board-logins', auth.requireAuth, asyncHandler(async (req, res) => {
+  const { board, username, password } = req.body || {};
+  res.json({ login: boardLogins.saveBoardLogin(req.user.id, board, username, password) });
+}));
+router.delete('/board-logins/:board', auth.requireAuth, (req, res) => {
+  res.json(boardLogins.deleteBoardLogin(req.user.id, req.params.board));
+});
 router.get('/applications', auth.requireAuth, (req, res) => {
   res.json({ applications: listJobHistory(req.user.id, { limit: Number(req.query.limit) || 50, offset: Number(req.query.offset) || 0 }) });
 });

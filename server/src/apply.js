@@ -118,7 +118,8 @@ async function submitApplication(userId, jobId) {
 
   if (job.apply_type === 'board') {
     const appId = existing ? existing.id : uid('app_');
-    const reason = `This posting is on ${job.source}. Job boards require your own ${job.source} account to submit, so Jobfinda AI prepared your packet but cannot submit it for you. Open the posting on ${job.source} and submit it from your own account using the tailored resume and cover letter in your packet.`;
+    const boardName = ({ linkedin: 'LinkedIn', indeed: 'Indeed', ziprecruiter: 'ZipRecruiter', glassdoor: 'Glassdoor', monster: 'Monster', simplyhired: 'SimplyHired', snagajob: 'Snagajob', careerbuilder: 'CareerBuilder', dice: 'Dice', usajobs: 'USAJOBS' })[String(job.source || '').toLowerCase()] || job.source;
+    const reason = `This posting is on ${boardName}. Job boards require your own ${boardName} account to submit, so Jobfinda AI prepared your packet but cannot submit it for you. Open the posting on ${boardName} and submit it from your own account using the tailored resume and cover letter in your packet.`;
     if (existing) {
       d.prepare(`UPDATE applications SET status='needs_account', failure_reason=? WHERE id=?`).run(reason, appId);
     } else {
@@ -166,6 +167,62 @@ async function submitViaChannel(job, _user) {
   return { ok: true, channel: job.apply_type };
 }
 
+/**
+ * Board submission using the applicant's saved board login.
+ *
+ * HONEST LIMIT — no fake submissions: there is no official LinkedIn /
+ * Indeed / etc. API that lets this server sign in as the applicant and
+ * submit, and boards block automated sign-in (usually with 2FA / a
+ * captcha in a real browser). So this adapter cannot complete a board
+ * sign-in today and says so instead of pretending it did. The saved
+ * login is still used: the packet is prepared, the retry runs the full
+ * live flow, and the result tells the user exactly what to do next
+ * (open the posting on the board, already signed in, and submit the
+ * prepared packet). When a real board API / browser submitter is wired
+ * in here, it must return { ok: true } only after the board confirms
+ * the submission — and submitWithBoardLogin below will then record it
+ * as submitted, charge 5 credits, and send exactly one email.
+ */
+async function submitViaBoardLogin(job, login) {
+  if (!login || !login.password) {
+    return { ok: false, needsInteractive: true, error: 'Board login could not be read — please remove it and add it again.' };
+  }
+  const boardName = ({ linkedin: 'LinkedIn', indeed: 'Indeed', ziprecruiter: 'ZipRecruiter', glassdoor: 'Glassdoor', monster: 'Monster', simplyhired: 'SimplyHired', snagajob: 'Snagajob', careerbuilder: 'CareerBuilder', dice: 'Dice', usajobs: 'USAJOBS' })[String(job.source || '').toLowerCase()] || job.source;
+  return {
+    ok: false,
+    needsInteractive: true,
+    error: `${boardName} does not offer an automated sign-in for applications, and usually asks for a code or captcha in your browser — so the agent cannot finish signing in as you. Your login is saved and your packet is ready: open the posting on ${boardName} and submit it from your own account.`,
+  };
+}
+
+/**
+ * Retry a needs-account job with the user's saved board login.
+ * Runs the packet preparation, then attempts the board submission.
+ * On success (adapter confirms) it records submitted + 5 credits + one
+ * email, exactly like a company submission. On failure it leaves the
+ * application as needs_account with a clear reason — never submitted.
+ */
+async function submitWithBoardLogin(userId, jobId) {
+  const { getBoardLogin } = require('./boardLogins');
+  const d = getDb();
+  const job = d.prepare('SELECT * FROM jobs WHERE id=?').get(jobId);
+  if (!job) throw Object.assign(new Error('job not found'), { status: 404 });
+  if (job.apply_type !== 'board') return submitApplication(userId, jobId);
+  const login = getBoardLogin(userId, job.source);
+  if (!login) throw Object.assign(new Error(`Add your ${job.source} login first, then retry.`), { status: 400 });
+  prepareApplication(userId, jobId, 'manual');
+  const attempt = await submitViaBoardLogin(job, login);
+  const existing = getApplication(userId, jobId);
+  const reason = attempt.error;
+  if (existing) {
+    d.prepare(`UPDATE applications SET status='needs_account', failure_reason=? WHERE id=?`).run(reason, existing.id);
+  } else {
+    d.prepare(`INSERT INTO applications (id, user_id, job_id, status, origin, failure_reason) VALUES (?,?,?,'needs_account','manual',?)`)
+      .run(uid('app_'), userId, jobId, reason);
+  }
+  return { application: serializeApplication(d.prepare('SELECT * FROM applications WHERE user_id=? AND job_id=?').get(userId, jobId)), needsAccount: true, needsInteractive: !!attempt.needsInteractive, explanation: reason, loginSaved: true };
+}
+
 function listJobHistory(userId, { limit = 50, offset = 0 } = {}) {
   const rows = getDb().prepare(
     `SELECT a.*, j.title AS job_title, j.company AS job_company, j.source AS job_source, j.url AS job_url
@@ -174,4 +231,4 @@ function listJobHistory(userId, { limit = 50, offset = 0 } = {}) {
   return rows.map((r) => ({ ...serializeApplication(r), job: { title: r.job_title, company: r.job_company, source: r.job_source, url: r.job_url } }));
 }
 
-module.exports = { STEPS, buildCoverLetter, buildPacket, prepareApplication, submitApplication, getApplication, listJobHistory, serializeApplication, submitViaChannel };
+module.exports = { STEPS, buildCoverLetter, buildPacket, prepareApplication, submitApplication, submitWithBoardLogin, submitViaBoardLogin, getApplication, listJobHistory, serializeApplication, submitViaChannel };

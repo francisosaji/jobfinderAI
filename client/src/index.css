@@ -490,3 +490,26 @@ th { color: var(--navy); font-size: 0.88rem; text-transform: uppercase; letter-s
 .job-points li svg { color: var(--blue); margin-top: 2px; }
 .job-actions { display: flex; flex-direction: column; gap: 8px; align-items: stretch; flex-shrink: 0; }
 .job-view-link { justify-content: center; color: var(--blue); font-weight: 600; text-decoration: none; }
+
+/* Live application progress (Jobs tab) — the user watches each selected
+   job move through the steps in real time. */
+.pill-red { background: #fdecea; color: var(--red); }
+.live-progress { border: 2px solid var(--blue); }
+.live-job-list { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+.live-job { border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; background: #fff; }
+.live-job-current { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(60, 101, 245, 0.12); }
+.live-job-needs-login { border: 2px solid var(--amber); background: #fffaf0; }
+.live-job-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+.live-steps { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.live-steps li { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 0.92rem; }
+.live-steps li.done { color: var(--green); font-weight: 600; }
+.live-steps li.active { color: var(--navy); font-weight: 700; }
+.live-dot { width: 14px; height: 14px; border-radius: 50%; background: var(--blue); flex-shrink: 0; display: inline-block; animation: live-pulse 1s ease-in-out infinite; }
+.live-dot-idle { background: var(--border); animation: none; }
+.live-step-active { color: var(--navy); }
+@keyframes live-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+.needs-login-banner { display: flex; gap: 10px; align-items: flex-start; background: #fdf1d7; border: 1px solid #f0d48a; color: #7a4d00; border-radius: 10px; padding: 12px 14px; margin-top: 12px; }
+.needs-login-banner svg { flex-shrink: 0; margin-top: 2px; }
+.needs-login-text { color: #7a4d00; font-weight: 600; }
+.needs-login-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.board-login-form { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 12px; }

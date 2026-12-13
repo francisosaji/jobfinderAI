@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { BanIcon, CheckIcon, CoinsIcon, GearIcon, SendIcon, ShieldCheckIcon, TrashIcon, UserPlusIcon, WalletIcon } from '../lib/icons.jsx';
+import { BanIcon, CheckIcon, CoinsIcon, EyeIcon, EyeOffIcon, GearIcon, SendIcon, ShieldCheckIcon, TrashIcon, UserPlusIcon, WalletIcon } from '../lib/icons.jsx';
 import { api, setToken } from '../lib/api.js';
+import { BOARDS } from './Jobs.jsx';
+import { sourceLabel } from '../lib/jobLabels.js';
 
 // Settings (Muse v34) — for a Super Admin: "Settings · Admin dashboard" with
 // the Super Admin badge, full-access line, four admin stat cards, and the
@@ -33,6 +35,16 @@ export default function Settings({ user, onLogout, onSelectTab }) {
     try { return localStorage.getItem('jobfinda_invite_link') || `${window.location.origin}/signup`; } catch { return '/signup'; }
   });
   const [closing, setClosing] = useState(false);
+  // Board logins — one per job board, so the agent can continue applying
+  // to jobs that need the applicant's own board account. Passwords are
+  // never shown back here; the server only ever returns board + username.
+  const [boardLogins, setBoardLogins] = useState([]);
+  const [blBoard, setBlBoard] = useState('LinkedIn');
+  const [blUsername, setBlUsername] = useState('');
+  const [blPassword, setBlPassword] = useState('');
+  const [blShowPassword, setBlShowPassword] = useState(false);
+  const [blSaving, setBlSaving] = useState(false);
+  const [blError, setBlError] = useState('');
   const navigate = useNavigate();
 
   const isAdmin = user?.role === 'admin' || user?.role === 'super_admin';
@@ -52,6 +64,38 @@ export default function Settings({ user, onLogout, onSelectTab }) {
   };
 
   useEffect(() => { loadAdmin(); }, [isAdmin]);
+
+  const loadBoardLogins = () => {
+    api.getBoardLogins().then((d) => setBoardLogins(d.logins || [])).catch(() => {});
+  };
+  useEffect(() => { loadBoardLogins(); }, []);
+
+  const saveBoardLogin = async (e) => {
+    e.preventDefault();
+    setBlError('');
+    setBlSaving(true);
+    try {
+      await api.saveBoardLogin(blBoard, blUsername, blPassword);
+      setBlUsername('');
+      setBlPassword('');
+      setNotice(`${sourceLabel(blBoard)} login saved — the agent can now continue applying to ${sourceLabel(blBoard)} jobs that need your login.`);
+      loadBoardLogins();
+    } catch (err) {
+      setBlError(err.message || 'Could not save the login. Please try again.');
+    } finally {
+      setBlSaving(false);
+    }
+  };
+
+  const removeBoardLogin = async (board) => {
+    try {
+      await api.deleteBoardLogin(board);
+      setNotice(`${sourceLabel(board)} login removed.`);
+      loadBoardLogins();
+    } catch (err) {
+      setBlError(err.message || 'Could not remove the login.');
+    }
+  };
 
   const saveProfile = async (e) => {
     e.preventDefault();
@@ -364,6 +408,57 @@ export default function Settings({ user, onLogout, onSelectTab }) {
           </div>
         </div>
       )}
+
+      <div className="card" style={{ marginBottom: 20 }}>
+        <h3>Board logins</h3>
+        <p className="small muted">
+          Some jobs need your own job-board account to submit. Add your login for a board and the agent can
+          continue applying to those jobs for you. Your board login is stored securely and only used to submit
+          applications you approve. Remove it any time. A login is never used for another board.
+        </p>
+        {boardLogins.length > 0 && (
+          <ul style={{ listStyle: 'none', margin: '0 0 12px', padding: 0 }}>
+            {boardLogins.map((l) => (
+              <li key={l.board} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '8px 0', borderBottom: '1px solid var(--border)' }}>
+                <span><strong>{sourceLabel(l.board)}</strong> <span className="small muted">· {l.username} · login saved</span></span>
+                <button type="button" className="btn-ghost btn-sm" onClick={() => removeBoardLogin(l.board)}>
+                  <TrashIcon size={14} /> Remove
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <form onSubmit={saveBoardLogin}>
+          <div className="grid-2">
+            <div className="field">
+              <label htmlFor="settings-bl-board">Job board</label>
+              <select id="settings-bl-board" value={blBoard} onChange={(e) => setBlBoard(e.target.value)}>
+                {BOARDS.filter((b) => b !== 'Company pages').map((b) => <option key={b}>{b}</option>)}
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor="settings-bl-user">Board email / username</label>
+              <input id="settings-bl-user" type="text" autoComplete="username" value={blUsername} onChange={(e) => setBlUsername(e.target.value)} placeholder="Your board email" required />
+            </div>
+          </div>
+          <div className="field">
+            <label htmlFor="settings-bl-pass">Board password</label>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <input id="settings-bl-pass" type={blShowPassword ? 'text' : 'password'} autoComplete="current-password" value={blPassword} onChange={(e) => setBlPassword(e.target.value)} placeholder="Your board password" required style={{ flex: 1 }} />
+              <button type="button" className="btn-ghost btn-sm" aria-label={blShowPassword ? 'Hide password' : 'Show password'} onClick={() => setBlShowPassword((v) => !v)}>
+                {blShowPassword ? <EyeOffIcon size={16} /> : <EyeIcon size={16} />}
+              </button>
+            </div>
+          </div>
+          {blError && <div className="error">{blError}</div>}
+          <button type="submit" className="btn btn-sm" disabled={blSaving}>{blSaving ? 'Saving…' : 'Save board login'}</button>
+          <p className="small muted" style={{ marginBottom: 0 }}>
+            Your password is encrypted on our server and is never shown back to you, never logged, and never sent
+            anywhere except to that board&apos;s own sign-in. If a board asks for a code (2FA), the agent will tell
+            you — it will not pretend the application went through.
+          </p>
+        </form>
+      </div>
 
       <div className="card" style={{ marginBottom: 20 }}>
         <h3>Profile</h3>
