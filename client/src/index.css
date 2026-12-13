@@ -28,7 +28,7 @@ html, body {
 }
 
 body {
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  font-family: 'Public Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
   background: var(--bg);
   color: var(--ink);
   line-height: 1.55;
@@ -54,7 +54,7 @@ button { font-family: inherit; cursor: pointer; }
 input, select, textarea { font-family: inherit; font-size: 1rem; }
 img, svg { max-width: 100%; }
 
-h1, h2, h3, h4 { color: var(--navy); margin: 0 0 0.5em; line-height: 1.2; }
+h1, h2, h3, h4 { color: var(--navy); margin: 0 0 0.5em; line-height: 1.2; font-family: 'Plus Jakarta Sans', 'Public Sans', sans-serif; }
 p { margin: 0 0 1em; }
 
 .container { max-width: 1120px; margin: 0 auto; padding: 0 20px; width: 100%; }
@@ -126,6 +126,15 @@ p { margin: 0 0 1em; }
    the blue button on the header Sign up link (white text on white = invisible). */
 .header-nav a.btn, .header-nav a.btn:hover { background: var(--blue); color: #fff; }
 .header-nav a.btn-outline, .header-nav a.btn-outline:hover { background: #fff; color: var(--blue); border: 1.5px solid var(--blue); }
+/* Log in is PLAIN TEXT with an arrow icon — never an outlined blue button. */
+.header-nav a.login-link, .header-nav a.login-link:hover {
+  background: none; color: var(--navy); border: none;
+  display: inline-flex; align-items: center; gap: 6px;
+}
+.mobile-menu a.login-link, .mobile-menu a.login-link:hover {
+  background: none; color: var(--navy); border: none;
+  display: flex; align-items: center; gap: 6px; text-align: left;
+}
 .hamburger { display: none; background: none; border: none; font-size: 1.6rem; padding: 8px; color: var(--navy); margin-left: auto; }
 .mobile-menu {
   display: none; flex-direction: column; gap: 4px;
@@ -145,6 +154,64 @@ p { margin: 0 0 1em; }
 .hero h1 { font-size: clamp(2rem, 5vw, 3.2rem); font-weight: 800; }
 .hero h1 span { color: var(--blue); }
 .hero p.lede { font-size: 1.15rem; color: var(--muted); max-width: 640px; margin: 0 auto 28px; }
+.hero-badge {
+  display: inline-block; background: var(--blue-soft); color: var(--blue);
+  border-radius: 999px; padding: 6px 16px; font-size: 0.88rem; font-weight: 700;
+  margin: 18px 0 16px;
+}
+.hero-actions { display: flex; gap: 8px; justify-content: center; align-items: center; flex-wrap: wrap; margin-top: 16px; }
+.hero-actions .btn-ghost { font-weight: 700; color: var(--blue); text-decoration: none; }
+.hero-actions .btn-ghost:hover { text-decoration: underline; }
+
+/* Inline sample demo (homepage) */
+.sample-demo { text-align: left; }
+.sample-demo .demo-head { text-align: center; margin-bottom: 28px; }
+.sample-demo .demo-head h2 { font-size: clamp(1.6rem, 3.5vw, 2.2rem); }
+.sample-demo .demo-head h2 span { color: var(--blue); }
+.sample-demo .demo-head p { max-width: 620px; margin: 0 auto; }
+.demo-card { padding: 28px; }
+.demo-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 16px; }
+.demo-segments { display: flex; gap: 6px; margin-bottom: 20px; }
+.demo-seg { flex: 1; height: 6px; border-radius: 999px; background: var(--border); }
+.demo-seg.done, .demo-seg.active { background: var(--blue); }
+.demo-body { display: grid; grid-template-columns: 260px 1fr; gap: 24px; align-items: start; }
+.demo-rail { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.demo-rail-item {
+  display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
+  background: none; border: none; border-radius: 10px; padding: 10px 12px;
+  font-weight: 600; color: var(--navy); font-size: 0.95rem;
+}
+.demo-rail-item:hover { background: var(--section); }
+.demo-rail-item.active { background: var(--blue-soft); color: var(--blue); }
+.demo-rail-num {
+  width: 28px; height: 28px; flex-shrink: 0; border-radius: 50%;
+  background: var(--section); color: var(--navy);
+  display: inline-flex; align-items: center; justify-content: center; font-size: 0.85rem; font-weight: 800;
+}
+.demo-rail-item.active .demo-rail-num { background: var(--blue); color: #fff; }
+.demo-rail-item.done .demo-rail-num { background: var(--green); color: #fff; }
+.demo-stage h3 { font-size: 1.25rem; }
+.demo-step-count { color: var(--blue); font-weight: 700; letter-spacing: 0.04em; margin-bottom: 6px; }
+.demo-job { background: var(--section); border-radius: 12px; padding: 16px; }
+.demo-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.demo-list li { font-weight: 600; color: var(--navy); }
+.demo-quote {
+  margin: 12px 0 0; padding: 14px 16px; background: var(--section);
+  border-left: 3px solid var(--blue); border-radius: 0 10px 10px 0; color: var(--ink);
+}
+.demo-fields { margin: 12px 0 0; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.demo-fields > div { background: var(--section); border-radius: 10px; padding: 10px 12px; }
+.demo-fields dt { font-size: 0.82rem; color: var(--muted); font-weight: 600; }
+.demo-fields dd { margin: 2px 0 0; font-weight: 700; color: var(--navy); }
+.demo-applying { margin-top: 12px; }
+.demo-controls { margin-top: 20px; border-top: 1px solid var(--border); padding-top: 16px; margin-bottom: 0; }
+@media (max-width: 860px) {
+  .demo-body { grid-template-columns: 1fr; }
+  .demo-rail { flex-direction: row; overflow-x: auto; padding-bottom: 4px; }
+  .demo-rail-item { white-space: nowrap; width: auto; }
+  .demo-fields { grid-template-columns: 1fr; }
+  .demo-card { padding: 20px 16px; }
+}
 .search-pill {
   display: flex; gap: 8px; max-width: 640px; margin: 0 auto 16px;
   background: #fff; border: 1.5px solid var(--border); border-radius: 999px;

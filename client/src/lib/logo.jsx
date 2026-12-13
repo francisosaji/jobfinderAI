@@ -7,7 +7,7 @@ export const LOGO_BLUE = '#3C65F5';
 export const faviconSvg =
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#3C65F5"/><path d="M42 12v26a14 14 0 0 1-28 0V30h9v8a5 5 0 0 0 10 0V12z" fill="#ffffff"/></svg>`;
 
-export function BrandLogo({ size = 40, showWordmark = true, className = '' }) {
+export function BrandLogo({ size = 40, showWordmark = true, showTagline = false, className = '' }) {
   return (
     <span className={`brand-logo ${className}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
       <svg
@@ -22,8 +22,15 @@ export function BrandLogo({ size = 40, showWordmark = true, className = '' }) {
         <path d="M42 12v26a14 14 0 0 1-28 0V30h9v8a5 5 0 0 0 10 0V12z" fill="#ffffff" />
       </svg>
       {showWordmark && (
-        <span style={{ fontWeight: 800, fontSize: size * 0.5, color: '#16233F', letterSpacing: '-0.02em', whiteSpace: 'nowrap' }}>
-          Jobfinda <span style={{ color: '#3C65F5' }}>AI</span>
+        <span style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.15, whiteSpace: 'nowrap' }}>
+          <span style={{ fontWeight: 800, fontSize: size * 0.5, color: '#16233F', letterSpacing: '-0.02em', fontFamily: "'Plus Jakarta Sans', 'Public Sans', sans-serif" }}>
+            Jobfinda <span style={{ color: '#3C65F5' }}>AI</span>
+          </span>
+          {showTagline && (
+            <span style={{ fontSize: size * 0.28, color: '#5b6b8c', fontWeight: 500 }}>
+              Your AI agent for job applications
+            </span>
+          )}
         </span>
       )}
     </span>
