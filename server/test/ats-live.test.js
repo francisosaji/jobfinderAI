@@ -224,3 +224,13 @@ test('cancel closes the session and live outcomes stay separate from the externa
     + fs.readFileSync(path.join(__dirname, '../src/ats/browser.js'), 'utf8');
   assert.doesNotMatch(src, /2captcha|anti-captcha|anticaptcha|capsolver|captcha\.guru|hcaptcha\.com\/1\/api/i);
 });
+
+test('passive badges and hidden frames do not prompt an applicant to solve a challenge', () => {
+  const { actionableWidget } = require('../src/ats/browser');
+  const { JSDOM } = require('jsdom');
+  const dom = new JSDOM('<div class="grecaptcha-badge"><iframe></iframe></div><iframe src="?size=invisible"></iframe><iframe style="visibility:hidden"></iframe><iframe title="reCAPTCHA challenge"></iframe>');
+  const frames = [...dom.window.document.querySelectorAll('iframe')];
+  for (const frame of frames) frame.getBoundingClientRect = () => ({width: 300, height: 80});
+  assert.deepStrictEqual(frames.map(actionableWidget), [false, false, false, true]);
+  dom.window.close();
+});

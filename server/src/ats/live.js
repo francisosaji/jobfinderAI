@@ -212,6 +212,7 @@ async function readCaptchaState(page) {
       const token = filled('g-recaptcha-response') || filled('h-captcha-response');
       const frames = [...document.querySelectorAll('iframe')];
       const challenge = frames.some((frame) => {
+        if (!frame.getClientRects().length || frame.closest('.grecaptcha-badge, [hidden]') || getComputedStyle(frame).visibility !== 'visible') return false;
         const src = frame.getAttribute('src') || '';
         const title = frame.getAttribute('title') || '';
         if (/bframe|challenge/i.test(src) && /recaptcha|hcaptcha/i.test(src)) return true;

@@ -1,3 +1,4 @@
+import ApplicantDetails from './ApplicantDetails.jsx';
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { BanIcon, CheckIcon, CoinsIcon, GearIcon, SendIcon, ShieldCheckIcon, TrashIcon, UserPlusIcon, WalletIcon } from '../lib/icons.jsx';
@@ -466,6 +467,7 @@ export default function Settings({ user, onLogout, onSelectTab, refreshUser, mod
         </form>
       </div>
 
+      <ApplicantDetails />
       <div className="card" style={{ marginBottom: 20 }}>
         <h3>Password</h3>
         <form onSubmit={savePassword}>

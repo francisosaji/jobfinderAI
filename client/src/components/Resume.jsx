@@ -16,6 +16,7 @@ export default function Resume({ user }) {
   const [targetRole, setTargetRole] = useState('');
   const [emphasis, setEmphasis] = useState('');
   const [tailoring, setTailoring] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState('');
   const [previewId, setPreviewId] = useState(null);
@@ -33,7 +34,7 @@ export default function Resume({ user }) {
           text: r.tailored_text || '',
         })));
       })
-      .catch(() => { /* keep empty state */ });
+      .catch(err => setError(err.message || 'Could not load resumes.'));
   };
 
   useEffect(() => { load(); }, []);
@@ -53,15 +54,15 @@ export default function Resume({ user }) {
     }
   };
 
-  const download = async (format) => {
+  const download = async (format, id = latest?.id) => {
     setNotice('');
     setError('');
-    if (!latest) {
+    if (!id) {
       setError('Upload a resume first, then download it as PDF or Word.');
       return;
     }
     try {
-      const url = api.resumeDownloadUrl(latest.id, format);
+      const url = api.resumeDownloadUrl(id, format);
       const res = await fetch(url, {
         headers: { Authorization: `Bearer ${localStorage.getItem('jobfinda_token') || ''}` },
       });
@@ -152,23 +153,33 @@ export default function Resume({ user }) {
               <div style={{ marginTop: 12 }}>
                 <textarea
                   rows={5}
-                  value={pasteText}
+                  aria-label="Resume text" maxLength={50000} value={pasteText}
                   onChange={(e) => setPasteText(e.target.value)}
                   placeholder="Paste your resume text here…"
                   style={{ width: '100%', padding: '12px 14px', border: '1.5px solid var(--border)', borderRadius: 10 }}
                 />
-                <p className="small muted">Pasted text is saved on this device and used by the agent when tailoring — upload a Word/PDF file for the full resume.</p>
+                <p className="small muted">Save as your primary resume for matching and applications. A PDF will be created in your account.</p>
                 <button
                   type="button"
                   className="btn btn-outline btn-sm"
-                  onClick={() => {
-                    try { localStorage.setItem('jobfinda_pasted_resume', pasteText); } catch { /* ignore */ }
-                    setNotice('Pasted resume text saved on this device.');
-                    setPasteOpen(false);
+                  disabled={saving || pasteText.trim().length < 30}
+                  onClick={async () => {
+                    setSaving(true);
+                    setError('');
+                    setNotice('');
+                    try {
+                      await api.saveTextResume(pasteText);
+                      setNotice('Resume saved to your account.');
+                      setPasteText('');
+                      setPasteOpen(false);
+                      load();
+                    } catch (err) { setError(err.message); }
+                    finally { setSaving(false); }
                   }}
                 >
-                  Save pasted text
+                  {saving ? 'Saving…' : 'Save pasted text'}
                 </button>
+                <span className="small muted"> {pasteText.trim().length} characters · minimum 30</span>
               </div>
             )}
             <p className="small muted" style={{ marginTop: 12, marginBottom: 0 }}>
@@ -210,6 +221,8 @@ export default function Resume({ user }) {
                     <button type="button" className="btn btn-outline btn-sm" onClick={() => setPreviewId(previewId === t.id ? null : t.id)}>
                       {previewId === t.id ? 'Hide preview' : 'Preview'}
                     </button>
+                    <button type="button" className="btn-ghost btn-sm" onClick={() => download('pdf', t.id)}>Download PDF</button>
+                    <button type="button" className="btn-ghost btn-sm" onClick={() => download('docx', t.id)}>Download Word</button>
                     {previewId === t.id && <pre className="resume-preview">{t.text}</pre>}
                   </>
                 )}

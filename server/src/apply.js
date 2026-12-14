@@ -46,19 +46,31 @@ const STEPS = [
 function buildCoverLetter(profile, job, resumeText) {
   const name = (profile && profile.name) || 'Applicant';
   const role = job.title;
-  const terms = new Set((role + ' ' + (job.description || '')).toLowerCase().match(/[a-z]{4,}/g) || []);
-  const highlights = (resumeText || '').split(/\n/).map(line => line.trim())
-    .filter(line => /^[•*-]\s+/.test(line) && line.length > 35 && line.length < 300)
-    .map(line => ({ line, score: (line.toLowerCase().match(/[a-z]{4,}/g) || []).filter(x => terms.has(x)).length }))
-    .filter(item => item.score >= 2).sort((a,b) => b.score - a.score).slice(0, 2);
-  const evidence = highlights.length ? 'My relevant work includes:\n' + highlights.map(x => x.line).join('\n') + '\n\n' : '';
-  return `Dear ${job.company} hiring team,\n\nI am applying for the ${role} position at ${job.company}.\n\n` +
-    evidence + `I would welcome the opportunity to discuss your priorities for this role and how my experience could support your team.\n\nThank you for your consideration,\n${name}`;
+  const words = text => String(text).toLowerCase().match(/[a-z]{3,}/g) || [];
+  const terms = new Set(words(role + ' ' + (job.description || '')).filter(w =>
+    !'and the for with from you your our are will have this that work team role position years experience'.split(' ').includes(w)));
+  const highlights = [...new Set((resumeText || '').split(/\n|(?<=[.!?])\s+/)
+    .map(line => line.replace(/^[•*\s-]+/, '').trim())
+    .filter(line => line.length >= 30 && line.length <= 280 && !/@|https?:|\d[\d ()-]{8,}/i.test(line)))]
+    .map(line => ({ line, score: new Set(words(line).filter(w => terms.has(w))).size }))
+    .filter(item => item.score).sort((a,b) => b.score - a.score).slice(0, 2);
+  const evidence = highlights.map(({line}) => {
+    const sentence = /^(managed|led|built|implemented|developed|maintained|supported|reduced|improved|secured|administered|designed|created|delivered|automated|monitored)\b/i.test(line)
+      ? 'I ' + line[0].toLowerCase() + line.slice(1) : line;
+    return /[.!?]$/.test(sentence) ? sentence : sentence + '.';
+  }).join(' ');
+  const focus = /systems? admin|it support/i.test(role) ? 'keeping systems reliable, managing access and resolving issues for users'
+    : /security/i.test(role) ? 'identifying risks and helping teams resolve them' : '';
+  const close = focus ? 'I would welcome a conversation about your priorities for ' + focus + '.'
+    : 'I would welcome a conversation about the first projects I could contribute to at ' + job.company + '.';
+  return ['Dear ' + job.company + ' hiring team,', 'I am applying for the ' + role + ' position at ' + job.company + '.',
+    evidence, close, 'Thank you for your consideration,\n' + name].filter(Boolean).join('\n\n');
 
 }
 
 function buildPacket(userId, job, profile, resume) {
   return {
+    resumeId: resume?.id || null,
     steps: STEPS,
     job: serializeJob(job),
     applicant: { name: profile?.name || null, email: null },
@@ -66,7 +78,7 @@ function buildPacket(userId, job, profile, resume) {
     coverLetter: buildCoverLetter(profile || {}, job, resume?.text_content),
     fields: {
       fullName: profile?.name || '',
-      location: profile?.location || '',
+      location: require('./ats/answers').answersMap(userId, job.id).location || '',
       workType: profile?.work_type || profile?.workType || '',
       experienceYears: profile?.experience_years ?? null,
     },
@@ -106,12 +118,16 @@ function prepareApplication(userId, jobId, origin = 'manual') {
   if (existing && existing.status === 'submitted') throw Object.assign(new Error('already applied to this job'), { status: 409 });
   const profile = d.prepare('SELECT * FROM profiles WHERE user_id=? ORDER BY updated_at DESC LIMIT 1').get(userId);
   const user = d.prepare('SELECT * FROM users WHERE id=?').get(userId);
-  const resume = d.prepare('SELECT * FROM resumes WHERE user_id=? ORDER BY created_at DESC LIMIT 1').get(userId);
+  const resume = d.prepare('SELECT * FROM resumes WHERE user_id=? AND tailored_label IS NULL ORDER BY created_at DESC, rowid DESC LIMIT 1').get(userId);
   const prof = profile ? {
     name: user?.name, roleTitle: profile.role_title, industry: profile.industry,
     location: profile.location, workType: profile.work_type,
   } : { name: user?.name };
   const packet = buildPacket(userId, job, prof, resume);
+  if (existing && JSON.parse(existing.packet_json || '{}').coverLetterEdited) {
+    packet.coverLetter = existing.cover_letter;
+    packet.coverLetterEdited = true;
+  }
   packet.applicant.email = user?.email || null;
   let appId = existing ? existing.id : uid('app_');
   if (existing) {

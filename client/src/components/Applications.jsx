@@ -3,7 +3,7 @@ import { api } from '../lib/api.js';
 import { sourceLabel } from '../lib/jobLabels.js';
 import { ChevronDownIcon, ChevronUpIcon, ExternalIcon } from '../lib/icons.jsx';
 import ApplicationQuestions, { answerableQuestions } from './ApplicationQuestions.jsx';
-import LiveForm, { AnswerCopies } from './LiveHandoff.jsx';
+import LiveForm, { AnswerCopies, LetterEditor } from './LiveHandoff.jsx';
 
 // Job History (Muse v34) — summary pills, desktop table (Job / Date
 // submitted / Status / Credits used), empty state, then the Application
@@ -29,6 +29,7 @@ function stageOf(a) {
 }
 
 export default function Applications() {
+  const [dirty, setDirty] = useState({});
   const [history, setHistory] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -99,7 +100,7 @@ export default function Applications() {
   return (
     <div>
       <h1>Job History</h1>
-      <p className="muted">Every application Jobfinda AI has submitted for you — and one confirmation email per submitted job.</p>
+      <p className="muted">Review drafts, finish employer forms and track confirmed submissions.</p>
 
       <div className="stats-strip" style={{ justifyContent: 'flex-start' }}>
         <div className="stat"><strong>{submitted.length}</strong><span>Submitted</span></div>
@@ -132,6 +133,7 @@ export default function Applications() {
                     <td data-label="Job">
                       <strong>{h.job?.title || h.title || h.jobTitle}</strong>
                       <br /><span className="small muted">{h.job?.company || h.company} · {sourceLabel(h.job?.source || h.source)}</span>
+                      {h.coverLetter && <details><summary>View cover letter</summary><p style={{whiteSpace:"pre-wrap"}}>{h.coverLetter}</p></details>}
                       {h.packet?.confirmation?.text && <p className="small">{h.packet.confirmation.text}</p>}
                       {h.origin === 'scheduled' && <><br /><span className="pill">Scheduled</span></>}
                     </td>
@@ -171,16 +173,19 @@ export default function Applications() {
                   {(a.origin === 'scheduled' || a.scheduled) && <> · <span className="pill">Scheduled</span></>}
                 </p>
                 <p className="small muted" style={{ margin: 0 }}>
-                  {a.submittedAt ? `Submitted ${new Date(a.submittedAt).toLocaleDateString()}` : `Updated ${a.createdAt ? new Date(a.createdAt).toLocaleDateString() : '—'}`}
+                  {a.submittedAt ? `Submitted ${new Date(a.submittedAt).toLocaleString()}` : `Created ${a.createdAt ? new Date(a.createdAt).toLocaleString() : '—'}`}
                   {' · '}{a.creditsCharged ?? a.creditsUsed ?? a.credits ?? 0} credits used
                 </p>
+                {a.coverLetter && ['in_review','needs_account','needs_click'].includes(a.status) && (
+                  <LetterEditor id={a.id} letter={a.coverLetter} onDirty={setDirty} locked={!!answering}
+                    onSaved={coverLetter => setHistory(old => old.map(h => h.id === a.id ? { ...h, coverLetter } : h))} />
+                )}
                 {a.status === 'in_review' && a.origin === 'scheduled' && (
                   <details>
                     <summary>Review application</summary>
                     <p style={{whiteSpace:'pre-wrap'}}>{a.packet?.resumeTailored}</p>
-                    <p style={{whiteSpace:'pre-wrap'}}>{a.coverLetter}</p>
-                    {Object.entries(a.packet?.fields || {}).map(([label,value]) => <p key={label}>{label} · {String(value ?? '')}</p>)}
-                    {!questions.length && <button type="button" className="btn btn-sm" disabled={!!answering} onClick={() => submitDraft(a)}>Approve and submit · 5 credits</button>}
+                    <AnswerCopies fields={a.packet?.fields} resumeId={a.resumeId} />
+                    {!questions.length && <button type="button" className="btn btn-sm" disabled={!!answering || dirty[a.id]} onClick={() => submitDraft(a)}>Approve and submit · 5 credits</button>}
                   </details>
                 )}
                 {(a.status === 'needs_click' || a.status === 'needs_captcha' || a.status === 'needs_live') && a.failureReason && <p className="small" style={{ margin: '8px 0 0' }}>{a.failureReason}</p>}
@@ -191,15 +196,15 @@ export default function Applications() {
                     onDone={() => load()}
                   />
                 )}
-                {a.status === 'needs_click' && (
-                  <AnswerCopies fields={a.packet?.fields} coverLetter={a.coverLetter} resumeId={a.resumeId || a.packet?.resumeId} reason={a.failureReason} />
+                {['needs_click','needs_account'].includes(a.status) && (
+                  <AnswerCopies fields={a.packet?.fields} resumeId={a.resumeId || a.packet?.resumeId} reason={a.failureReason} />
                 )}
                 {questions.length > 0 && a.failureReason && <p className="small" style={{ margin: '8px 0 0' }}>{a.failureReason}</p>}
                 {questions.length > 0 && (
                   <ApplicationQuestions
                     questions={questions}
                     idPrefix={`hist-${a.id}`}
-                    disabled={answering === a.id}
+                    disabled={answering === a.id || dirty[a.id]}
                     onSubmit={(answers) => submitAnswers(a, answers)}
                   />
                 )}
@@ -217,7 +222,7 @@ export default function Applications() {
                 </select>
               </div>
             </div>
-            {a.coverLetter && (
+            {a.coverLetter && !['in_review','needs_account','needs_click'].includes(a.status) && (
               <div style={{ marginTop: 12 }}>
                 <button type="button" className="btn-ghost btn-sm" onClick={() => setOpenCover((o) => ({ ...o, [a.id]: !o[a.id] }))}>
                   {openCover[a.id] ? 'Hide cover letter' : a.status === 'submitted' ? 'View application cover letter' : 'Preview draft cover letter'} {openCover[a.id] ? <ChevronUpIcon size={14} /> : <ChevronDownIcon size={14} />}

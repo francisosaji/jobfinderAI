@@ -88,6 +88,8 @@ export const api = {
   resendVerification: () => request('/auth/resend-verification', { method: 'POST' }),
   logout: () => request('/auth/logout', { method: 'POST' }),
   me: () => request('/auth/me'),
+  getApplicantDetails: () => request('/profile/application-answers'),
+  saveApplicantDetails: answers => request('/profile/application-answers', { method: 'PUT', body: { answers, clearEmpty: true } }),
   updateProfile: (payload) => request('/profile', { method: 'PUT', body: payload }),
   changePassword: (currentPassword, newPassword) => request('/auth/change-password', { method: 'POST', body: { currentPassword, newPassword } }),
   getPreferences: () => request('/preferences'),
@@ -104,6 +106,8 @@ export const api = {
     if (!token) form.append('guestId', guestIdentity().guestId);
     return request('/resumes/upload', { method: 'POST', body: form, isForm: true });
   },
+  saveTextResume: (text) => request('/resumes/text', { method: 'POST', body: { text } }),
+  saveLetter: (id, letter) => request('/applications/' + encodeURIComponent(id) + '/letter', { method: 'PUT', body: { letter } }),
   getResumes: () => request('/resumes'),
   tailorResume: (resumeId, body) => request(`/resumes/${resumeId}/tailor`, { method: 'POST', body: typeof body === 'string' ? { jobId: body } : body }),
   resumeDownloadUrl: (resumeId, format) => `${API_BASE}/api/resumes/${resumeId}/download?format=${format}`,

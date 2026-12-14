@@ -14,6 +14,7 @@ export const ICONS = {
   automation: <CalendarIcon />,
   credits: <CoinsIcon />,
   settings: <GearIcon />,
+  admin: <BoltIcon />,
 };
 
 // Tab order and labels are Muse's, with dynamic counts from the live account.

@@ -3,7 +3,7 @@ import { api, saveGuestState } from '../lib/api.js';
 import { sourceLabel, workTypeLabel } from '../lib/jobLabels.js';
 import { AlertIcon, CheckIcon, ExternalIcon, PlayIcon, SearchIcon } from '../lib/icons.jsx';
 import ApplicationQuestions from './ApplicationQuestions.jsx';
-import LiveForm, { AnswerCopies } from './LiveHandoff.jsx';
+import LiveForm, { AnswerCopies, LetterEditor } from './LiveHandoff.jsx';
 
 export const BOARDS = [
   'LinkedIn', 'Indeed', 'ZipRecruiter', 'Glassdoor', 'Monster',
@@ -84,6 +84,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
   // at a time and this state is refreshed by polling, so each job's step
   // changes on screen as it happens — the user watches it submit live.
   const [run, setRun] = useState(null);
+  const [dirty, setDirty] = useState({});
   const [runItems, setRunItems] = useState([]);
   const [runError, setRunError] = useState('');
   const runErrorRef = useRef(null);
@@ -467,16 +468,16 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
           disabled={selected.size === 0}
           onClick={() => setConfirming(true)}
         >
-          Apply to selected ({selected.size})
+          Prepare selected ({selected.size})
         </button>
       </div>
 
       {confirming && (
         <div className="card" style={{ marginBottom: 20 }} ref={confirmRef}>
-          <h3>Confirm bulk application</h3>
+          <h3>Review selection</h3>
           <p>
-            Apply to <strong>{selected.size} job{selected.size === 1 ? '' : 's'}</strong>
-            {autoJobs.length > 0 && <> — <strong>{autoJobs.length * CREDITS_PER_APPLICATION} credits</strong> only if you approve the packets that can be submitted</>}
+            Prepare <strong>{selected.size} job{selected.size === 1 ? '' : 's'}</strong>
+            {autoJobs.length > 0 && <> — <strong>{autoJobs.length * CREDITS_PER_APPLICATION} credits</strong> maximum, charged only for confirmed submissions</>}
             {needsAccount.length > 0 && <> · {needsAccount.length} stay with you to submit on the posting (no charge, no board password)</>}
             {user ? ` (balance: ${user.credits ?? 0})` : ''}?
           </p>
@@ -499,7 +500,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
         <div className="card live-progress" style={{ marginBottom: 20 }} aria-live="polite">
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
             <h3 style={{ margin: 0 }}>
-              {run.status === 'done' ? 'Applications finished' : run.phase === 'awaiting_approval' ? 'Review your packets — nothing is submitted yet' : run.phase === 'needs_live' ? 'Finish the open application' : `Preparing ${run.done || 0} of ${run.total}`}
+              {run.status === 'done' ? 'Application results' : run.phase === 'awaiting_approval' ? 'Review your packets — nothing is submitted yet' : run.phase === 'needs_live' ? 'Finish the open application' : `Preparing ${run.done || 0} of ${run.total}`}
             </h3>
             {run.status !== 'done' && <span className="pill pill-blue">{run.phase === 'awaiting_approval' ? 'Needs approval' : run.phase === 'needs_live' ? 'Your turn' : 'Live'}</span>}
           </div>
@@ -577,7 +578,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
                     <ApplicationQuestions
                       questions={item.questions}
                       idPrefix={`run-${item.applicationId}`}
-                      disabled={answering === item.applicationId}
+                      disabled={dirty[item.applicationId] || answering === item.applicationId}
                       onSubmit={(answers) => submitAnswers(item, answers)}
                     />
                   )}
@@ -589,10 +590,11 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
                     />
                   )}
                   {(isNeedsLogin || awaitingItem) && !isLiveForm && item.coverLetter && (
-                    <pre className="resume-preview">{item.coverLetter}</pre>
+                    <LetterEditor id={item.applicationId} letter={item.coverLetter} onDirty={setDirty} locked={approving || !!answering}
+                      onSaved={coverLetter => setRunItems(old => old.map(i => i.applicationId === item.applicationId ? { ...i, coverLetter } : i))} />
                   )}
                   {isNeedsLogin && !isAsking && /needs your click/i.test(item.reason || '') && (
-                    <AnswerCopies fields={item.fields} coverLetter={item.coverLetter} resumeId={item.resumeId} reason={item.reason} />
+                    <AnswerCopies fields={item.fields} resumeId={item.resumeId} reason={item.reason} />
                   )}
                   {isNeedsLogin && !isAsking && (item.applyUrl || job.url) && (
                     <div className="needs-login-actions">
@@ -613,14 +615,14 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
           {runError && <div className="error" ref={runErrorRef} role="alert">{runError}</div>}
           {run.phase === 'awaiting_approval' && run.status !== 'done' && (
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 12 }}>
-              <button type="button" className="btn btn-sm" disabled={approving} onClick={approveRun}>{approving ? 'Submitting…' : 'Approve and submit'}</button>
+              <button type="button" className="btn btn-sm" disabled={approving || runItems.some(i => dirty[i.applicationId])} onClick={approveRun}>{approving ? 'Submitting…' : 'Approve and submit'}</button>
               <button type="button" className="btn btn-outline btn-sm" onClick={cancelRun}>Cancel — don’t submit</button>
             </div>
           )}
           {run.status === 'done' && (
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 12 }}>
-              <button type="button" className="btn btn-outline btn-sm" onClick={() => { setRun(null); setRunItems([]); }}>Close progress</button>
-              <button type="button" className="btn-ghost btn-sm" onClick={() => onApplied?.()}>View Job History</button>
+              <button type="button" className="btn btn-outline btn-sm" onClick={() => { setDirty({}); setRun(null); setRunItems([]); }}>Close progress</button>
+              <button type="button" className="btn-ghost btn-sm" onClick={() => onSelectTab('history')}>View Job History</button>
             </div>
           )}
         </div>
@@ -665,7 +667,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
                 <div style={{ marginTop: 6, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   {match != null && <span className="pill pill-green">{match}% match</span>}
                   <span className="pill">{sourceLabel(job.source)}</span>
-                  {job.canAutoSubmit && <span className="pill pill-green">Auto-apply</span>}
+                  {job.autoSubmitEnabled && job.canAutoSubmit && <span className="pill pill-green">Auto-apply</span>}
                   {salary(job) && <span className="pill pill-grey">{salary(job)}</span>}
                   {(job.applyType || '') === 'board' && !job.canAutoSubmit && <span className="pill pill-amber">Needs your board account</span>}
                 </div>
@@ -683,7 +685,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
                   className="btn btn-sm"
                   onClick={() => applyLive(job)}
                 >
-                  <PlayIcon size={15} /> Apply live with agent · 5 credits
+                  <PlayIcon size={15} /> {job.autoSubmitEnabled && job.canAutoSubmit ? 'Review and apply · 5 credits' : 'Prepare application'}
                 </button>
                 {applyNotice && applyNotice.jobId === job.id && (
                   <div className="error" role="alert" style={{ margin: '4px 0 0', width: '100%' }}>

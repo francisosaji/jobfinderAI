@@ -494,7 +494,7 @@ async function runSearch(ctx, slots) {
   }
   const updated = reloadProfile(profile.id);
   state.step = skipAnswered(updated, state.step || 0, state);
-  if (page.items.some((job) => job.canAutoSubmit)) {
+  if (page.items.some((job) => job.autoSubmitEnabled && job.canAutoSubmit)) {
     reply += ' Jobs marked Auto-apply can be submitted on the company site after you approve.';
   }
   return { reply, intent: 'search', done: true, jobs: page.items, jobsPage: page.meta };
@@ -665,11 +665,11 @@ async function runPrepare(ctx, slots) {
   let reply;
   if (ready.length) {
     const names = ready.map((j) => `${j.title} at ${j.company}`).join('; ');
-    const auto = ready.filter((j) => j.canAutoSubmit).length;
-    reply = `I prepared ${ready.length} application packet${ready.length === 1 ? '' : 's'} for your review: ${names}. Nothing has been submitted and no credits were charged. Approve them from the Jobs tab when you want them sent. Each submission uses 5 credits, and I won’t apply to a job that’s already submitted.`;
+    const auto = ready.filter((j) => j.autoSubmitEnabled && j.canAutoSubmit).length;
+    reply = `I prepared ${ready.length} application packet${ready.length === 1 ? '' : 's'} for your review: ${names}. Nothing has been submitted and no credits were charged. Review your drafts in Job History. Each submission uses 5 credits, and I won’t apply to a job that’s already submitted.`;
     if (auto) reply += ` ${auto} of these can be submitted directly on the company site after you approve.`;
     const clickOnly = ready.length - auto;
-    if (clickOnly && ready.some((j) => j.atsType)) reply += ' The others are ready and need your click on the company form.';
+    if (clickOnly && ready.some((j) => j.atsType)) reply += ' Some forms require you to finish on the employer site.';
   } else {
     reply = 'I didn’t prepare a new packet.';
   }
@@ -915,7 +915,7 @@ function compactJob(job) {
   return {
     index: job.listIndex, id: job.id, title: job.title, company: job.company,
     location: job.location, workType: job.workType, salaryMin: job.salaryMin, salaryMax: job.salaryMax,
-    source: job.source, url: job.url, atsType: job.atsType || null, canAutoSubmit: job.canAutoSubmit === true,
+    source: job.source, url: job.url, atsType: job.atsType || null, canAutoSubmit: job.autoSubmitEnabled === true && job.canAutoSubmit === true,
   };
 }
 

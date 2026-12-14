@@ -17,10 +17,43 @@ async function copyText(text) {
   el.remove();
 }
 
+export function LetterEditor({ id, letter, onSaved, onDirty, locked }) {
+  const [draft, setDraft] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState('');
+  const value = draft ?? letter;
+  const change = next => {
+    setDraft(next);
+    onDirty(old => ({ ...old, [id]: next !== null && next !== letter }));
+    setMessage('');
+  };
+  const save = async () => {
+    setSaving(true);
+    try {
+      const data = await api.saveLetter(id, value);
+      onSaved(data.letter);
+      change(null);
+      setMessage('Saved');
+    } catch (err) { setMessage(err.message); }
+    finally { setSaving(false); }
+  };
+  return <section className="letter-editor">
+    <label htmlFor={'letter-' + id}>Cover letter</label>
+    <textarea id={'letter-' + id} rows={10} value={value} maxLength={10000}
+      disabled={saving || locked} onChange={e => change(e.target.value)} />
+    <div>
+      <button type="button" className="btn btn-sm" disabled={locked || saving || !value.trim() || value === letter} onClick={save}>{saving ? 'Saving…' : 'Save changes'}</button>
+      <button type="button" className="btn btn-outline btn-sm" onClick={() => copyText(value).then(() => setMessage('Copied')).catch(() => setMessage('Select and copy the text manually.'))}>Copy letter</button>
+      {value !== letter && <button type="button" className="btn-ghost btn-sm" disabled={saving} onClick={() => change(null)}>Discard edits</button>}
+      <span className="small" role="status">{message || (value !== letter ? 'Save or discard edits to continue.' : '')}</span>
+    </div>
+  </section>;
+}
+
 export function AnswerCopies({ fields, coverLetter, resumeId, reason }) {
   const [copied, setCopied] = useState('');
   const [note, setNote] = useState('');
-  const entries = Object.entries(fields || {}).filter(([, value]) => value != null && String(value).trim() !== '');
+  const entries = Object.entries(fields || {}).filter(([label, value]) => !/^cover[ _-]?letter$/i.test(label) && !(label === 'location' && /^remote$/i.test(value)) && value != null && String(value).trim() !== '');
   if (!entries.length && !coverLetter && !resumeId) return null;
 
   const copy = async (key, value) => {
@@ -58,7 +91,7 @@ export function AnswerCopies({ fields, coverLetter, resumeId, reason }) {
       {entries.map(([label, value]) => (
         <div key={label} className="answer-copy">
           <div>
-            <strong className="small">{label}</strong>
+            <strong className="small">{{fullName: 'Full name', workType: 'Work preference', experienceYears: 'Years of experience', location: 'Current city'}[label] || label.replaceAll('_', ' ')}</strong>
             <p className="answer-copy-value">{String(value)}</p>
           </div>
           {String(value) === 'Resume file attached' && resumeId ? (
@@ -219,7 +252,12 @@ export default function LiveForm({ applicationId, kind, onDone }) {
   return (
     <div className="live-handoff">
       <h4 style={{ margin: '10px 0 6px' }}>{title}</h4>
-      <p className="small muted" style={{ marginTop: 0 }}>Complete the highlighted step yourself, then choose Continue to submit. Tap to click or drag to scroll. Do not enter passwords here.</p>
+      <p className="small muted" style={{ marginTop: 0 }}>A “protected by reCAPTCHA” badge is informational. Scroll to the application, review required fields and complete any visible verification yourself. Never enter passwords here. Continue can send the application.</p>
+      <div className="needs-login-actions">
+        <button type="button" className="btn btn-outline btn-sm" disabled={busy || !frameUrl} onClick={() => sendInput({ type: 'scroll', deltaX: 0, deltaY: -480 })}>Scroll up</button>
+        <button type="button" className="btn btn-outline btn-sm" disabled={busy || !frameUrl} onClick={() => sendInput({ type: 'scroll', deltaX: 0, deltaY: 480 })}>Scroll down</button>
+      </div>
+      <p className="small muted">{kind === 'captcha' ? 'After verification the agent may resume automatically. Check Job History before retrying.' : 'Tap a form field before typing below.'}</p>
       {statusText && <p className="small">{statusText}</p>}
       <div
         className="live-screen"
