@@ -1,0 +1,29 @@
+services:
+  app:
+    image: jobfinda-release:${RELEASE:?missing release}
+    restart: unless-stopped
+    user: "${APP_UID:?missing uid}:${APP_GID:?missing gid}"
+    env_file:
+      - path: /etc/jobfinda/app.env
+        format: raw
+    environment:
+      HOST: 0.0.0.0
+      PORT: "3000"
+      NODE_ENV: production
+      HOME: /tmp
+      CLIENT_DIR: /app/client/dist
+      DATA_DIR: ${DATA_ROOT}
+      DATABASE_PATH: ${DATA_ROOT}/jobfinda.db
+    ports:
+      - "127.0.0.1:${APP_PORT:?missing port}:3000"
+    volumes:
+      - type: bind
+        source: ${DATA_ROOT:?existing absolute data path required}
+        target: ${DATA_ROOT}
+        bind:
+          create_host_path: false
+    init: true
+    shm_size: 512mb
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    stop_grace_period: 30s
