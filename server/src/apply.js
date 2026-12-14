@@ -133,7 +133,7 @@ async function prepareApplicationAsync(userId, jobId, origin = 'manual') {
  * Record a confirmed submission and send exactly one confirmation.
  * A second call for the same application does not send another email.
  */
-async function confirmSubmitted(user, job, existing, origin) {
+async function confirmSubmitted(user, job, existing, origin, applicationId) {
   const d = getDb();
   if (user.credits < COST_PER_APPLICATION) {
     throw Object.assign(new Error(`not enough credits — you need ${COST_PER_APPLICATION} credits per application`), { status: 402 });
@@ -141,7 +141,7 @@ async function confirmSubmitted(user, job, existing, origin) {
   const balance = deductCredits(user.id, COST_PER_APPLICATION, 'application', job.id);
   if (balance === null) throw Object.assign(new Error('not enough credits'), { status: 402 });
   const submittedAt = nowIso();
-  const appId = existing ? existing.id : uid('app_');
+  const appId = (existing && existing.id) || applicationId || uid('app_');
   if (existing) {
     const info = d.prepare(`UPDATE applications SET status='submitted', credits_charged=?, submitted_at=? WHERE id=? AND status!='submitted'`)
       .run(COST_PER_APPLICATION, submittedAt, appId);
@@ -198,8 +198,10 @@ async function submitApplication(userId, jobId) {
 
   let atsConfirmation = null;
   let atsPacket = null;
+  let applicationId = existing ? existing.id : null;
   if (isAtsJob(job)) {
-    const outcome = await resolveAtsSubmission({ userId, user, job, existing });
+    if (!applicationId) applicationId = uid('app_');
+    const outcome = await resolveAtsSubmission({ userId, user, job, existing, applicationId });
     if (outcome && outcome.action === 'blocked') {
       throw Object.assign(new Error(outcome.reason), { status: 402 });
     }
@@ -208,7 +210,7 @@ async function submitApplication(userId, jobId) {
         action: 'needs_click',
         reason: 'Ready — needs your click. Nothing was submitted and no credits were charged.',
         packet: null,
-      });
+      }, applicationId);
     }
     atsConfirmation = outcome.confirmation || null;
     atsPacket = outcome.packet || null;
@@ -237,7 +239,7 @@ async function submitApplication(userId, jobId) {
   if (!submission.ok) {
     throw Object.assign(new Error('submission failed: ' + submission.error), { status: 502 });
   }
-  const result = await confirmSubmitted(user, job, existing, existing ? existing.origin : 'manual');
+  const result = await confirmSubmitted(user, job, existing, existing ? existing.origin : 'manual', applicationId);
   if (atsConfirmation || atsPacket) {
     const appId = result.application.id;
     let stored = {};
@@ -250,12 +252,12 @@ async function submitApplication(userId, jobId) {
   return result;
 }
 
-function holdAtsApplication(userId, job, existing, outcome) {
+function holdAtsApplication(userId, job, existing, outcome, applicationId) {
   const d = getDb();
   const status = outcome.action === 'ask' ? 'in_review' : 'needs_click';
   const reason = outcome.reason || 'Ready — needs your click. Nothing was submitted and no credits were charged.';
   const packet = outcome.packet || null;
-  const appId = existing ? existing.id : uid('app_');
+  const appId = (existing && existing.id) || applicationId || uid('app_');
   if (existing) {
     d.prepare(`UPDATE applications SET status=?, failure_reason=?, packet_json=COALESCE(?, packet_json), credits_charged=0 WHERE id=?`)
       .run(status, reason, packet ? JSON.stringify(packet) : null, appId);

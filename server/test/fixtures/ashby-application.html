@@ -1,0 +1,81 @@
+<!doctype html>
+<html>
+<body>
+<div class="ashby-application-form-container">
+  <div class="ashby-application-form-autofill-pane">
+    <label class="ashby-application-form-autofill-input-title">Autofill from resume</label>
+    <input type="file" id="autofill_resume" name="autofill_resume" />
+  </div>
+  <form id="form">
+    <div class="ashby-application-form-field-entry" data-field-path="_systemfield_resume">
+      <label class="ashby-application-form-question-title _required_abc" for="_systemfield_resume">Resume</label>
+      <input type="file" id="_systemfield_resume" name="_systemfield_resume" style="display:none" />
+    </div>
+    <div class="ashby-application-form-field-entry" data-field-path="_systemfield_name">
+      <label class="ashby-application-form-question-title _required_abc" for="_systemfield_name">Name</label>
+      <input type="text" id="_systemfield_name" name="_systemfield_name" required />
+    </div>
+    <div class="ashby-application-form-field-entry" data-field-path="_systemfield_email">
+      <label class="ashby-application-form-question-title _required_abc" for="_systemfield_email">Email</label>
+      <input type="email" id="_systemfield_email" name="_systemfield_email" required />
+    </div>
+    <div class="ashby-application-form-field-entry" data-field-path="_systemfield_phone">
+      <label class="ashby-application-form-question-title _required_abc" for="_systemfield_phone">Phone</label>
+      <input type="tel" id="_systemfield_phone" name="_systemfield_phone" required />
+    </div>
+    <div class="ashby-application-form-field-entry" data-field-path="_systemfield_location">
+      <label class="ashby-application-form-question-title _required_abc" id="location-label">Location</label>
+      <input role="combobox" aria-autocomplete="list" aria-labelledby="location-label" placeholder="Start typing..." />
+    </div>
+    <div class="ashby-application-form-field-entry" data-field-path="current_company">
+      <label class="ashby-application-form-question-title" for="current_company">Current company</label>
+      <input type="text" id="current_company" name="current_company" />
+    </div>
+    <div class="ashby-application-form-field-entry" data-field-path="prior_employment">
+      <label class="ashby-application-form-question-title _required_abc">Have you previously worked at Plaid?</label>
+      <div class="ashby-application-form-input-yesno">
+        <button type="button" aria-pressed="false">Yes</button>
+        <button type="button" aria-pressed="false">No</button>
+        <input type="hidden" name="prior_employment" value="" />
+      </div>
+    </div>
+    <div class="ashby-application-form-field-entry" data-field-path="sponsorship">
+      <label class="ashby-application-form-question-title _required_abc">Will you now or in the future require sponsorship for employment visa status?</label>
+      <div class="ashby-application-form-input-yesno" aria-required="true">
+        <button type="button">Yes</button>
+        <button type="button">No</button>
+      </div>
+    </div>
+    <div class="ashby-application-form-field-entry" data-field-path="office_days">
+      <label class="ashby-application-form-question-title _required_abc">Are you able to work 3 days per week in the office?</label>
+      <div class="ashby-application-form-input-yesno">
+        <button type="button">Yes</button>
+        <button type="button">No</button>
+      </div>
+    </div>
+    <div class="ashby-application-form-field-entry" data-field-path="languages">
+      <label class="ashby-application-form-question-title _required_abc">Which programming languages do you use?</label>
+      <fieldset class="ashby-application-form-input-checkbox-group">
+        <label><input type="checkbox" value="python" /> Python</label>
+        <label><input type="checkbox" value="go" /> Go</label>
+        <label><input type="checkbox" value="rust" /> Rust</label>
+      </fieldset>
+    </div>
+    <div class="ashby-application-form-field-entry" data-field-path="threat_rating">
+      <label class="ashby-application-form-question-title _required_abc">How would you rate your experience with threat modeling?</label>
+      <fieldset class="ashby-application-form-input-radio-group">
+        <label><input type="radio" name="threat_rating" value="1" /> 1</label>
+        <label><input type="radio" name="threat_rating" value="2" /> 2</label>
+        <label><input type="radio" name="threat_rating" value="3" /> 3</label>
+        <label><input type="radio" name="threat_rating" value="4" /> 4</label>
+        <label><input type="radio" name="threat_rating" value="5" /> 5</label>
+      </fieldset>
+    </div>
+    <textarea name="g-recaptcha-response" id="g-recaptcha-response" class="g-recaptcha-response" style="display:none">should-not-be-a-question</textarea>
+    <input type="hidden" name="_csrf" value="secret" />
+    <iframe src="https://www.recaptcha.net/recaptcha/enterprise/anchor?k=test" title="reCAPTCHA"></iframe>
+    <button type="button" class="ashby-application-form-submit-button">Submit Application</button>
+  </form>
+</div>
+</body>
+</html>

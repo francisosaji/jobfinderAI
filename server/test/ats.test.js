@@ -228,10 +228,13 @@ test('outcome rules: no charge path when the browser, captcha, or flag blocks su
   assert.match(workday.reason, /needs your click/i);
   const off = decideAtsOutcome({ atsType: 'lever', enabled: false, unknownRequired: [] });
   assert.strictEqual(off.action, 'needs_click');
+  assert.match(off.reason, /Automatic submit is turned off on this server/);
+  assert.doesNotMatch(off.reason, /ATS_AUTOSUBMIT/);
   const down = decideAtsOutcome({ atsType: 'ashby', enabled: true, unknownRequired: [], browserResult: { browserUnavailable: true } });
   assert.strictEqual(down.action, 'needs_click');
   const captcha = decideAtsOutcome({ atsType: 'greenhouse', enabled: true, unknownRequired: [], browserResult: { captcha: true } });
   assert.strictEqual(captcha.action, 'needs_click');
+  assert.match(captcha.reason, /showed a captcha/);
   const ok = decideAtsOutcome({
     atsType: 'greenhouse', enabled: true, unknownRequired: [],
     browserResult: { ok: true, confirmed: true, confirmationText: 'Thank you' },
@@ -295,6 +298,8 @@ test('credits are charged only after a confirmed submit, and a second submit is 
   assert.strictEqual(held.needsClick, true);
   assert.strictEqual(held.application.status, 'needs_click');
   assert.strictEqual(held.application.creditsCharged, 0);
+  assert.strictEqual(held.application.packet.atsDiagnostics.stage, 'browser_launch');
+  assert.strictEqual(held.application.packet.atsDiagnostics.reason, 'browser_unavailable');
   assert.strictEqual(getBalance(user.id), 15);
   assert.strictEqual(calls, 1);
 
@@ -306,6 +311,8 @@ test('credits are charged only after a confirmed submit, and a second submit is 
   const sent = await submitApplication(user.id, 'job-ok');
   assert.strictEqual(sent.application.status, 'submitted');
   assert.strictEqual(sent.application.creditsCharged, 5);
+  assert.strictEqual(sent.application.packet.atsDiagnostics.reason, 'confirmed');
+  assert.strictEqual(sent.application.packet.atsDiagnostics.stage, 'confirmation');
   assert.strictEqual(getBalance(user.id), 10);
   assert.match(sent.application.packet.confirmation.text, /Thank you/);
   const emails = d.prepare("SELECT * FROM emails WHERE user_id=? AND kind='application_submitted'").all(user.id);
@@ -320,6 +327,9 @@ test('credits are charged only after a confirmed submit, and a second submit is 
   const off = await submitApplication(user.id, 'job-off');
   assert.strictEqual(off.needsClick, true);
   assert.strictEqual(calls, before, 'flag off does not open the browser');
+  assert.match(off.explanation, /Automatic submit is turned off on this server/);
+  assert.doesNotMatch(off.explanation, /ATS_AUTOSUBMIT/);
+  assert.strictEqual(off.application.packet.atsDiagnostics.reason, 'autosubmit_off');
   assert.strictEqual(getBalance(user.id), 10);
   process.env.ATS_AUTOSUBMIT = 'true';
 
@@ -328,16 +338,21 @@ test('credits are charged only after a confirmed submit, and a second submit is 
     boardToken: 'example', atsJobId: 'job-ask',
     atsQuestions: [{ id: 'auth', label: 'Are you legally authorized to work in the United States?', required: true, type: 'select', options: [{ label: 'Yes', value: 'yes' }, { label: 'No', value: 'no' }] }],
   });
+  const beforeAsk = calls;
   const asked = await submitApplication(user.id, 'job-ask');
   assert.strictEqual(asked.needsAnswers, true);
   assert.notStrictEqual(asked.application.status, 'submitted');
+  assert.strictEqual(calls, beforeAsk, 'unknown required questions do not launch a submit');
   assert.strictEqual(getBalance(user.id), 10);
   assert.ok(asked.questions.some((q) => q.key === 'work_authorization'));
+  assert.strictEqual(asked.application.packet.atsDiagnostics.reason, 'unmapped_required');
+  assert.ok(asked.application.packet.atsDiagnostics.counts.requiredUnmapped >= 1);
 
   insert('job-wd', { atsType: 'workday', canAutoSubmit: false, applyUrl: 'https://acme.wd5.myworkdayjobs.com/job/1', atsQuestions: [] }, 'company');
   const wd = await submitApplication(user.id, 'job-wd');
   assert.strictEqual(wd.needsClick, true);
   assert.match(wd.explanation, /Workday|needs your click/i);
+  assert.strictEqual(wd.application.packet.atsDiagnostics.reason, 'not_auto_submit');
   assert.strictEqual(getBalance(user.id), 10);
   setBrowserSubmitter(null);
 });

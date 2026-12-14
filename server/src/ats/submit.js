@@ -11,6 +11,7 @@ const { loadQuestions } = require('./forms');
 const { mapFields } = require('./mapFields');
 const { tailorResumeText } = require('../resume');
 const browser = require('./browser');
+const { logAts, makeAtsDiagnostics, diagnosticsFromBrowserResult } = require('./diagnostics');
 
 let browserSubmitter = null;
 
@@ -71,6 +72,8 @@ function applicantContext(userId, job, packet) {
       resumeName: resume && resume.original_name,
       workAuthorization: saved.work_authorization || '',
       sponsorship: saved.sponsorship || '',
+      priorEmployment: saved.prior_employment || '',
+      savedAnswers: saved,
       eeo: {
         eeo_gender: saved.eeo_gender || '',
         eeo_race: saved.eeo_race || '',
@@ -91,17 +94,88 @@ function publicAnswers(mapped) {
   return fields;
 }
 
-async function questionsFor(ats, packet) {
+function questionDiagnostics(questions, reason, stage) {
+  return makeAtsDiagnostics({
+    stage: stage || 'questions',
+    reason,
+    counts: { questions: (questions || []).length },
+  });
+}
+
+async function questionsFor(ats, packet, meta) {
   if (packet && packet.atsFormReadable && Array.isArray(packet.atsQuestions)) {
-    return { questions: packet.atsQuestions, unreadable: false };
+    const questions = packet.atsQuestions;
+    logAts('log', { ...meta, stage: 'questions', result: 'cached', counts: { questions: questions.length } });
+    return { questions, unreadable: false, diagnostics: questionDiagnostics(questions, 'cached') };
   }
-  if (ats.presetQuestions) return { questions: ats.presetQuestions, unreadable: false };
+  if (ats.presetQuestions) {
+    const questions = ats.presetQuestions;
+    logAts('log', { ...meta, stage: 'questions', result: 'preset', counts: { questions: questions.length } });
+    return { questions, unreadable: false, diagnostics: questionDiagnostics(questions, 'preset') };
+  }
   const loaded = await loadQuestions(ats);
-  if (loaded.unreadable && ats.canAutoSubmit && autoSubmitEnabled() && !browserSubmitter) {
-    const discovered = await browser.readFormQuestions(ats.applyUrl);
-    if (discovered && discovered.length) return { questions: discovered, unreadable: false };
+  if (!loaded.unreadable && loaded.questions && loaded.questions.length) {
+    logAts('log', { ...meta, stage: 'questions', result: 'html', counts: { questions: loaded.questions.length } });
+    return {
+      questions: loaded.questions,
+      unreadable: false,
+      diagnostics: questionDiagnostics(loaded.questions, 'html'),
+    };
   }
-  return loaded;
+  const canReadInBrowser = loaded.unreadable && ats.canAutoSubmit && autoSubmitEnabled() && !browserSubmitter;
+  if (canReadInBrowser) {
+    let discovered = null;
+    try {
+      discovered = await browser.readFormQuestions(ats.applyUrl, meta);
+    } catch (err) {
+      logAts('error', { ...meta, stage: 'questions', result: 'error', counts: { questions: 0 }, error: err });
+      discovered = {
+        questions: [],
+        diagnostics: makeAtsDiagnostics({ stage: 'questions', reason: 'browser_error', counts: { questions: 0 }, error: err }),
+      };
+    }
+    const questions = (discovered && Array.isArray(discovered.questions) && discovered.questions)
+      || (Array.isArray(discovered) ? discovered : []);
+    const diagnostics = (discovered && discovered.diagnostics) || questionDiagnostics(questions, questions.length ? 'questions_found' : 'no_questions');
+    const captcha = !!(discovered && discovered.captcha) || (diagnostics && diagnostics.reason === 'captcha');
+    if (questions.length) {
+      return {
+        questions,
+        unreadable: false,
+        captcha,
+        loginWall: !!(discovered && discovered.loginWall),
+        diagnostics,
+      };
+    }
+    return {
+      questions: [],
+      unreadable: true,
+      captcha,
+      loginWall: !!(discovered && discovered.loginWall),
+      robotsBlocked: !!(discovered && discovered.robotsBlocked),
+      browserUnavailable: !!(discovered && discovered.browserUnavailable),
+      diagnostics,
+    };
+  }
+  const robots = loaded.reason === 'robots';
+  const reason = robots ? 'robots_blocked' : 'no_questions';
+  if (robots) logAts('error', { ...meta, stage: 'robots', result: 'blocked', reason: 'robots_blocked' });
+  else {
+    logAts('error', {
+      ...meta, stage: 'questions', result: reason, counts: { questions: 0 }, error: loaded.reason,
+    });
+  }
+  return {
+    questions: [],
+    unreadable: true,
+    robotsBlocked: robots,
+    diagnostics: makeAtsDiagnostics({
+      stage: robots ? 'robots' : 'questions',
+      reason,
+      counts: { questions: 0 },
+      error: !robots && loaded.reason ? loaded.reason : undefined,
+    }),
+  };
 }
 
 function decideAtsOutcome({ atsType, enabled, browserResult, unknownRequired }) {
@@ -123,7 +197,7 @@ function decideAtsOutcome({ atsType, enabled, browserResult, unknownRequired }) 
   if (!enabled) {
     return {
       action: 'needs_click',
-      reason: 'Ready — needs your click. Direct submit is off on this server (ATS_AUTOSUBMIT). Your answers, resume, and cover letter are in the packet, with the apply link. Nothing was sent, and no credits were charged.',
+      reason: 'Ready — needs your click. Automatic submit is turned off on this server. Your answers, resume, and cover letter are in the packet, with the apply link. Nothing was sent, and no credits were charged.',
     };
   }
   if (!browserResult || browserResult.browserUnavailable) {
@@ -159,13 +233,104 @@ function decideAtsOutcome({ atsType, enabled, browserResult, unknownRequired }) 
   };
 }
 
-async function planApplication(userId, job, packet) {
+function logMeta(applicationId, ats) {
+  return { applicationId: applicationId || null, atsType: ats && ats.atsType };
+}
+
+async function planApplication(userId, job, packet, meta) {
   const ats = readAts(job);
   if (!ats) return null;
+  const applicationId = (meta && meta.applicationId) || null;
+  const trace = logMeta(applicationId, ats);
   const built = applicantContext(userId, job, packet);
-  const loaded = await questionsFor(ats, packet);
+  const loaded = await questionsFor(ats, packet, trace);
   const mapped = mapFields(loaded.questions, built.ctx);
   const fields = publicAnswers(mapped);
+  const questionCount = (loaded.questions || []).length;
+  const unmapped = mapped.unknownRequired.length;
+  if (unmapped) {
+    logAts('error', {
+      ...trace, stage: 'mapping', result: 'unmapped_required', reason: 'unmapped_required',
+      counts: { questions: questionCount, requiredUnmapped: unmapped },
+    });
+  } else {
+    logAts('log', {
+      ...trace, stage: 'mapping', result: 'ok', counts: { questions: questionCount, requiredUnmapped: 0 },
+    });
+  }
+  let diagnostics = loaded.diagnostics;
+  let outcome;
+  if (unmapped) {
+    diagnostics = makeAtsDiagnostics({
+      stage: 'mapping', reason: 'unmapped_required',
+      counts: { questions: questionCount, requiredUnmapped: unmapped },
+    });
+    if (loaded.captcha) diagnostics.captcha = true;
+    logAts('error', { ...trace, stage: 'submit', result: 'not_clicked', reason: 'unmapped_required' });
+    outcome = decideAtsOutcome({
+      atsType: ats.atsType, enabled: autoSubmitEnabled(), unknownRequired: mapped.unknownRequired,
+    });
+  } else if (!ats.canAutoSubmit || ats.atsType === 'workday' || !autoSubmitEnabled()) {
+    const enabled = autoSubmitEnabled();
+    const direct = ats.atsType === 'greenhouse' || ats.atsType === 'lever' || ats.atsType === 'ashby';
+    const reason = direct && ats.canAutoSubmit && ats.atsType !== 'workday' && !enabled ? 'autosubmit_off' : 'not_auto_submit';
+    diagnostics = makeAtsDiagnostics({
+      stage: 'submit', reason, counts: { questions: questionCount, requiredUnmapped: 0 },
+    });
+    logAts('error', { ...trace, stage: 'submit', result: 'not_clicked', reason });
+    outcome = decideAtsOutcome({
+      atsType: ats.atsType === 'workday' ? 'workday' : ats.atsType,
+      enabled,
+      unknownRequired: [],
+    });
+  } else if (loaded.captcha) {
+    diagnostics = makeAtsDiagnostics({
+      stage: 'captcha', reason: 'captcha', counts: { questions: questionCount, requiredUnmapped: 0 },
+    });
+    logAts('error', { ...trace, stage: 'submit', result: 'not_clicked', reason: 'captcha' });
+    outcome = decideAtsOutcome({
+      atsType: ats.atsType, enabled: true, browserResult: { captcha: true }, unknownRequired: [],
+    });
+  } else if (loaded.loginWall) {
+    diagnostics = loaded.diagnostics || makeAtsDiagnostics({ stage: 'submit', reason: 'login_wall' });
+    logAts('error', { ...trace, stage: 'submit', result: 'not_clicked', reason: 'login_wall' });
+    outcome = decideAtsOutcome({
+      atsType: ats.atsType, enabled: true, browserResult: { loginWall: true }, unknownRequired: [],
+    });
+  } else if (loaded.browserUnavailable) {
+    diagnostics = loaded.diagnostics || makeAtsDiagnostics({ stage: 'browser_launch', reason: 'browser_unavailable' });
+    outcome = decideAtsOutcome({
+      atsType: ats.atsType, enabled: true, browserResult: { browserUnavailable: true }, unknownRequired: [],
+    });
+  } else if (loaded.robotsBlocked) {
+    diagnostics = loaded.diagnostics || makeAtsDiagnostics({ stage: 'robots', reason: 'robots_blocked' });
+    outcome = decideAtsOutcome({
+      atsType: ats.atsType, enabled: true, browserResult: { robotsBlocked: true }, unknownRequired: [],
+    });
+  } else if (loaded.unreadable) {
+    diagnostics = loaded.diagnostics || makeAtsDiagnostics({
+      stage: 'questions', reason: 'no_questions', counts: { questions: 0 },
+    });
+    logAts('error', {
+      ...trace,
+      stage: diagnostics.stage,
+      result: diagnostics.reason,
+      reason: diagnostics.reason,
+      counts: diagnostics.counts,
+      error: diagnostics.error,
+    });
+    outcome = decideAtsOutcome({
+      atsType: ats.atsType,
+      enabled: autoSubmitEnabled(),
+      browserResult: { unrecognized: true },
+      unknownRequired: [],
+    });
+  } else {
+    diagnostics = makeAtsDiagnostics({
+      stage: 'questions', reason: 'ready', counts: { questions: questionCount, requiredUnmapped: 0 },
+    });
+    outcome = { action: 'ready_to_submit' };
+  }
   const nextPacket = {
     ...(packet || {}),
     applyUrl: ats.applyUrl,
@@ -174,37 +339,29 @@ async function planApplication(userId, job, packet) {
     atsQuestions: loaded.unreadable ? undefined : loaded.questions,
     atsFormReadable: !loaded.unreadable,
     unknownQuestions: mapped.unknownRequired,
+    atsDiagnostics: diagnostics,
     fields: { ...(packet && packet.fields), ...fields },
     coverLetter: built.coverLetter,
     resumeTailored: built.resumeTailored || (packet && packet.resumeTailored) || '',
   };
-  let outcome;
-  if (mapped.unknownRequired.length) {
-    outcome = decideAtsOutcome({ atsType: ats.atsType, enabled: autoSubmitEnabled(), unknownRequired: mapped.unknownRequired });
-  } else if (!ats.canAutoSubmit || ats.atsType === 'workday' || !autoSubmitEnabled()) {
-    outcome = decideAtsOutcome({ atsType: ats.atsType === 'workday' ? 'workday' : ats.atsType, enabled: autoSubmitEnabled(), unknownRequired: [] });
-  } else if (loaded.unreadable) {
-    outcome = decideAtsOutcome({ atsType: ats.atsType, enabled: autoSubmitEnabled(), browserResult: { unrecognized: true }, unknownRequired: [] });
-  } else {
-    outcome = { action: 'ready_to_submit' };
-  }
   return { ats, mapped, packet: nextPacket, outcome, coverLetter: built.coverLetter };
 }
 
 async function attachAtsToPacket(userId, prepared) {
   if (!prepared || !prepared.application) return null;
   const job = getDb().prepare('SELECT * FROM jobs WHERE id=?').get(prepared.application.jobId);
-  const plan = await planApplication(userId, job, prepared.packet);
+  const plan = await planApplication(userId, job, prepared.packet, { applicationId: prepared.application.id });
   if (!plan) return null;
   return { packet: plan.packet, unknownQuestions: plan.mapped.unknownRequired, atsType: plan.ats.atsType };
 }
 
-async function resolveAtsSubmission({ userId, user, job, existing }) {
+async function resolveAtsSubmission({ userId, user, job, existing, applicationId }) {
   let packet = null;
   if (existing && existing.packet_json) {
     try { packet = JSON.parse(existing.packet_json); } catch { packet = null; }
   }
-  const plan = await planApplication(userId, job, packet);
+  const appId = applicationId || (existing && existing.id) || null;
+  const plan = await planApplication(userId, job, packet, { applicationId: appId });
   if (!plan) return null;
   if (plan.outcome.action !== 'ready_to_submit') {
     return { ...plan.outcome, packet: plan.packet };
@@ -222,10 +379,28 @@ async function resolveAtsSubmission({ userId, user, job, existing }) {
     browserResult = await submitter({
       applyUrl: plan.ats.applyUrl,
       answers: plan.mapped.answers,
-      confirmationId: existing && existing.id,
+      confirmationId: appId,
+      applicationId: appId,
+      atsType: plan.ats.atsType,
     });
   } catch (err) {
-    browserResult = { unrecognized: true, error: err && err.message };
+    browserResult = {
+      unrecognized: true,
+      error: err && err.message,
+      diagnostics: makeAtsDiagnostics({ stage: 'submit', reason: 'submit_failed', error: err }),
+    };
+  }
+  const diagnostics = diagnosticsFromBrowserResult(browserResult);
+  if (!browserResult || !browserResult.diagnostics) {
+    logAts(browserResult && browserResult.confirmed ? 'log' : 'error', {
+      applicationId: appId,
+      atsType: plan.ats.atsType,
+      stage: diagnostics.stage,
+      result: diagnostics.reason,
+      reason: diagnostics.reason,
+      counts: diagnostics.counts,
+      error: diagnostics.error,
+    });
   }
   if (browserResult && browserResult.unknownLabels && browserResult.unknownLabels.length) {
     const unknownRequired = browserResult.unknownLabels.map((label) => ({
@@ -234,7 +409,10 @@ async function resolveAtsSubmission({ userId, user, job, existing }) {
       prompt: `I need your answer to “${label}”. I won’t guess on a question the form requires.`,
     }));
     const outcome = decideAtsOutcome({ atsType: plan.ats.atsType, enabled: true, unknownRequired });
-    return { ...outcome, packet: { ...plan.packet, unknownQuestions: unknownRequired } };
+    return {
+      ...outcome,
+      packet: { ...plan.packet, unknownQuestions: unknownRequired, atsDiagnostics: diagnostics },
+    };
   }
   const outcome = decideAtsOutcome({
     atsType: plan.ats.atsType,
@@ -242,10 +420,11 @@ async function resolveAtsSubmission({ userId, user, job, existing }) {
     browserResult,
     unknownRequired: [],
   });
-  return { ...outcome, packet: plan.packet };
+  return { ...outcome, packet: { ...plan.packet, atsDiagnostics: diagnostics } };
 }
 
 module.exports = {
   autoSubmitEnabled, setBrowserSubmitter, readAts, isAtsJob, decideAtsOutcome,
   attachAtsToPacket, resolveAtsSubmission, planApplication,
+  makeAtsDiagnostics, diagnosticsFromBrowserResult,
 };
