@@ -3,13 +3,16 @@
  * Optional Playwright submitter. The package is not required to boot or deploy.
  * If Chromium cannot be loaded, this logs once and the caller uses the
  * "ready — needs your click" packet instead of submitting.
- * A captcha is only detected. It is never solved or bypassed.
+ * A captcha is only detected. It is never solved, bypassed, or sent to a
+ * solving service. When the agent cannot finish a Greenhouse, Lever, or
+ * Ashby form, the filled page stays open for the applicant.
  */
 const fs = require('fs');
 const path = require('path');
 const { DATA_DIR } = require('../db');
 const { urlAllowed } = require('./robots');
 const { logAts, makeAtsDiagnostics, trimAtsError } = require('./diagnostics');
+const live = require('./live');
 
 let missingLogged = false;
 let launchLogged = false;
@@ -34,6 +37,15 @@ const CAPTCHA_SELECTOR = [
   'textarea[name="g-recaptcha-response"]',
   'textarea[name="h-captcha-response"]',
 ].join(', ');
+const VISIBLE_CAPTCHA_SELECTOR = [
+  'iframe[src*="recaptcha"]',
+  'iframe[src*="hcaptcha"]',
+  'iframe[src*="challenges.cloudflare.com"]',
+  'iframe[src*="turnstile"]',
+  '.g-recaptcha',
+  '.h-captcha',
+].join(', ');
+const SUBMIT_BUTTON_SELECTOR = '.ashby-application-form-submit-button, button[type="submit"], input[type="submit"], button:has-text("Submit application"), button:has-text("Submit Application"), button:has-text("Submit")';
 
 function formWaitSelector(applyUrl) {
   if (/ashbyhq\.com/i.test(String(applyUrl || ''))) return '.ashby-application-form-field-entry';
@@ -392,6 +404,7 @@ async function withPage(applyUrl, fn, ctx) {
   const meta = {
     applicationId: ctx && ctx.applicationId,
     atsType: ctx && ctx.atsType,
+    confirmationId: ctx && (ctx.confirmationId || ctx.applicationId),
   };
   let allowed = false;
   try {
@@ -427,6 +440,7 @@ async function withPage(applyUrl, fn, ctx) {
     };
   }
   logAts('log', { ...meta, stage: 'browser_launch', result: 'ok' });
+  let keepOpen = false;
   try {
     const page = await browser.newPage({ userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36' });
     const plan = browserNavigationPlan(applyUrl);
@@ -462,13 +476,20 @@ async function withPage(applyUrl, fn, ctx) {
       await page.waitForSelector(plan.selector, { timeout: plan.timeoutMs });
     } catch (err) {
       logAts('error', { ...meta, stage: 'navigation', result: 'form_timeout', error: err });
+      const held = await maybeHoldLive(page, browser, ctx, meta, 'unreadable');
+      if (held) {
+        keepOpen = true;
+        return held;
+      }
       return {
         unrecognized: true,
         error: trimAtsError(err),
         diagnostics: makeAtsDiagnostics({ stage: 'navigation', reason: 'form_timeout', error: err }),
       };
     }
-    return await fn(page, meta);
+    const result = await fn(page, meta, browser);
+    if (result && result.keepOpen) keepOpen = true;
+    return result;
   } catch (err) {
     logAts('error', { ...meta, stage: 'browser', result: 'error', error: err });
     return {
@@ -477,7 +498,7 @@ async function withPage(applyUrl, fn, ctx) {
       diagnostics: makeAtsDiagnostics({ stage: 'browser', reason: 'browser_error', error: err }),
     };
   } finally {
-    await browser.close().catch(() => {});
+    if (!keepOpen) await browser.close().catch(() => {});
   }
 }
 
@@ -653,76 +674,147 @@ async function fillAnswers(page, answers) {
   return missed;
 }
 
-async function submitHostedForm({ applyUrl, answers, confirmationId, applicationId, atsType }) {
-  return enqueue(() => withPage(applyUrl, async (page, meta) => {
-    const blocked = await pageBlocked(page);
-    if (blocked && blocked.captcha) {
+async function isLoginWall(page) {
+  const passwords = await page.locator('input[type="password"]').count();
+  const files = await page.locator('input[type="file"]').count();
+  const text = await page.locator('body').innerText().catch(() => '');
+  return !!(passwords && !files && /sign in|log in|create account/i.test(text));
+}
+
+async function visibleCaptcha(page) {
+  try {
+    return (await page.locator(VISIBLE_CAPTCHA_SELECTOR).count()) > 0;
+  } catch {
+    return false;
+  }
+}
+
+async function revealLiveTarget(page, kind) {
+  const selector = kind === 'captcha' ? VISIBLE_CAPTCHA_SELECTOR : SUBMIT_BUTTON_SELECTOR;
+  try {
+    const target = page.locator(selector).first();
+    if (await target.count()) await target.scrollIntoViewIfNeeded({ timeout: 2000 });
+  } catch { /* the applicant can still scroll the live view */ }
+}
+
+async function maybeHoldLive(page, browser, ctx, meta, kind) {
+  if (!ctx || !ctx.liveHandoff || !ctx.userId || !ctx.applicationId) return null;
+  await revealLiveTarget(page, kind);
+  if (kind === 'captcha') logAts('log', { ...meta, stage: 'captcha', result: 'in_view' });
+  const adopted = live.tryAdopt({
+    page,
+    browser,
+    userId: ctx.userId,
+    applicationId: ctx.applicationId,
+    jobId: ctx.jobId,
+    atsType: ctx.atsType || meta.atsType,
+    kind,
+    confirm: () => clickSubmitAndConfirm(page, meta),
+  });
+  if (!adopted) return null;
+  return {
+    live: true,
+    liveKind: kind,
+    captcha: kind === 'captcha',
+    keepOpen: true,
+    diagnostics: makeAtsDiagnostics({ stage: 'live_session', reason: kind }),
+  };
+}
+
+async function clickSubmitAndConfirm(page, meta) {
+  const button = page.locator(SUBMIT_BUTTON_SELECTOR).first();
+  if (!(await button.count())) {
+    logAts('error', { ...meta, stage: 'submit', result: 'not_clicked', reason: 'submit_button_missing' });
+    return {
+      unrecognized: true,
+      submitButtonMissing: true,
+      diagnostics: makeAtsDiagnostics({ stage: 'submit', reason: 'submit_button_missing' }),
+    };
+  }
+  logAts('log', { ...meta, stage: 'submit', result: 'click' });
+  await button.click({ timeout: 8000 });
+  try {
+    await page.waitForFunction(() => /thank you|thanks for applying|application (has been |was )?received|successfully submitted|we (have )?received your application/i.test(document.body && document.body.innerText || ''), null, { timeout: 15000 });
+  } catch {
+    const after = await pageBlocked(page);
+    if (after && after.captcha) {
       logAts('error', { ...meta, stage: 'captcha', result: 'detected' });
-      logAts('error', { ...meta, stage: 'submit', result: 'not_clicked', reason: 'captcha' });
+      logAts('error', { ...meta, stage: 'confirmation', result: 'none', reason: 'captcha' });
       return { captcha: true, diagnostics: makeAtsDiagnostics({ stage: 'captcha', reason: 'captcha' }) };
     }
-    if (blocked && blocked.loginWall) {
+    if (after && after.loginWall) {
+      logAts('error', { ...meta, stage: 'confirmation', result: 'none', reason: 'login_wall' });
+      return { loginWall: true, diagnostics: makeAtsDiagnostics({ stage: 'submit', reason: 'login_wall' }) };
+    }
+    logAts('error', { ...meta, stage: 'confirmation', result: 'missing', reason: 'not_confirmed' });
+    return { unrecognized: true, diagnostics: makeAtsDiagnostics({ stage: 'confirmation', reason: 'not_confirmed' }) };
+  }
+  const text = await page.locator('body').innerText().catch(() => '');
+  const line = (text || '').split('\n').map((s) => s.trim()).find((s) => /thank you|received|submitted|applying/i.test(s)) || 'Application submitted';
+  let screenshotPath = null;
+  try {
+    const dir = path.join(DATA_DIR, 'ats-confirmations');
+    fs.mkdirSync(dir, { recursive: true });
+    screenshotPath = path.join(dir, `${(meta && meta.confirmationId) || Date.now().toString(36)}.png`);
+    await page.screenshot({ path: screenshotPath });
+  } catch { screenshotPath = null; }
+  logAts('log', { ...meta, stage: 'confirmation', result: 'confirmed' });
+  return {
+    ok: true,
+    confirmed: true,
+    confirmationText: line.slice(0, 500),
+    screenshotPath,
+    diagnostics: makeAtsDiagnostics({ stage: 'confirmation', reason: 'confirmed' }),
+  };
+}
+
+async function submitHostedForm({ applyUrl, answers, confirmationId, applicationId, atsType, userId, jobId }) {
+  return enqueue(() => withPage(applyUrl, async (page, meta, browser) => {
+    if (await isLoginWall(page)) {
       logAts('error', { ...meta, stage: 'submit', result: 'not_clicked', reason: 'login_wall' });
       return { loginWall: true, diagnostics: makeAtsDiagnostics({ stage: 'submit', reason: 'login_wall' }) };
     }
     const missed = await fillAnswers(page, answers);
+    const showCaptcha = await visibleCaptcha(page);
     if (missed.length) {
       logAts('error', {
         ...meta, stage: 'mapping', result: 'unmapped_required', counts: { requiredUnmapped: missed.length },
       });
+      const held = await maybeHoldLive(page, browser, { liveHandoff: true, userId, applicationId, jobId, atsType, confirmationId }, meta, 'unmapped');
+      if (held && showCaptcha) await revealLiveTarget(page, 'captcha');
+      if (held) return held;
       logAts('error', { ...meta, stage: 'submit', result: 'not_clicked', reason: 'unmapped_required' });
       return {
         unrecognized: true,
-        unknownLabels: missed,
+        liveUnavailable: 'cap',
         diagnostics: makeAtsDiagnostics({
           stage: 'mapping', reason: 'unmapped_required', counts: { requiredUnmapped: missed.length },
         }),
       };
     }
-    const button = page.locator('.ashby-application-form-submit-button, button[type="submit"], input[type="submit"], button:has-text("Submit application"), button:has-text("Submit Application"), button:has-text("Submit")').first();
-    if (!(await button.count())) {
-      logAts('error', { ...meta, stage: 'submit', result: 'not_clicked', reason: 'submit_button_missing' });
-      return {
-        unrecognized: true,
-        diagnostics: makeAtsDiagnostics({ stage: 'submit', reason: 'submit_button_missing' }),
-      };
+    if (showCaptcha) {
+      logAts('error', { ...meta, stage: 'captcha', result: 'detected' });
+      const held = await maybeHoldLive(page, browser, { liveHandoff: true, userId, applicationId, jobId, atsType, confirmationId }, meta, 'captcha');
+      if (held) return held;
+      logAts('error', { ...meta, stage: 'submit', result: 'not_clicked', reason: 'captcha' });
+      return { captcha: true, liveUnavailable: 'cap', diagnostics: makeAtsDiagnostics({ stage: 'captcha', reason: 'captcha' }) };
     }
-    logAts('log', { ...meta, stage: 'submit', result: 'click' });
-    await button.click({ timeout: 8000 });
-    try {
-      await page.waitForFunction(() => /thank you|thanks for applying|application (has been |was )?received|successfully submitted|we (have )?received your application/i.test(document.body && document.body.innerText || ''), null, { timeout: 15000 });
-    } catch {
-      const after = await pageBlocked(page);
-      if (after && after.captcha) {
-        logAts('error', { ...meta, stage: 'captcha', result: 'detected' });
-        logAts('error', { ...meta, stage: 'confirmation', result: 'none', reason: 'captcha' });
-        return { captcha: true, diagnostics: makeAtsDiagnostics({ stage: 'captcha', reason: 'captcha' }) };
-      }
-      if (after && after.loginWall) {
-        logAts('error', { ...meta, stage: 'confirmation', result: 'none', reason: 'login_wall' });
-        return { loginWall: true, diagnostics: makeAtsDiagnostics({ stage: 'submit', reason: 'login_wall' }) };
-      }
-      logAts('error', { ...meta, stage: 'confirmation', result: 'missing', reason: 'not_confirmed' });
-      return { unrecognized: true, diagnostics: makeAtsDiagnostics({ stage: 'confirmation', reason: 'not_confirmed' }) };
+    const clicked = await clickSubmitAndConfirm(page, meta);
+    if (clicked && clicked.confirmed) return clicked;
+    if (clicked && clicked.loginWall) return clicked;
+    if (clicked && clicked.captcha) {
+      const held = await maybeHoldLive(page, browser, { liveHandoff: true, userId, applicationId, jobId, atsType, confirmationId }, meta, 'captcha');
+      if (held) return held;
+      return { ...clicked, liveUnavailable: 'cap' };
     }
-    const text = await page.locator('body').innerText().catch(() => '');
-    const line = (text || '').split('\n').map((s) => s.trim()).find((s) => /thank you|received|submitted|applying/i.test(s)) || 'Application submitted';
-    let screenshotPath = null;
-    try {
-      const dir = path.join(DATA_DIR, 'ats-confirmations');
-      fs.mkdirSync(dir, { recursive: true });
-      screenshotPath = path.join(dir, `${confirmationId || Date.now().toString(36)}.png`);
-      await page.screenshot({ path: screenshotPath });
-    } catch { screenshotPath = null; }
-    logAts('log', { ...meta, stage: 'confirmation', result: 'confirmed' });
-    return {
-      ok: true,
-      confirmed: true,
-      confirmationText: line.slice(0, 500),
-      screenshotPath,
-      diagnostics: makeAtsDiagnostics({ stage: 'confirmation', reason: 'confirmed' }),
+    const held = await maybeHoldLive(page, browser, { liveHandoff: true, userId, applicationId, jobId, atsType, confirmationId }, meta, 'review');
+    if (held) return held;
+    return clicked || {
+      unrecognized: true,
+      liveUnavailable: 'cap',
+      diagnostics: makeAtsDiagnostics({ stage: 'confirmation', reason: 'not_confirmed' }),
     };
-  }, { applicationId, atsType }));
+  }, { applicationId, atsType, userId, jobId, confirmationId, liveHandoff: true }));
 }
 
 module.exports = {

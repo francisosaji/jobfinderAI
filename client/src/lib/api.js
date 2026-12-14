@@ -121,6 +121,31 @@ export const api = {
   retryApplication: (jobId) => request(`/applications/${encodeURIComponent(jobId)}/retry`, { method: 'POST' }),
   approveBulkRun: (runId) => request(`/applications/bulk/${encodeURIComponent(runId)}/approve`, { method: 'POST' }),
   answerApplication: (id, answers) => request(`/applications/${encodeURIComponent(id)}/answers`, { method: 'POST', body: { answers } }),
+  liveStatus: (id) => request(`/applications/${encodeURIComponent(id)}/live`),
+  liveInput: (id, body) => request(`/applications/${encodeURIComponent(id)}/live/input`, { method: 'POST', body }),
+  liveContinue: (id) => request(`/applications/${encodeURIComponent(id)}/live/continue`, { method: 'POST' }),
+  liveCancel: (id) => request(`/applications/${encodeURIComponent(id)}/live/cancel`, { method: 'POST' }),
+  liveFrame: async (id) => {
+    const res = await fetch(`${API_BASE}/api/applications/${encodeURIComponent(id)}/live/frame`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    const type = res.headers.get('content-type') || '';
+    if (type.includes('json')) {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const err = new Error((data && data.error) || `Request failed (${res.status})`);
+        err.status = res.status;
+        throw err;
+      }
+      return { done: true, ...data };
+    }
+    if (!res.ok) {
+      const err = new Error(`Request failed (${res.status})`);
+      err.status = res.status;
+      throw err;
+    }
+    return { done: false, blob: await res.blob() };
+  },
   cancelBulkRun: (runId) => request(`/applications/bulk/${encodeURIComponent(runId)}/cancel`, { method: 'POST' }),
   getSavedJobs: () => request('/saved-jobs'),
   saveJob: (jobId) => request(`/saved-jobs/${encodeURIComponent(jobId)}`, { method: 'POST' }),

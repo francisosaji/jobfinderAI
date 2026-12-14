@@ -1,0 +1,261 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { api, getToken } from '../lib/api.js';
+
+const ANSWERS_NOTE = "Your answers are below; the company site can't receive them automatically.";
+
+async function copyText(text) {
+  const value = String(text || '');
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    await navigator.clipboard.writeText(value);
+    return;
+  }
+  const el = document.createElement('textarea');
+  el.value = value;
+  document.body.appendChild(el);
+  el.select();
+  document.execCommand('copy');
+  el.remove();
+}
+
+export function AnswerCopies({ fields, coverLetter, resumeId, reason }) {
+  const [copied, setCopied] = useState('');
+  const [note, setNote] = useState('');
+  const entries = Object.entries(fields || {}).filter(([, value]) => value != null && String(value).trim() !== '');
+  if (!entries.length && !coverLetter && !resumeId) return null;
+
+  const copy = async (key, value) => {
+    try {
+      await copyText(value);
+      setCopied(key);
+    } catch {
+      setNote('Copy failed. Select the text and copy it from there.');
+    }
+  };
+
+  const downloadResume = async () => {
+    setNote('');
+    try {
+      const res = await fetch(api.resumeDownloadUrl(resumeId, 'pdf'), {
+        headers: { Authorization: `Bearer ${getToken() || ''}` },
+      });
+      if (!res.ok) throw new Error('download failed');
+      const blob = await res.blob();
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = 'resume.pdf';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(link.href);
+    } catch {
+      setNote('Resume download failed. Open Resume studio and download it there.');
+    }
+  };
+
+  return (
+    <div className="answer-copies">
+      {reason && !String(reason).includes(ANSWERS_NOTE) && <p className="small needs-login-text" style={{ margin: '8px 0 0' }}>{ANSWERS_NOTE}</p>}
+      {entries.map(([label, value]) => (
+        <div key={label} className="answer-copy">
+          <div>
+            <strong className="small">{label}</strong>
+            <p className="answer-copy-value">{String(value)}</p>
+          </div>
+          {String(value) === 'Resume file attached' && resumeId ? (
+            <button type="button" className="btn btn-outline btn-sm" onClick={downloadResume}>Download resume</button>
+          ) : (
+            <button type="button" className="btn btn-outline btn-sm" onClick={() => copy(label, value)}>{copied === label ? 'Copied' : 'Copy'}</button>
+          )}
+        </div>
+      ))}
+      {coverLetter && (
+        <div className="answer-copy">
+          <div>
+            <strong className="small">Cover letter</strong>
+            <p className="answer-copy-value">{coverLetter}</p>
+          </div>
+          <button type="button" className="btn btn-outline btn-sm" onClick={() => copy('cover', coverLetter)}>{copied === 'cover' ? 'Copied' : 'Copy'}</button>
+        </div>
+      )}
+      {resumeId && !entries.some(([, value]) => String(value) === 'Resume file attached') && (
+        <button type="button" className="btn btn-outline btn-sm" onClick={downloadResume}>Download resume</button>
+      )}
+      {note && <p className="small">{note}</p>}
+    </div>
+  );
+}
+
+export default function LiveForm({ applicationId, kind, onDone }) {
+  const [frameUrl, setFrameUrl] = useState('');
+  const [notice, setNotice] = useState('');
+  const [statusText, setStatusText] = useState('Opening the filled form…');
+  const [busy, setBusy] = useState(false);
+  const [draft, setDraft] = useState('');
+  const screenRef = useRef(null);
+  const dragRef = useRef(null);
+  const urlRef = useRef('');
+  const chainRef = useRef(Promise.resolve());
+  const draftRef = useRef('');
+  const onDoneRef = useRef(onDone);
+  useEffect(() => { onDoneRef.current = onDone; }, [onDone]);
+
+  useEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
+
+  useEffect(() => {
+    if (!applicationId) return undefined;
+    let stopped = false;
+    const send = (body) => {
+      chainRef.current = chainRef.current
+        .then(() => api.liveInput(applicationId, body))
+        .catch(() => {});
+      return chainRef.current;
+    };
+    const tick = async () => {
+      if (stopped) return;
+      try {
+        const frame = await api.liveFrame(applicationId);
+        if (stopped) return;
+        if (frame.done) {
+          setNotice(frame.notice || frame.reason || '');
+          if (frame.status === 'submitted' || frame.status === 'needs_click') {
+            if (onDoneRef.current) onDoneRef.current(frame);
+            return;
+          }
+        } else if (frame.blob) {
+          const next = URL.createObjectURL(frame.blob);
+          if (urlRef.current) URL.revokeObjectURL(urlRef.current);
+          urlRef.current = next;
+          setFrameUrl(next);
+          setStatusText('');
+          if (frame.notice) setNotice(frame.notice);
+        }
+      } catch (err) {
+        if (!stopped && err && err.status === 404) {
+          if (onDoneRef.current) onDoneRef.current({ status: 'needs_click' });
+          return;
+        }
+      }
+      if (!stopped) setTimeout(tick, 1000);
+    };
+    tick();
+    const node = screenRef.current;
+    const onWheel = (event) => {
+      event.preventDefault();
+      send({ type: 'scroll', deltaX: event.deltaX, deltaY: event.deltaY });
+    };
+    if (node) node.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      stopped = true;
+      if (node) node.removeEventListener('wheel', onWheel);
+      if (urlRef.current) URL.revokeObjectURL(urlRef.current);
+    };
+  }, [applicationId]);
+
+  const sendInput = (body) => {
+    chainRef.current = chainRef.current.then(() => api.liveInput(applicationId, body)).catch(() => {});
+  };
+
+  const onPointerDown = (event) => {
+    dragRef.current = { x: event.clientX, y: event.clientY, moved: false };
+    if (event.currentTarget.setPointerCapture) event.currentTarget.setPointerCapture(event.pointerId);
+  };
+
+  const onPointerMove = (event) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 10) drag.moved = true;
+  };
+
+  const onPointerUp = (event) => {
+    const drag = dragRef.current;
+    dragRef.current = null;
+    if (!drag || !screenRef.current) return;
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    if (drag.moved || Math.hypot(dx, dy) > 10) {
+      sendInput({ type: 'scroll', deltaX: -dx, deltaY: -dy });
+      return;
+    }
+    const rect = screenRef.current.getBoundingClientRect();
+    sendInput({
+      type: 'click',
+      x: event.clientX - rect.left,
+      y: event.clientY - rect.top,
+      width: rect.width,
+      height: rect.height,
+    });
+  };
+
+  const onDraft = (event) => {
+    const next = event.target.value;
+    const prev = draftRef.current;
+    let shared = 0;
+    while (shared < prev.length && shared < next.length && prev[shared] === next[shared]) shared += 1;
+    const backspaces = prev.length - shared;
+    const text = next.slice(shared);
+    setDraft(next);
+    if (backspaces || text) sendInput({ type: 'keys', backspaces, text });
+  };
+
+  const finish = async (path) => {
+    setBusy(true);
+    try {
+      const data = path === 'cancel' ? await api.liveCancel(applicationId) : await api.liveContinue(applicationId);
+      if (data && data.notice && data.status === 'open') {
+        setNotice(data.notice);
+        return;
+      }
+      if (onDoneRef.current) onDoneRef.current(data);
+    } catch (err) {
+      setNotice(err.message || 'The live form did not respond.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const title = kind === 'captcha' ? 'Solve the captcha' : 'Finish this application';
+  return (
+    <div className="live-handoff">
+      <h4 style={{ margin: '10px 0 6px' }}>{title}</h4>
+      <p className="small muted" style={{ marginTop: 0 }}>Tap to click. Drag to scroll. Type below to send keystrokes. The form is already filled.</p>
+      {statusText && <p className="small">{statusText}</p>}
+      <div
+        className="live-screen"
+        ref={screenRef}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onContextMenu={(event) => event.preventDefault()}
+      >
+        {frameUrl ? (
+          <img src={frameUrl} alt="Live view of the company application form" draggable="false" />
+        ) : (
+          <div className="live-screen-placeholder" />
+        )}
+      </div>
+      <label className="small" htmlFor={`live-type-${applicationId}`}>Type into the form</label>
+      <input
+        id={`live-type-${applicationId}`}
+        className="live-type"
+        value={draft}
+        onChange={onDraft}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            sendInput({ type: 'key', key: 'Enter' });
+          }
+        }}
+        autoComplete="off"
+        autoCorrect="off"
+        enterKeyHint="send"
+      />
+      {notice && <p className="small needs-login-text">{notice}</p>}
+      <div className="needs-login-actions">
+        <button type="button" className="btn btn-sm" disabled={busy} onClick={() => finish('continue')}>{busy ? 'Checking…' : 'Done, continue'}</button>
+        <button type="button" className="btn btn-outline btn-sm" disabled={busy} onClick={() => finish('cancel')}>Cancel</button>
+      </div>
+    </div>
+  );
+}

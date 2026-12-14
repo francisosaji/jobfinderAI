@@ -13,6 +13,7 @@ const { BOARDS, scanJobs, listJobs, serializeJob, getLastScanStatus, rankStoredJ
 const { prepareApplicationAsync, submitApplication, listJobHistory } = require('./apply');
 const { listAnswers, saveAnswers } = require('./ats/answers');
 const { startBulkRun, getRun, approveBulkRun, cancelBulkRun, resumeFromAnswers } = require('./bulkApply');
+const live = require('./ats/live');
 const boardLogins = require('./boardLogins');
 const { getBalance, listTransactions } = require('./credits');
 const stripeMod = require('./stripe');
@@ -217,6 +218,26 @@ router.post('/applications/:jobId/submit', auth.requireAuth, asyncHandler(async 
 }));
 router.post('/applications/:id/answers', auth.requireAuth, asyncHandler(async (req, res) => {
   res.json(await resumeFromAnswers(req.user.id, req.params.id, (req.body || {}).answers));
+}));
+router.get('/applications/:id/live', auth.requireAuth, (req, res) => {
+  res.json(live.publicStatus(req.user.id, req.params.id));
+});
+router.get('/applications/:id/live/frame', auth.requireAuth, asyncHandler(async (req, res) => {
+  const out = await live.frameFor(req.user.id, req.params.id);
+  if (!out) return res.status(404).json({ error: 'live session not found' });
+  if (out.done || !out.frame) return res.json({ status: out.status, kind: out.kind, reason: out.reason || '', notice: out.notice || '' });
+  res.set('Cache-Control', 'no-store');
+  res.type('jpeg');
+  res.send(out.frame);
+}));
+router.post('/applications/:id/live/input', auth.requireAuth, asyncHandler(async (req, res) => {
+  res.json(await live.applyInput(req.user.id, req.params.id, req.body || {}));
+}));
+router.post('/applications/:id/live/continue', auth.requireAuth, asyncHandler(async (req, res) => {
+  res.json(await live.continueSession(req.user.id, req.params.id));
+}));
+router.post('/applications/:id/live/cancel', auth.requireAuth, asyncHandler(async (req, res) => {
+  res.json(await live.cancelSession(req.user.id, req.params.id));
 }));
 router.post('/applications/bulk', auth.requireAuth, asyncHandler(async (req, res) => {
   const jobIds = req.body?.jobIds || [];

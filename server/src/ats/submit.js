@@ -12,6 +12,23 @@ const { mapFields } = require('./mapFields');
 const { tailorResumeText } = require('../resume');
 const browser = require('./browser');
 const { logAts, makeAtsDiagnostics, diagnosticsFromBrowserResult } = require('./diagnostics');
+const { ANSWERS_NOTE } = require('./live');
+
+function needsClick(reason) {
+  const text = String(reason || '');
+  const full = text.includes(ANSWERS_NOTE) ? text : `${text} ${ANSWERS_NOTE}`;
+  return { action: 'needs_click', reason: full };
+}
+
+function liveHoldReason(kind) {
+  if (kind === 'captcha') {
+    return 'The form is filled and open below. Complete the captcha here and JobFinda will submit it. Nothing is sent, and no credits are charged, until the site confirms.';
+  }
+  if (kind === 'unmapped') {
+    return 'The form is filled and open below. Finish the fields the agent could not complete, then tap Done, continue. Nothing is sent, and no credits are charged, until the site confirms.';
+  }
+  return 'The form is filled and open below. Finish the remaining step here, then tap Done, continue. Nothing is sent, and no credits are charged, until the site confirms.';
+}
 
 let browserSubmitter = null;
 
@@ -83,6 +100,7 @@ function applicantContext(userId, job, packet) {
     },
     resumeTailored,
     coverLetter,
+    resumeId: resume && resume.id,
   };
 }
 
@@ -189,40 +207,26 @@ function decideAtsOutcome({ atsType, enabled, browserResult, unknownRequired }) 
   }
   const direct = atsType === 'greenhouse' || atsType === 'lever' || atsType === 'ashby';
   if (!direct || atsType === 'workday') {
-    return {
-      action: 'needs_click',
-      reason: 'Ready — needs your click. Workday and other sites outside Greenhouse, Lever, and Ashby are not auto-submitted. Your packet and the apply link are saved. Nothing was sent, and no credits were charged.',
-    };
+    return needsClick('Ready — needs your click. Workday and other sites outside Greenhouse, Lever, and Ashby are not auto-submitted. Your packet and the apply link are saved. Nothing was sent, and no credits were charged.');
   }
   if (!enabled) {
-    return {
-      action: 'needs_click',
-      reason: 'Ready — needs your click. Automatic submit is turned off on this server. Your answers, resume, and cover letter are in the packet, with the apply link. Nothing was sent, and no credits were charged.',
-    };
+    return needsClick('Ready — needs your click. Automatic submit is turned off on this server. Your answers, resume, and cover letter are in the packet, with the apply link. Nothing was sent, and no credits were charged.');
+  }
+  if (browserResult && browserResult.live) {
+    const kind = browserResult.liveKind || 'review';
+    return { action: 'needs_live', liveKind: kind, reason: liveHoldReason(kind) };
   }
   if (!browserResult || browserResult.browserUnavailable) {
-    return {
-      action: 'needs_click',
-      reason: 'Ready — needs your click. The application browser is not available on the server, so nothing was submitted and no credits were charged.',
-    };
+    return needsClick('Ready — needs your click. The application browser is not available on the server, so nothing was submitted and no credits were charged.');
   }
   if (browserResult.captcha) {
-    return {
-      action: 'needs_click',
-      reason: 'Ready — needs your click. The company site showed a captcha, so nothing was submitted and no credits were charged.',
-    };
+    return needsClick('Ready — needs your click. The company site showed a captcha, so nothing was submitted and no credits were charged.');
   }
   if (browserResult.loginWall) {
-    return {
-      action: 'needs_click',
-      reason: 'Ready — needs your click. The company site asked for a login. Jobfinda does not store passwords. Nothing was submitted and no credits were charged.',
-    };
+    return needsClick('Ready — needs your click. The company site asked for a login. Jobfinda does not store passwords. Nothing was submitted and no credits were charged.');
   }
   if (browserResult.robotsBlocked || browserResult.unrecognized || !browserResult.ok || !browserResult.confirmed) {
-    return {
-      action: 'needs_click',
-      reason: 'Ready — needs your click. The form had a step the agent could not complete, so nothing was submitted and no credits were charged.',
-    };
+    return needsClick('Ready — needs your click. The form had a step the agent could not complete, so nothing was submitted and no credits were charged.');
   }
   return {
     action: 'submitted',
@@ -283,14 +287,6 @@ async function planApplication(userId, job, packet, meta) {
       enabled,
       unknownRequired: [],
     });
-  } else if (loaded.captcha) {
-    diagnostics = makeAtsDiagnostics({
-      stage: 'captcha', reason: 'captcha', counts: { questions: questionCount, requiredUnmapped: 0 },
-    });
-    logAts('error', { ...trace, stage: 'submit', result: 'not_clicked', reason: 'captcha' });
-    outcome = decideAtsOutcome({
-      atsType: ats.atsType, enabled: true, browserResult: { captcha: true }, unknownRequired: [],
-    });
   } else if (loaded.loginWall) {
     diagnostics = loaded.diagnostics || makeAtsDiagnostics({ stage: 'submit', reason: 'login_wall' });
     logAts('error', { ...trace, stage: 'submit', result: 'not_clicked', reason: 'login_wall' });
@@ -307,24 +303,13 @@ async function planApplication(userId, job, packet, meta) {
     outcome = decideAtsOutcome({
       atsType: ats.atsType, enabled: true, browserResult: { robotsBlocked: true }, unknownRequired: [],
     });
-  } else if (loaded.unreadable) {
+  } else if (loaded.captcha || loaded.unreadable) {
     diagnostics = loaded.diagnostics || makeAtsDiagnostics({
-      stage: 'questions', reason: 'no_questions', counts: { questions: 0 },
+      stage: loaded.captcha ? 'captcha' : 'questions',
+      reason: loaded.captcha ? 'captcha' : 'no_questions',
+      counts: { questions: questionCount },
     });
-    logAts('error', {
-      ...trace,
-      stage: diagnostics.stage,
-      result: diagnostics.reason,
-      reason: diagnostics.reason,
-      counts: diagnostics.counts,
-      error: diagnostics.error,
-    });
-    outcome = decideAtsOutcome({
-      atsType: ats.atsType,
-      enabled: autoSubmitEnabled(),
-      browserResult: { unrecognized: true },
-      unknownRequired: [],
-    });
+    outcome = { action: 'ready_to_submit' };
   } else {
     diagnostics = makeAtsDiagnostics({
       stage: 'questions', reason: 'ready', counts: { questions: questionCount, requiredUnmapped: 0 },
@@ -343,6 +328,7 @@ async function planApplication(userId, job, packet, meta) {
     fields: { ...(packet && packet.fields), ...fields },
     coverLetter: built.coverLetter,
     resumeTailored: built.resumeTailored || (packet && packet.resumeTailored) || '',
+    resumeId: built.resumeId || (packet && packet.resumeId) || null,
   };
   return { ats, mapped, packet: nextPacket, outcome, coverLetter: built.coverLetter };
 }
@@ -382,6 +368,8 @@ async function resolveAtsSubmission({ userId, user, job, existing, applicationId
       confirmationId: appId,
       applicationId: appId,
       atsType: plan.ats.atsType,
+      userId,
+      jobId: job.id,
     });
   } catch (err) {
     browserResult = {

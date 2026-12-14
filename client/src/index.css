@@ -569,6 +569,15 @@ th { color: var(--navy); font-size: 0.88rem; text-transform: uppercase; letter-s
 .needs-login-banner svg { flex-shrink: 0; margin-top: 2px; }
 .needs-login-text { color: #7a4d00; font-weight: 600; }
 .needs-login-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.live-handoff { margin-top: 8px; max-width: 440px; }
+.live-screen { width: 100%; max-width: 412px; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: #eef1f6; touch-action: none; }
+.live-screen img { width: 100%; height: auto; display: block; user-select: none; -webkit-user-drag: none; }
+.live-screen-placeholder { min-height: 180px; }
+.live-type { display: block; width: 100%; max-width: 412px; box-sizing: border-box; font-size: 16px; padding: 10px 12px; border: 1.5px solid var(--border); border-radius: 10px; margin: 6px 0 0; }
+.answer-copies { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; max-width: 560px; }
+.answer-copy { display: flex; gap: 8px; align-items: flex-start; justify-content: space-between; background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; }
+.answer-copy-value { margin: 2px 0 0; white-space: pre-wrap; word-break: break-word; max-height: 4.5em; overflow: hidden; font-size: 0.92rem; }
+.answer-copy .btn { flex-shrink: 0; }
 .board-login-form { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 12px; }
 .typing-bubble { display: inline-flex; align-items: center; gap: 8px; min-width: 64px; min-height: 28px; }
 .typing-label { color: var(--muted); font-size: 0.9rem; }

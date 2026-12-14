@@ -1,8 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, saveGuestState } from '../lib/api.js';
 import { sourceLabel, workTypeLabel } from '../lib/jobLabels.js';
 import { AlertIcon, CheckIcon, ExternalIcon, PlayIcon, SearchIcon } from '../lib/icons.jsx';
 import ApplicationQuestions from './ApplicationQuestions.jsx';
+import LiveForm, { AnswerCopies } from './LiveHandoff.jsx';
 
 export const BOARDS = [
   'LinkedIn', 'Indeed', 'ZipRecruiter', 'Glassdoor', 'Monster',
@@ -93,7 +94,6 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
   const runErrorRef = useRef(null);
   const [approving, setApproving] = useState(false);
   const [answering, setAnswering] = useState('');
-  const pollRef = React.useRef(null);
 
   const load = async (params = {}, isScan = false) => {
     setLoading(true);
@@ -138,11 +138,17 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
   // step updates on screen as the server works through it.
   useEffect(() => {
     if (!run || run.status === 'done') return undefined;
+    let stopped = false;
+    let timer = null;
     const tick = async () => {
+      let delay = 900;
       try {
         const data = await api.getBulkRun(run.id);
+        if (stopped) return;
         setRun(data.run);
         setRunItems(data.items || []);
+        const waiting = (data.items || []).some((i) => i.status === 'needs_captcha' || i.status === 'needs_live');
+        if (waiting) delay = 4000;
         if (data.run.status === 'done') {
           const items = data.items || [];
           const submitted = items.filter((i) => i.status === 'submitted').length;
@@ -155,12 +161,13 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
           setSelected(new Set());
           saveGuestState({ lastApplied: (data.items || []).map((i) => i.jobId) });
           onApplied?.();
+          return;
         }
       } catch { /* keep polling; a transient failure must not kill the view */ }
+      if (!stopped) timer = setTimeout(tick, delay);
     };
     tick();
-    pollRef.current = setInterval(tick, 900);
-    return () => { if (pollRef.current) clearInterval(pollRef.current); };
+    return () => { stopped = true; if (timer) clearTimeout(timer); };
   }, [run && run.id, run && run.status === 'done']);
 
   const scan = (e) => {
@@ -497,9 +504,9 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
         <div className="card live-progress" style={{ marginBottom: 20 }} aria-live="polite">
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
             <h3 style={{ margin: 0 }}>
-              {run.status === 'done' ? 'Applications finished' : run.phase === 'awaiting_approval' ? 'Review your packets — nothing is submitted yet' : `Preparing ${run.done || 0} of ${run.total}`}
+              {run.status === 'done' ? 'Applications finished' : run.phase === 'awaiting_approval' ? 'Review your packets — nothing is submitted yet' : run.phase === 'needs_live' ? 'Finish the open application' : `Preparing ${run.done || 0} of ${run.total}`}
             </h3>
-            {run.status !== 'done' && <span className="pill pill-blue">{run.phase === 'awaiting_approval' ? 'Needs approval' : 'Live'}</span>}
+            {run.status !== 'done' && <span className="pill pill-blue">{run.phase === 'awaiting_approval' ? 'Needs approval' : run.phase === 'needs_live' ? 'Your turn' : 'Live'}</span>}
           </div>
           <div className="progress-track" style={{ marginTop: 12 }}>
             <div className="progress-fill" style={{ width: `${run.total ? Math.round(((run.done || 0) / run.total) * 100) : 0}%` }} />
@@ -530,6 +537,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
               const job = item.job || jobs.find((j) => j.id === item.jobId) || {};
               const board = sourceLabel(job.source || item.job?.source);
               const isNeedsLogin = item.status === 'needs_account';
+              const isLiveForm = item.status === 'needs_captcha' || item.status === 'needs_live';
               const isAsking = (item.questions || []).length > 0;
               const awaitingItem = /approval/i.test(item.reason || '');
               const isCurrent = item.status === 'working' && !awaitingItem;
@@ -545,6 +553,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
                     </div>
                     {isDone && <span className="pill pill-green"><CheckIcon size={13} /> Submitted</span>}
                     {isAsking && <span className="pill pill-amber"><AlertIcon size={13} /> Needs your answer</span>}
+                    {isLiveForm && <span className="pill pill-amber"><AlertIcon size={13} /> {item.status === 'needs_captcha' ? 'Solve the captcha' : 'Finish the form'}</span>}
                     {isNeedsLogin && !isAsking && <span className="pill pill-amber"><AlertIcon size={13} /> {/needs your click/i.test(item.reason || '') ? 'Ready — needs your click' : 'Submit it yourself'}</span>}
                     {awaitingItem && <span className="pill pill-amber">Waiting for approval</span>}
                     {isCurrent && <span className="pill pill-blue">Preparing…</span>}
@@ -554,7 +563,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
                   </div>
                   <ol className="live-steps">
                     {LIVE_STEPS.map((step, idx) => {
-                      const doneStep = isDone || (item.stepIndex ?? -1) > idx || (isNeedsLogin && idx < LIVE_STEPS.length - 1);
+                      const doneStep = isDone || (item.stepIndex ?? -1) > idx || ((isNeedsLogin || isLiveForm) && idx < LIVE_STEPS.length - 1);
                       const activeStep = isCurrent && (item.stepIndex ?? -1) === idx;
                       return (
                         <li key={step} className={doneStep ? 'done' : activeStep ? 'active' : ''}>
@@ -577,13 +586,23 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
                       onSubmit={(answers) => submitAnswers(item, answers)}
                     />
                   )}
-                  {(isNeedsLogin || awaitingItem) && item.coverLetter && (
+                  {isLiveForm && item.applicationId && (
+                    <LiveForm
+                      applicationId={item.applicationId}
+                      kind={item.status === 'needs_captcha' ? 'captcha' : (item.liveKind || 'review')}
+                      onDone={() => api.getBulkRun(run.id).then((data) => { setRun(data.run); setRunItems(data.items || []); }).catch(() => {})}
+                    />
+                  )}
+                  {(isNeedsLogin || awaitingItem) && !isLiveForm && item.coverLetter && (
                     <pre className="resume-preview">{item.coverLetter}</pre>
                   )}
-                  {isNeedsLogin && !isAsking && job.url && (
+                  {isNeedsLogin && !isAsking && /needs your click/i.test(item.reason || '') && (
+                    <AnswerCopies fields={item.fields} coverLetter={item.coverLetter} resumeId={item.resumeId} reason={item.reason} />
+                  )}
+                  {isNeedsLogin && !isAsking && (item.applyUrl || job.url) && (
                     <div className="needs-login-actions">
-                      <a className="btn btn-outline btn-sm" href={job.url} target="_blank" rel="noreferrer">
-                        Open posting and submit yourself <ExternalIcon size={14} />
+                      <a className="btn btn-outline btn-sm" href={item.applyUrl || job.url} target="_blank" rel="noreferrer">
+                        {/needs your click/i.test(item.reason || '') ? 'Open application form' : 'Open posting and submit yourself'} <ExternalIcon size={14} />
                       </a>
                     </div>
                   )}
