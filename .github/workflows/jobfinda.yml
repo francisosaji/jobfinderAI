@@ -1,0 +1,60 @@
+name: Jobfinda checks and VPS deployment
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci && npm run build
+        working-directory: client
+      - run: npm ci && npm test && npm run smoke
+        working-directory: server
+      - name: Check production image with disposable data
+        run: |
+          set -eu
+          docker build -f deploy/Dockerfile -t jobfinda-check .
+          docker run --rm --entrypoint node jobfinda-check -e 'const pw=require("/app/server/node_modules/playwright"); pw.chromium.launch().then(b=>b.close())'
+          docker run -d --name jf-test -e EMAIL_MODE=test -e JOB_PROVIDER=demo -p 127.0.0.1:33001:3000 jobfinda-check
+          trap 'docker rm -fv jf-test' EXIT
+          curl --retry 10 --retry-connrefused --retry-all-errors --retry-delay 2 -fsS http://127.0.0.1:33001/api/health | grep -q jobfinda-ai
+  deploy:
+    needs: verify
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.JOBFINDA_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    concurrency:
+      group: jobfinda-production
+      cancel-in-progress: false
+    steps:
+      - name: Request deployment of checked main commit
+        env:
+          HOST: ${{ secrets.VPS_HOST }}
+          PORT: ${{ secrets.VPS_PORT || '22' }}
+          KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST_KEYS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          set -eu
+          umask 077
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          [[ "$HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ && "$PORT" =~ ^[0-9]{1,5}$ ]]
+          printf '%s\n' "${KEY:?missing deployment key}" > "$dir/key"
+          printf '%s\n' "${HOST_KEYS:?missing host key}" > "$dir/hosts"
+          unset KEY HOST_KEYS
+          ssh -T -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 \
+            -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/hosts" \
+            -i "$dir/key" -p "$PORT" "jobfinda-deploy@$HOST" "deploy $GITHUB_SHA"
