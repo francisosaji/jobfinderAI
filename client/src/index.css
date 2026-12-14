@@ -554,3 +554,13 @@ th { color: var(--navy); font-size: 0.88rem; text-transform: uppercase; letter-s
 .needs-login-text { color: #7a4d00; font-weight: 600; }
 .needs-login-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .board-login-form { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 12px; }
+.typing-bubble { display: inline-flex; align-items: center; min-width: 64px; min-height: 28px; }
+.typing-dots { display: inline-flex; gap: 5px; align-items: center; }
+.typing-dots span { width: 7px; height: 7px; border-radius: 50%; background: var(--blue); display: inline-block; animation: typing-bounce 1s infinite; }
+.typing-dots span:nth-child(2) { animation-delay: 0.15s; }
+.typing-dots span:nth-child(3) { animation-delay: 0.3s; }
+@keyframes typing-bounce { 0%, 80%, 100% { opacity: 0.25; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-3px); } }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); border: 0; }
+.draft-banner { background: #fff7e6; border: 1px solid #f0d48a; color: #7a4d00; border-radius: 10px; padding: 12px 14px; margin-bottom: 16px; }
+.resume-preview { white-space: pre-wrap; background: var(--section); border-radius: 10px; padding: 12px; max-height: 280px; overflow: auto; font-size: 0.9rem; margin-top: 8px; }
+.footer-inner { flex-wrap: wrap; }

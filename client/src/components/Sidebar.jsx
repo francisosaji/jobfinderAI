@@ -60,6 +60,13 @@ export default function Sidebar({ user, activeTab, onSelect, counts = {} }) {
             {activeTab === tab.id && <span className="tab-dot" aria-hidden="true" />}
           </button>
         ))}
+        {(user?.role === 'admin' || user?.role === 'super_admin') && (
+          <button type="button" className={activeTab === 'admin' ? 'active' : ''} onClick={() => onSelect('admin')}>
+            <span className="tab-icon" aria-hidden="true">{ICONS.settings}</span>
+            <span className="tab-label">Admin</span>
+            {activeTab === 'admin' && <span className="tab-dot" aria-hidden="true" />}
+          </button>
+        )}
       </nav>
       <div className="sidebar-user">
         <div className="sidebar-avatar" aria-hidden="true">{initial}</div>

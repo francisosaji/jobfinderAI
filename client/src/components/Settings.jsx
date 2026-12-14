@@ -1,8 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { BanIcon, CheckIcon, CoinsIcon, EyeIcon, EyeOffIcon, GearIcon, SendIcon, ShieldCheckIcon, TrashIcon, UserPlusIcon, WalletIcon } from '../lib/icons.jsx';
+import { BanIcon, CheckIcon, CoinsIcon, GearIcon, SendIcon, ShieldCheckIcon, TrashIcon, UserPlusIcon, WalletIcon } from '../lib/icons.jsx';
 import { api, setToken } from '../lib/api.js';
-import { BOARDS } from './Jobs.jsx';
 import { sourceLabel } from '../lib/jobLabels.js';
 
 // Settings (Muse v34) — for a Super Admin: "Settings · Admin dashboard" with
@@ -20,7 +19,7 @@ const PERMISSIONS = [
   { id: 'view_all_history', label: "View all users' Job History" },
 ];
 
-export default function Settings({ user, onLogout, onSelectTab }) {
+export default function Settings({ user, onLogout, onSelectTab, refreshUser, mode = 'account' }) {
   const [name, setName] = useState(user?.name || '');
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -39,12 +38,10 @@ export default function Settings({ user, onLogout, onSelectTab }) {
   // to jobs that need the applicant's own board account. Passwords are
   // never shown back here; the server only ever returns board + username.
   const [boardLogins, setBoardLogins] = useState([]);
-  const [blBoard, setBlBoard] = useState('LinkedIn');
-  const [blUsername, setBlUsername] = useState('');
-  const [blPassword, setBlPassword] = useState('');
-  const [blShowPassword, setBlShowPassword] = useState(false);
-  const [blSaving, setBlSaving] = useState(false);
   const [blError, setBlError] = useState('');
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [prefs, setPrefs] = useState({ emailLogin: true, emailApplications: true, emailCredits: true });
   const navigate = useNavigate();
 
   const isAdmin = user?.role === 'admin' || user?.role === 'super_admin';
@@ -63,29 +60,16 @@ export default function Settings({ user, onLogout, onSelectTab }) {
       .catch(() => { /* permission-gated; hidden when not allowed */ });
   };
 
-  useEffect(() => { loadAdmin(); }, [isAdmin]);
+  useEffect(() => { if (mode === 'admin') loadAdmin(); }, [isAdmin, mode]);
 
   const loadBoardLogins = () => {
     api.getBoardLogins().then((d) => setBoardLogins(d.logins || [])).catch(() => {});
   };
-  useEffect(() => { loadBoardLogins(); }, []);
-
-  const saveBoardLogin = async (e) => {
-    e.preventDefault();
-    setBlError('');
-    setBlSaving(true);
-    try {
-      await api.saveBoardLogin(blBoard, blUsername, blPassword);
-      setBlUsername('');
-      setBlPassword('');
-      setNotice(`${sourceLabel(blBoard)} login saved — the agent can now continue applying to ${sourceLabel(blBoard)} jobs that need your login.`);
-      loadBoardLogins();
-    } catch (err) {
-      setBlError(err.message || 'Could not save the login. Please try again.');
-    } finally {
-      setBlSaving(false);
-    }
-  };
+  useEffect(() => {
+    if (mode === 'admin') return;
+    loadBoardLogins();
+    api.getPreferences().then((data) => { if (data.preferences) setPrefs(data.preferences); }).catch(() => {});
+  }, [mode]);
 
   const removeBoardLogin = async (board) => {
     try {
@@ -102,10 +86,42 @@ export default function Settings({ user, onLogout, onSelectTab }) {
     setNotice('');
     setError('');
     try {
-      await api.updateProfile({ name });
+      const data = await api.updateProfile({ name });
+      if (data.user) refreshUser?.();
       setNotice('Profile updated.');
     } catch (err) {
       setError(err.message || 'Could not save your profile.');
+    }
+  };
+
+  const savePassword = async (e) => {
+    e.preventDefault();
+    setNotice('');
+    setError('');
+    if (newPassword.length < 8) {
+      setError('New password must be at least 8 characters.');
+      return;
+    }
+    try {
+      await api.changePassword(currentPassword, newPassword);
+      setCurrentPassword('');
+      setNewPassword('');
+      setNotice('Password updated.');
+    } catch (err) {
+      setError(err.message || 'Could not change your password.');
+    }
+  };
+
+  const savePrefs = async (e) => {
+    e.preventDefault();
+    setNotice('');
+    setError('');
+    try {
+      const data = await api.savePreferences(prefs);
+      if (data.preferences) setPrefs(data.preferences);
+      setNotice('Notification preferences saved.');
+    } catch (err) {
+      setError(err.message || 'Could not save notification preferences.');
     }
   };
 
@@ -216,17 +232,17 @@ export default function Settings({ user, onLogout, onSelectTab }) {
       {/* Muse: small-caps "SETTINGS · ADMIN DASHBOARD" label with a gear icon,
           then the admin's name as the heading with the solid blue
           Super Admin badge beside it. */}
-      {isAdmin && (
-        <p className="how-eyebrow" style={{ display: 'flex', alignItems: 'center', gap: 6 }}><GearIcon size={14} /> Settings · Admin dashboard</p>
+      {mode === 'admin' && (
+        <p className="how-eyebrow" style={{ display: 'flex', alignItems: 'center', gap: 6 }}><GearIcon size={14} /> Admin</p>
       )}
-      {isSuperAdmin ? (
+      {mode === 'admin' && isSuperAdmin ? (
         <>
           <h1>{user?.name || 'Super Admin'} <span className="pill pill-blue"><ShieldCheckIcon size={14} /> Super Admin</span></h1>
           <p className="muted">
             {user?.email} · {Number(user?.credits ?? 0).toLocaleString()} credits · Super Admin level: full access — you invite and manage other admins, change admin levels, manually credit any user, and suspend or unsuspend accounts here.
           </p>
         </>
-      ) : isAdmin ? (
+      ) : mode === 'admin' && isAdmin ? (
         <>
           <h1>{user?.name || 'Admin'} <span className="pill">Admin</span></h1>
           <p className="muted">
@@ -240,11 +256,12 @@ export default function Settings({ user, onLogout, onSelectTab }) {
       {notice && <div className="success"><CheckIcon size={15} /> {notice}</div>}
       {error && <div className="error">{error}</div>}
 
-      <div style={{ marginBottom: 20 }}>
-        <button type="button" className="btn btn-sm" onClick={() => onSelectTab?.('credits')}><WalletIcon size={15} /> Top up credits</button>
+      <div style={{ marginBottom: 20, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+        {mode !== 'admin' && <button type="button" className="btn btn-sm" onClick={() => onSelectTab?.('credits')}><WalletIcon size={15} /> Top up credits</button>}
+        {mode !== 'admin' && isAdmin && <button type="button" className="btn btn-outline btn-sm" onClick={() => onSelectTab?.('admin')}>Open admin tools</button>}
       </div>
 
-      {isAdmin && stats && (
+      {mode === 'admin' && isAdmin && stats && (
         <div className="grid-4" style={{ marginBottom: 20 }}>
           <div className="card stat-card"><strong>{stats.users}</strong><span>User accounts</span></div>
           <div className="card stat-card"><strong>{stats.guestSessions}</strong><span>Guest sessions</span></div>
@@ -253,7 +270,7 @@ export default function Settings({ user, onLogout, onSelectTab }) {
         </div>
       )}
 
-      {isSuperAdmin && (
+      {mode === 'admin' && isSuperAdmin && (
         <div className="card" style={{ marginBottom: 20 }}>
           <h3 style={{ display: 'flex', alignItems: 'center', gap: 8 }}><ShieldCheckIcon size={18} /> Invite &amp; manage admins</h3>
           <p className="muted">
@@ -303,8 +320,8 @@ export default function Settings({ user, onLogout, onSelectTab }) {
           </div>
 
           <div className="card" style={{ marginTop: 16, background: 'var(--section)' }}>
-            <strong>Stripe payments — test mode</strong>
-            <p className="small muted" style={{ margin: '4px 0 0' }}>No real money moves. Top-ups use Stripe Checkout in test mode (test card 4242 4242 4242 4242). Going live is a deliberate switch — connect the live Jobfinda Stripe account when ready.</p>
+            <strong>Stripe and email</strong>
+            <p className="small muted" style={{ margin: '4px 0 0' }}>Neither is configured on the server yet, and that is expected. Buy buttons tell people credit packs are not available yet. Sign-in emails stay queued. Add the Stripe and SMTP variables when you are ready — the code already uses them. The test card number is not shown to normal users.</p>
           </div>
 
           <h4 style={{ marginTop: 24 }}>Admins</h4>
@@ -350,7 +367,7 @@ export default function Settings({ user, onLogout, onSelectTab }) {
         </div>
       )}
 
-      {isAdmin && (
+      {mode === 'admin' && isAdmin && (
         <div className="card" style={{ marginBottom: 20 }}>
           <h3>All users</h3>
           {users.length === 0 ? (
@@ -389,7 +406,7 @@ export default function Settings({ user, onLogout, onSelectTab }) {
         </div>
       )}
 
-      {isAdmin && allHistory.length > 0 && (
+      {mode === 'admin' && isAdmin && allHistory.length > 0 && (
         <div className="card" style={{ marginBottom: 20 }}>
           <h3>Job History — all users</h3>
           <div className="table-wrap stacked-table">
@@ -411,18 +428,19 @@ export default function Settings({ user, onLogout, onSelectTab }) {
         </div>
       )}
 
+      {mode !== 'admin' && (
+      <>
       <div className="card" style={{ marginBottom: 20 }}>
-        <h3>Board logins</h3>
+        <h3>Job board passwords</h3>
         <p className="small muted">
-          Some jobs need your own job-board account to submit. Add your login for a board and the agent can
-          continue applying to those jobs for you. Your board login is stored securely and only used to submit
-          applications you approve. Remove it any time. A login is never used for another board.
+          Jobfinda no longer collects LinkedIn, Indeed, or other board passwords. LinkedIn and Indeed do not allow an agent to apply for you.
+          The agent prepares your packet and you approve it before anything is submitted. For board postings, you open the site and submit it yourself.
         </p>
         {boardLogins.length > 0 && (
           <ul style={{ listStyle: 'none', margin: '0 0 12px', padding: 0 }}>
             {boardLogins.map((l) => (
               <li key={l.board} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '8px 0', borderBottom: '1px solid var(--border)' }}>
-                <span><strong>{sourceLabel(l.board)}</strong> <span className="small muted">· {l.username} · login saved</span></span>
+                <span><strong>{sourceLabel(l.board)}</strong> <span className="small muted">· saved earlier · not used for new applications</span></span>
                 <button type="button" className="btn-ghost btn-sm" onClick={() => removeBoardLogin(l.board)}>
                   <TrashIcon size={14} /> Remove
                 </button>
@@ -430,36 +448,7 @@ export default function Settings({ user, onLogout, onSelectTab }) {
             ))}
           </ul>
         )}
-        <form onSubmit={saveBoardLogin}>
-          <div className="grid-2">
-            <div className="field">
-              <label htmlFor="settings-bl-board">Job board</label>
-              <select id="settings-bl-board" value={blBoard} onChange={(e) => setBlBoard(e.target.value)}>
-                {BOARDS.filter((b) => b !== 'Company pages').map((b) => <option key={b}>{b}</option>)}
-              </select>
-            </div>
-            <div className="field">
-              <label htmlFor="settings-bl-user">Board email / username</label>
-              <input id="settings-bl-user" type="text" autoComplete="username" value={blUsername} onChange={(e) => setBlUsername(e.target.value)} placeholder="Your board email" required />
-            </div>
-          </div>
-          <div className="field">
-            <label htmlFor="settings-bl-pass">Board password</label>
-            <div style={{ display: 'flex', gap: 6 }}>
-              <input id="settings-bl-pass" type={blShowPassword ? 'text' : 'password'} autoComplete="current-password" value={blPassword} onChange={(e) => setBlPassword(e.target.value)} placeholder="Your board password" required style={{ flex: 1 }} />
-              <button type="button" className="btn-ghost btn-sm" aria-label={blShowPassword ? 'Hide password' : 'Show password'} onClick={() => setBlShowPassword((v) => !v)}>
-                {blShowPassword ? <EyeOffIcon size={16} /> : <EyeIcon size={16} />}
-              </button>
-            </div>
-          </div>
-          {blError && <div className="error">{blError}</div>}
-          <button type="submit" className="btn btn-sm" disabled={blSaving}>{blSaving ? 'Saving…' : 'Save board login'}</button>
-          <p className="small muted" style={{ marginBottom: 0 }}>
-            Your password is encrypted on our server and is never shown back to you, never logged, and never sent
-            anywhere except to that board&apos;s own sign-in. If a board asks for a code (2FA), the agent will tell
-            you — it will not pretend the application went through.
-          </p>
-        </form>
+        {blError && <div className="error">{blError}</div>}
       </div>
 
       <div className="card" style={{ marginBottom: 20 }}>
@@ -478,6 +467,41 @@ export default function Settings({ user, onLogout, onSelectTab }) {
       </div>
 
       <div className="card" style={{ marginBottom: 20 }}>
+        <h3>Password</h3>
+        <form onSubmit={savePassword}>
+          <div className="field">
+            <label htmlFor="settings-current-password">Current password</label>
+            <input id="settings-current-password" type="password" autoComplete="current-password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} required />
+          </div>
+          <div className="field">
+            <label htmlFor="settings-new-password">New password</label>
+            <input id="settings-new-password" type="password" autoComplete="new-password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} required />
+          </div>
+          <button type="submit" className="btn btn-sm">Update password</button>
+        </form>
+      </div>
+
+      <div className="card" style={{ marginBottom: 20 }}>
+        <h3>Notification preferences</h3>
+        <form onSubmit={savePrefs}>
+          <label className="small" style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8 }}>
+            <input type="checkbox" checked={!!prefs.emailLogin} onChange={(e) => setPrefs((p) => ({ ...p, emailLogin: e.target.checked }))} />
+            Email me when I sign in
+          </label>
+          <label className="small" style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8 }}>
+            <input type="checkbox" checked={!!prefs.emailApplications} onChange={(e) => setPrefs((p) => ({ ...p, emailApplications: e.target.checked }))} />
+            Email me when an application is submitted
+          </label>
+          <label className="small" style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12 }}>
+            <input type="checkbox" checked={!!prefs.emailCredits} onChange={(e) => setPrefs((p) => ({ ...p, emailCredits: e.target.checked }))} />
+            Email me when credits are added
+          </label>
+          <button type="submit" className="btn btn-sm">Save notification preferences</button>
+        </form>
+        <p className="small muted" style={{ marginBottom: 0 }}>Password reset emails are always attempted. Other emails follow the choices above.</p>
+      </div>
+
+      <div className="card" style={{ marginBottom: 20 }}>
         <h3>Session</h3>
         <p className="small muted">You stay logged in unless there has been 12 hours of inactivity.</p>
         <button type="button" className="btn btn-outline btn-sm" onClick={onLogout}>Log out</button>
@@ -490,6 +514,11 @@ export default function Settings({ user, onLogout, onSelectTab }) {
           {closing ? 'Closing…' : 'Close my account'}
         </button>
       </div>
+      </>
+      )}
+      {mode === 'admin' && !isAdmin && (
+        <div className="card"><p style={{ marginBottom: 0 }}>Admin tools are only available to admin accounts.</p></div>
+      )}
     </div>
   );
 }

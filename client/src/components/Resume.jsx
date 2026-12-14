@@ -18,6 +18,7 @@ export default function Resume({ user }) {
   const [tailoring, setTailoring] = useState(false);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState('');
+  const [previewId, setPreviewId] = useState(null);
   const fileRef = useRef(null);
 
   const load = () => {
@@ -25,8 +26,11 @@ export default function Resume({ user }) {
       .then((data) => {
         const list = data.resumes || data || [];
         setResumes(list);
-        setTailored(list.filter((r) => r.tailored_for_job_id || r.tailoredForJobId).map((r) => ({
-          id: r.id, name: r.original_name || r.originalName, tailoredFor: r.tailored_for_job_id || r.tailoredForJobId,
+        setTailored(list.filter((r) => r.tailored_label || r.tailored_for_job_id || r.tailoredForJobId).map((r) => ({
+          id: r.id,
+          name: r.tailored_label || r.original_name || r.originalName,
+          label: r.tailored_label,
+          text: r.tailored_text || '',
         })));
       })
       .catch(() => { /* keep empty state */ });
@@ -34,7 +38,7 @@ export default function Resume({ user }) {
 
   useEffect(() => { load(); }, []);
 
-  const latest = resumes[0] || null;
+  const latest = resumes.find((r) => !r.tailored_label && !r.tailored_for_job_id) || null;
 
   const upload = async (file) => {
     if (!file) return;
@@ -90,15 +94,11 @@ export default function Resume({ user }) {
     }
     setTailoring(true);
     try {
-      const found = await api.getJobs({ query: targetRole.trim(), limit: 1 });
-      const job = (found.jobs || [])[0];
-      if (!job) {
-        setError(`No matching job found for “${targetRole.trim()}” yet — try scanning for jobs first, then tailor again.`);
-        return;
-      }
-      const data = await api.tailorResume(latest.id, job.id);
-      setTailored((t) => [{ id: latest.id, name: latest.original_name || latest.originalName, tailoredFor: job.id, jobTitle: job.title, company: job.company, text: data.resume?.tailoredText || '' }, ...t]);
-      setNotice(`Resume tailored for ${job.title} at ${job.company}${emphasis ? `, emphasizing: ${emphasis}` : ''}.`);
+      const data = await api.tailorResume(latest.id, { role: targetRole.trim(), emphasis: emphasis.trim() });
+      const label = data.resume?.label || targetRole.trim();
+      setTailored((t) => [{ id: data.resume?.id || latest.id, name: label, label, text: data.resume?.tailoredText || '' }, ...t]);
+      setPreviewId(data.resume?.id || null);
+      setNotice(`Resume tailored for ${label}.`);
       load();
     } catch (err) {
       setError(err.message || 'Tailoring failed. Please try again.');
@@ -201,13 +201,18 @@ export default function Resume({ user }) {
           {tailored.length === 0 ? (
             <p className="small muted">No tailored resumes yet</p>
           ) : (
-            tailored.map((t, i) => (
-              <div key={`${t.id}-${i}`} style={{ borderBottom: '1px solid var(--border)', padding: '10px 0' }}>
-                <strong>{t.name || 'Resume'}</strong>
-                <p className="small muted" style={{ margin: '2px 0 0' }}>
-                  Tailored for {t.jobTitle ? `${t.jobTitle}${t.company ? ` at ${t.company}` : ''}` : 'a job'}
-                </p>
-                {t.text && <p className="small" style={{ margin: '8px 0 0', whiteSpace: 'pre-wrap' }}>{t.text.slice(0, 400)}{t.text.length > 400 ? '…' : ''}</p>}
+            tailored.map((t) => (
+              <div key={t.id} style={{ borderBottom: '1px solid var(--border)', padding: '10px 0' }}>
+                <strong>{t.label || t.name || 'Resume'}</strong>
+                <p className="small muted" style={{ margin: '2px 0 8px' }}>Named for the role you entered</p>
+                {t.text && (
+                  <>
+                    <button type="button" className="btn btn-outline btn-sm" onClick={() => setPreviewId(previewId === t.id ? null : t.id)}>
+                      {previewId === t.id ? 'Hide preview' : 'Preview'}
+                    </button>
+                    {previewId === t.id && <pre className="resume-preview">{t.text}</pre>}
+                  </>
+                )}
               </div>
             ))
           )}

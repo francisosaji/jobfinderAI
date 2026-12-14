@@ -80,6 +80,9 @@ export const api = {
   logout: () => request('/auth/logout', { method: 'POST' }),
   me: () => request('/auth/me'),
   updateProfile: (payload) => request('/profile', { method: 'PUT', body: payload }),
+  changePassword: (currentPassword, newPassword) => request('/auth/change-password', { method: 'POST', body: { currentPassword, newPassword } }),
+  getPreferences: () => request('/preferences'),
+  savePreferences: (payload) => request('/preferences', { method: 'PUT', body: payload }),
 
   // Agent chat
   chatMessage: (payload) => request('/agent/chat', { method: 'POST', body: { message: payload.message } }),
@@ -91,7 +94,7 @@ export const api = {
     return request('/resumes/upload', { method: 'POST', body: form, isForm: true });
   },
   getResumes: () => request('/resumes'),
-  tailorResume: (resumeId, jobId) => request(`/resumes/${resumeId}/tailor`, { method: 'POST', body: { jobId } }),
+  tailorResume: (resumeId, body) => request(`/resumes/${resumeId}/tailor`, { method: 'POST', body: typeof body === 'string' ? { jobId: body } : body }),
   resumeDownloadUrl: (resumeId, format) => `${API_BASE}/api/resumes/${resumeId}/download?format=${format}`,
 
   // Jobs — server scans when q/location/workType are present.
@@ -103,6 +106,7 @@ export const api = {
     if (params.minMatch != null) q.set('minMatch', String(params.minMatch));
     if (params.source) q.set('source', params.source);
     if (params.limit != null) q.set('limit', String(params.limit));
+    if (params.board) q.set('board', params.board);
     const s = q.toString();
     return request(`/jobs${s ? `?${s}` : ''}`);
   },
@@ -113,6 +117,11 @@ export const api = {
   apply: (jobIds) => request('/applications/bulk', { method: 'POST', body: { jobIds } }),
   getBulkRun: (runId) => request(`/applications/bulk/${encodeURIComponent(runId)}`),
   retryApplication: (jobId) => request(`/applications/${encodeURIComponent(jobId)}/retry`, { method: 'POST' }),
+  approveBulkRun: (runId) => request(`/applications/bulk/${encodeURIComponent(runId)}/approve`, { method: 'POST' }),
+  cancelBulkRun: (runId) => request(`/applications/bulk/${encodeURIComponent(runId)}/cancel`, { method: 'POST' }),
+  getSavedJobs: () => request('/saved-jobs'),
+  saveJob: (jobId) => request(`/saved-jobs/${encodeURIComponent(jobId)}`, { method: 'POST' }),
+  unsaveJob: (jobId) => request(`/saved-jobs/${encodeURIComponent(jobId)}`, { method: 'DELETE' }),
 
   // Board logins — passwords are never returned by the server.
   getBoardLogins: () => request('/board-logins'),

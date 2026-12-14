@@ -20,18 +20,34 @@ const PACKS = {
   max: { name: 'Max', credits: 400, amountCents: 9900, priceEnv: 'STRIPE_PRICE_MAX' },
 };
 
+function stripeSecret() {
+  const key = (process.env.STRIPE_SECRET_KEY || '').trim();
+  if (key.startsWith('sk_live_') || key.startsWith('sk_test_')) return key;
+  return '';
+}
+
+function stripeMode() {
+  const key = stripeSecret();
+  if (key.startsWith('sk_live_')) return 'live';
+  if (key.startsWith('sk_test_')) return 'test';
+  return 'unset';
+}
+
 function getStripe() {
-  if (!process.env.STRIPE_SECRET_KEY) return null;
+  const key = stripeSecret();
+  if (!key) return null;
   // eslint-disable-next-line global-require
   const Stripe = require('stripe');
-  return new Stripe(process.env.STRIPE_SECRET_KEY);
+  return new Stripe(key);
 }
+
+const NOT_READY = "Credit packs aren't available yet.";
 
 async function createCheckoutSession(user, packId) {
   const pack = PACKS[packId];
   if (!pack) throw Object.assign(new Error('unknown credit pack'), { status: 400 });
   const stripe = getStripe();
-  if (!stripe) throw Object.assign(new Error('Stripe is not configured'), { status: 503 });
+  if (!stripe) throw Object.assign(new Error(NOT_READY), { status: 503 });
   const d = getDb();
   const paymentId = uid('pay_');
   d.prepare(`INSERT INTO payments (id, user_id, pack, credits, amount_cents, status)
@@ -40,12 +56,12 @@ async function createCheckoutSession(user, packId) {
   const lineItems = priceId
     ? [{ price: priceId, quantity: 1 }]
     : [{ price_data: { currency: 'usd', unit_amount: pack.amountCents, product_data: { name: `Jobfinda AI ${pack.name} — ${pack.credits} credits` } }, quantity: 1 }];
-  const base = (process.env.APP_URL || 'http://localhost:3000').replace(/\/$/, '');
+  const base = (process.env.PUBLIC_URL || process.env.APP_URL || 'http://localhost:3000').replace(/\/$/, '');
   const session = await stripe.checkout.sessions.create({
     mode: 'payment',
     line_items: lineItems,
-    success_url: `${base}/credits?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
-    cancel_url: `${base}/credits?checkout=cancelled`,
+    success_url: `${base}/dashboard/credits?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
+    cancel_url: `${base}/dashboard/credits?checkout=cancelled`,
     client_reference_id: user.id,
     metadata: { user_id: user.id, payment_id: paymentId, pack: packId, credits: String(pack.credits) },
   });
@@ -56,7 +72,7 @@ async function createCheckoutSession(user, packId) {
 /** Verify a pending payment directly with Stripe (no webhook yet). */
 async function verifyPayment(userId, sessionId) {
   const stripe = getStripe();
-  if (!stripe) throw Object.assign(new Error('Stripe is not configured'), { status: 503 });
+  if (!stripe) throw Object.assign(new Error(NOT_READY), { status: 503 });
   const session = await stripe.checkout.sessions.retrieve(sessionId);
   const d = getDb();
   const payment = d.prepare('SELECT * FROM payments WHERE stripe_session_id=?').get(sessionId);
@@ -110,4 +126,4 @@ async function handleWebhook(req, res) {
   return res.json({ received: true });
 }
 
-module.exports = { PACKS, getStripe, createCheckoutSession, verifyPayment, fulfillPayment, handleWebhook };
+module.exports = { PACKS, getStripe, stripeMode, createCheckoutSession, verifyPayment, fulfillPayment, handleWebhook };

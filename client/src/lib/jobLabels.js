@@ -15,6 +15,11 @@ export const SOURCE_LABELS = {
   dice: 'Dice',
   usajobs: 'USAJOBS',
   company: 'Company pages',
+  greenhouse: 'Greenhouse',
+  lever: 'Lever',
+  ashby: 'Ashby',
+  jsearch: 'JSearch',
+  theirstack: 'TheirStack',
 };
 
 export function sourceLabel(source) {

@@ -11,6 +11,12 @@ import Signup from './pages/Signup.jsx';
 import ForgotPassword from './pages/ForgotPassword.jsx';
 import ResetPassword from './pages/ResetPassword.jsx';
 import Dashboard from './pages/Dashboard.jsx';
+import Pricing from './pages/Pricing.jsx';
+import About from './pages/About.jsx';
+import Privacy from './pages/Privacy.jsx';
+import Terms from './pages/Terms.jsx';
+import NotFound from './pages/NotFound.jsx';
+import JobsLanding from './pages/JobsLanding.jsx';
 import { api, getToken, setToken } from './lib/api.js';
 
 export const AuthContext = React.createContext(null);
@@ -33,6 +39,9 @@ function Footer() {
       <div className="container footer-inner">
         <span className="footer-brand"><BrandLogo size={26} showWordmark={false} /> <strong>Jobfinda AI</strong></span>
         <Link to="/how-it-works">How it works</Link>
+        <Link to="/pricing">Pricing</Link>
+        <Link to="/privacy">Privacy</Link>
+        <Link to="/terms">Terms</Link>
       </div>
     </footer>
   );
@@ -125,12 +134,17 @@ export default function App() {
           <Route path="/" element={<Home />} />
           <Route path="/demo" element={<Demo />} />
           <Route path="/how-it-works" element={<HowItWorks />} />
+          <Route path="/pricing" element={<Pricing />} />
+          <Route path="/about" element={<About />} />
+          <Route path="/privacy" element={<Privacy />} />
+          <Route path="/terms" element={<Terms />} />
+          <Route path="/jobs" element={<JobsLanding />} />
           <Route path="/login" element={user ? <Navigate to="/dashboard" replace /> : <Login onAuth={handleAuth} />} />
           <Route path="/signup" element={user ? <Navigate to="/dashboard" replace /> : <Signup onAuth={handleAuth} />} />
           <Route path="/forgot-password" element={<ForgotPassword />} />
           <Route path="/reset-password" element={<ResetPassword />} />
           <Route path="/dashboard/*" element={user ? <Dashboard user={user} /> : <Navigate to="/login" replace />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
+          <Route path="*" element={<NotFound />} />
         </Routes>
       </main>
       <Footer />

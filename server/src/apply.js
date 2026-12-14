@@ -116,10 +116,15 @@ async function submitApplication(userId, jobId) {
   const user = d.prepare('SELECT * FROM users WHERE id=?').get(userId);
   if (!user) throw Object.assign(new Error('user not found'), { status: 404 });
 
-  if (job.apply_type === 'board') {
+  let raw = {};
+  try { raw = JSON.parse(job.raw_json || '{}'); } catch { /* ignore */ }
+  const userSubmits = job.apply_type === 'board' || raw.submitMode === 'user';
+  if (userSubmits) {
     const appId = existing ? existing.id : uid('app_');
     const boardName = ({ linkedin: 'LinkedIn', indeed: 'Indeed', ziprecruiter: 'ZipRecruiter', glassdoor: 'Glassdoor', monster: 'Monster', simplyhired: 'SimplyHired', snagajob: 'Snagajob', careerbuilder: 'CareerBuilder', dice: 'Dice', usajobs: 'USAJOBS' })[String(job.source || '').toLowerCase()] || job.source;
-    const reason = `This posting is on ${boardName}. Job boards require your own ${boardName} account to submit, so Jobfinda AI prepared your packet but cannot submit it for you. Open the posting on ${boardName} and submit it from your own account using the tailored resume and cover letter in your packet.`;
+    const reason = raw.submitMode === 'user'
+      ? `Your packet for ${job.title} at ${job.company} is ready. Jobfinda does not submit this posting for you — open it and apply there yourself. Nothing was sent, and no credits were charged.`
+      : `This posting is on ${boardName}. ${boardName} does not allow an agent to apply for you, so Jobfinda prepared your packet and will not ask for your ${boardName} password. Open the posting and submit it yourself. Nothing was sent, and no credits were charged.`;
     if (existing) {
       d.prepare(`UPDATE applications SET status='needs_account', failure_reason=? WHERE id=?`).run(reason, appId);
     } else {

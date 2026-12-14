@@ -38,6 +38,7 @@ function serializeRun(row) {
   if (!row) return null;
   return {
     id: row.id, userId: row.user_id, status: row.status,
+    phase: row.phase || (row.status === 'done' ? 'done' : 'running'),
     total: row.total, done: row.done, creditsCharged: row.credits_charged,
     createdAt: row.created_at, updatedAt: row.updated_at,
   };
@@ -51,6 +52,7 @@ function serializeItem(row) {
     step: row.step, stepIndex: row.step_index,
     status: row.status, reason: row.reason,
     creditsCharged: row.credits_charged,
+    coverLetter: row.cover_letter || null,
     createdAt: row.created_at, updatedAt: row.updated_at,
   };
 }
@@ -61,15 +63,17 @@ function getRun(userId, runId) {
   if (!row) return null;
   const items = d.prepare(
     `SELECT i.*, j.title AS job_title, j.company AS job_company, j.source AS job_source,
-            j.url AS job_url, j.apply_type AS job_apply_type
-     FROM bulk_run_items i LEFT JOIN jobs j ON j.id = i.job_id
-     WHERE i.run_id=? ORDER BY i.position ASC`).all(runId);
+            j.url AS job_url, j.apply_type AS job_apply_type, a.cover_letter
+     FROM bulk_run_items i
+     LEFT JOIN jobs j ON j.id = i.job_id
+     LEFT JOIN applications a ON a.job_id = i.job_id AND a.user_id = ?
+     WHERE i.run_id=? ORDER BY i.position ASC`).all(userId, runId);
   return { run: serializeRun(row), items: items.map(serializeItem) };
 }
 
 function activeRunFor(userId) {
   const row = getDb().prepare(
-    `SELECT * FROM bulk_runs WHERE user_id=? AND status IN ('running','queued') ORDER BY created_at DESC LIMIT 1`).get(userId);
+    `SELECT * FROM bulk_runs WHERE user_id=? AND status IN ('running','queued') AND COALESCE(phase,'') != 'awaiting_approval' ORDER BY created_at DESC LIMIT 1`).get(userId);
   return row ? serializeRun(row) : null;
 }
 
@@ -106,50 +110,51 @@ function startBulkRun(userId, jobIds) {
   return { run: serializeRun(d.prepare('SELECT * FROM bulk_runs WHERE id=?').get(runId)), alreadyRunning: false };
 }
 
-async function processBulkRun(runId, userId) {
+const WAITING = 'Waiting for your approval before anything is submitted.';
+
+async function processBulkRun(runId, userId, { submit = false } = {}) {
   const d = getDb();
   const items = d.prepare('SELECT * FROM bulk_run_items WHERE run_id=? ORDER BY position ASC').all(runId);
   for (const item of items) {
+    if (['submitted', 'needs_account', 'failed', 'skipped'].includes(item.status)) continue;
     const job = d.prepare('SELECT * FROM jobs WHERE id=?').get(item.job_id);
     if (!job) {
       updateItem(item.id, { status: 'failed', step: '', step_index: -1, reason: 'Job not found.' });
       bumpRun(runId);
       continue;
     }
-    // Already applied? Never apply twice — flag it live, no charge.
     const existing = getApplication(userId, item.job_id);
     if (existing && existing.status === 'submitted') {
       updateItem(item.id, { status: 'skipped', step: '', step_index: -1, reason: 'Already applied to this job — no charge.' });
       bumpRun(runId);
       continue;
     }
-    updateItem(item.id, { status: 'working', step: LIVE_STEPS[0], step_index: 0 });
     try {
-      // Walk the packet steps live so the user watches each one happen.
-      for (let i = 0; i < STEPS.length; i++) {
-        updateItem(item.id, { step: STEPS[i], step_index: i, status: 'working' });
-        await sleep(STEP_DELAY_MS);
+      if (!submit) {
+        updateItem(item.id, { status: 'working', step: LIVE_STEPS[0], step_index: 0, reason: '' });
+        for (let i = 0; i < STEPS.length; i++) {
+          updateItem(item.id, { step: STEPS[i], step_index: i, status: 'working' });
+          await sleep(STEP_DELAY_MS);
+        }
+        prepareApplication(userId, item.job_id, 'bulk');
+        updateItem(item.id, {
+          status: 'working', step: 'Review your application packet', step_index: STEPS.length - 1, reason: WAITING,
+        });
+        continue;
       }
-      // Prepare + save the packet (tailored resume, cover letter).
-      prepareApplication(userId, item.job_id, 'bulk');
-      updateItem(item.id, { step: 'Submitting application', step_index: STEPS.length, status: 'working' });
+      if (item.reason !== WAITING && item.step !== 'Review your application packet') {
+        prepareApplication(userId, item.job_id, 'bulk');
+      }
+      updateItem(item.id, { step: 'Submitting application', step_index: STEPS.length, status: 'working', reason: '' });
       await sleep(STEP_DELAY_MS);
-      // Board job with a saved board login: retry with that login.
-      // Without one, submitApplication records needs_account as before.
-      const { hasBoardLogin } = require('./boardLogins');
-      const { submitWithBoardLogin } = require('./apply');
-      const result = job.apply_type === 'board' && hasBoardLogin(userId, job.source)
-        ? await submitWithBoardLogin(userId, item.job_id)
-        : await submitApplication(userId, item.job_id);
+      const result = await submitApplication(userId, item.job_id);
       if (result.needsAccount) {
-        // Board job: packet is prepared and saved, but the applicant's own
-        // board login is required. Flag it prominently — never as submitted.
         updateItem(item.id, {
           status: 'needs_account', step: 'Submitting application', step_index: STEPS.length,
-          reason: result.explanation || `This job needs your own ${boardLabel(job.source)} account to submit — Jobfinda AI prepared your packet, but you need to log in to ${boardLabel(job.source)} to submit it.`,
+          reason: result.explanation || `Your packet is ready. Open it on ${boardLabel(job.source)} and submit it yourself. Nothing was sent, and no credits were charged.`,
         });
       } else {
-        updateItem(item.id, { status: 'submitted', step: 'Submitting application', step_index: STEPS.length, credits_charged: 5 });
+        updateItem(item.id, { status: 'submitted', step: 'Submitting application', step_index: STEPS.length, credits_charged: 5, reason: '' });
       }
     } catch (err) {
       const msg = err && err.message ? err.message : 'Application failed.';
@@ -162,8 +167,31 @@ async function processBulkRun(runId, userId) {
     }
     bumpRun(runId);
   }
+  if (!submit) {
+    d.prepare(`UPDATE bulk_runs SET phase='awaiting_approval', updated_at=? WHERE id=?`).run(nowIso(), runId);
+    return;
+  }
   const charged = d.prepare(`SELECT COALESCE(SUM(credits_charged),0) AS c FROM bulk_run_items WHERE run_id=?`).get(runId).c;
-  d.prepare(`UPDATE bulk_runs SET status='done', credits_charged=?, updated_at=? WHERE id=?`).run(charged, nowIso(), runId);
+  d.prepare(`UPDATE bulk_runs SET status='done', phase='done', credits_charged=?, updated_at=? WHERE id=?`).run(charged, nowIso(), runId);
 }
 
-module.exports = { LIVE_STEPS, startBulkRun, getRun, activeRunFor, serializeJob };
+async function approveBulkRun(userId, runId) {
+  const found = getRun(userId, runId);
+  if (!found) throw Object.assign(new Error('application run not found'), { status: 404 });
+  if (found.run.status === 'done') return found;
+  await processBulkRun(runId, userId, { submit: true });
+  return getRun(userId, runId);
+}
+
+function cancelBulkRun(userId, runId) {
+  const d = getDb();
+  const found = getRun(userId, runId);
+  if (!found) throw Object.assign(new Error('application run not found'), { status: 404 });
+  if (found.run.status === 'done') return found;
+  d.prepare(`UPDATE bulk_run_items SET status='skipped', reason=?, updated_at=? WHERE run_id=? AND status='working'`)
+    .run('Cancelled before submit — nothing was sent.', nowIso(), runId);
+  d.prepare(`UPDATE bulk_runs SET status='done', phase='cancelled', updated_at=? WHERE id=?`).run(nowIso(), runId);
+  return getRun(userId, runId);
+}
+
+module.exports = { LIVE_STEPS, startBulkRun, getRun, activeRunFor, approveBulkRun, cancelBulkRun, serializeJob };

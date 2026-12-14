@@ -19,11 +19,14 @@ export default function Credits({ user, refreshUser }) {
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [busyPack, setBusyPack] = useState(null);
+  const [stripeMode, setStripeMode] = useState('unset');
+  const [emailDelivery, setEmailDelivery] = useState(null);
 
   useEffect(() => {
     api.getCredits()
       .then((data) => {
         if (data.balance != null) setBalance(data.balance);
+        if (data.stripeMode) setStripeMode(data.stripeMode);
         setHistory(data.transactions || data.history || []);
       })
       .catch(() => { /* keep the sidebar balance */ });
@@ -34,7 +37,10 @@ export default function Credits({ user, refreshUser }) {
       .then((data) => setPayments(data.payments || data || []))
       .catch(() => {});
     api.getEmails()
-      .then((data) => setEmails(data.emails || data || []))
+      .then((data) => {
+        setEmails(data.emails || []);
+        if (data.delivery) setEmailDelivery(data.delivery);
+      })
       .catch(() => {});
     // Coming back from Stripe Checkout — verify the payment.
     const params = new URLSearchParams(window.location.search);
@@ -65,13 +71,17 @@ export default function Credits({ user, refreshUser }) {
     try {
       const data = await api.checkout(pack.id);
       if (data.url) {
-        // Stripe Checkout (test mode) — completes in Stripe, then verify.
         window.location.href = data.url;
         return;
       }
-      setError('Stripe Checkout could not be started. Please try again.');
+      setNotice("Credit packs aren't available yet.");
     } catch (err) {
-      setError(err.message || 'Top-up failed. Please try again.');
+      const message = err.message || '';
+      if (err.status === 503 || /not available yet/i.test(message)) {
+        setNotice("Credit packs aren't available yet.");
+      } else {
+        setError(message || 'Top-up failed. Please try again.');
+      }
     } finally {
       setBusyPack(null);
     }
@@ -104,6 +114,8 @@ export default function Credits({ user, refreshUser }) {
   };
 
   const unread = notifications.filter((n) => !n.read_at);
+  const isAdmin = user?.role === 'admin' || user?.role === 'super_admin';
+  const packsAvailable = stripeMode === 'test' || stripeMode === 'live';
 
   return (
     <div>
@@ -121,7 +133,15 @@ export default function Credits({ user, refreshUser }) {
       {error && <div className="error">{error}</div>}
 
       <h2>Top up credits</h2>
-      <p className="small muted">Stripe checkout — test mode. Test card: <code>4242 4242 4242 4242</code>, any future date, any CVC. No real money moves in test mode.</p>
+      {!packsAvailable && (
+        <p>Credit packs aren't available yet. Your free credits still work for applications.</p>
+      )}
+      {isAdmin && !packsAvailable && (
+        <p className="small muted">Admin only: Stripe keys are not on the server yet. Set STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, and the three STRIPE_PRICE_* ids when you are ready. Checkout will start working without another code change. The test card number is hidden from everyone until Stripe is in test mode.</p>
+      )}
+      {isAdmin && stripeMode === 'test' && (
+        <p className="small muted">Admin only — Stripe is in test mode. Test card: <code>4242 4242 4242 4242</code>, any future date, any CVC.</p>
+      )}
       <div className="grid-3" style={{ marginBottom: 20 }}>
         {PACKS.map((pack) => (
           <div key={pack.id} className={`card pack ${pack.popular ? 'popular' : ''}`}>
@@ -131,8 +151,8 @@ export default function Credits({ user, refreshUser }) {
             <p className="small muted" style={{ margin: '4px 0' }}>{pack.credits} credits</p>
             <p className="price">${pack.price}</p>
             <p className="small muted">≈ {Math.floor(pack.credits / 5)} applications</p>
-            <button type="button" className="btn btn-block" disabled={busyPack === pack.id} onClick={() => topUp(pack)}>
-              {busyPack === pack.id ? 'Processing…' : `Top up ${pack.credits} credits — $${pack.price}`}
+            <button type="button" className="btn btn-block" disabled={!packsAvailable || busyPack === pack.id} onClick={() => topUp(pack)}>
+              {!packsAvailable ? 'Not available yet' : busyPack === pack.id ? 'Processing…' : `Top up ${pack.credits} credits — $${pack.price}`}
             </button>
           </div>
         ))}
@@ -191,7 +211,9 @@ export default function Credits({ user, refreshUser }) {
 
         <div className="card">
           <h3>Payment history</h3>
-          <p className="small muted"><span className="pill">Stripe test mode</span></p>
+          {isAdmin && stripeMode === 'test' && (
+            <p className="small muted"><span className="pill">Stripe test mode</span></p>
+          )}
           {payments.length === 0 ? (
             <p className="small muted">No payments yet.</p>
           ) : (
@@ -219,6 +241,9 @@ export default function Credits({ user, refreshUser }) {
       <div className="card" style={{ marginTop: 20 }}>
         <h3>Account emails</h3>
         <p className="small muted">You get an email when you sign up, log in, add credit, change or reset your password — and one email per completed application.</p>
+        {isAdmin && emailDelivery && !emailDelivery.configured && (
+          <p className="small muted">Admin only: {emailDelivery.reason} This is expected until those values are set. Nothing is shown as an error to other users.</p>
+        )}
         {emails.length === 0 ? (
           <p className="small muted">No emails recorded yet.</p>
         ) : (
@@ -230,7 +255,10 @@ export default function Credits({ user, refreshUser }) {
                   <tr key={e.id}>
                     <td>{e.created_at ? new Date(e.created_at).toLocaleDateString() : '—'}</td>
                     <td>{e.subject}</td>
-                    <td><span className={`pill ${e.status === 'sent' ? 'pill-green' : 'pill-amber'}`}>{e.status}</span></td>
+                    <td>
+                      <span className={`pill ${e.status === 'sent' ? 'pill-green' : 'pill-amber'}`}>{e.status}</span>
+                      {isAdmin && e.error ? <span className="small muted"> {e.error}</span> : null}
+                    </td>
                   </tr>
                 ))}
               </tbody>

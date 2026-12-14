@@ -57,31 +57,60 @@ async function saveResume({ userId = null, guestId = null, file }) {
   return getDb().prepare('SELECT * FROM resumes WHERE id=?').get(id);
 }
 
-function tailorResumeText(resumeText, job, profile) {
+function roleMatchesJob(role, job) {
+  if (!role || !job) return false;
+  const a = String(role).toLowerCase().trim();
+  const b = String(job.title || '').toLowerCase().trim();
+  if (!a || !b) return false;
+  return b.includes(a) || a.includes(b);
+}
+
+function tailorResumeText(resumeText, job, profile, emphasis) {
   const lines = (resumeText || '').split('\n').filter(Boolean);
-  const keywords = [job.title, job.company, ...(job.description || '').split(/\W+/).filter((w) => w.length > 5).slice(0, 8)];
+  const keywords = [job.title, job.company, emphasis, ...(job.description || '').split(/\W+/).filter((w) => w.length > 5).slice(0, 8)];
   const scored = lines.map((line) => {
     let s = 0;
     for (const k of keywords) if (k && line.toLowerCase().includes(String(k).toLowerCase())) s++;
     return { line, s };
   });
   scored.sort((a, b) => b.s - a.s);
-  const header = `Tailored for: ${job.title} at ${job.company}\n` +
-    (profile?.roleTitle ? `Target role: ${profile.roleTitle}\n` : '') +
+  const company = job.company && job.company !== 'your target role' ? ` at ${job.company}` : '';
+  const header = `Tailored for: ${job.title}${company}\n` +
+    (emphasis ? `Emphasis: ${emphasis}\n` : '') +
+    (profile?.role_title ? `Target role: ${profile.role_title}\n` : '') +
     `\n`;
   return header + scored.map((x) => x.line).join('\n');
 }
 
-function tailorResume(userId, resumeId, jobId) {
+function tailorResume(userId, resumeId, jobIdOrOptions) {
+  const options = typeof jobIdOrOptions === 'string' || jobIdOrOptions == null
+    ? { jobId: jobIdOrOptions } : (jobIdOrOptions || {});
   const d = getDb();
   const resume = d.prepare('SELECT * FROM resumes WHERE id=? AND user_id=?').get(resumeId, userId);
   if (!resume) throw Object.assign(new Error('resume not found'), { status: 404 });
-  const job = d.prepare('SELECT * FROM jobs WHERE id=?').get(jobId);
-  if (!job) throw Object.assign(new Error('job not found'), { status: 404 });
+  const role = String(options.role || '').trim();
+  const emphasis = String(options.emphasis || '').trim();
+  let job = options.jobId ? d.prepare('SELECT * FROM jobs WHERE id=?').get(options.jobId) : null;
+  if (job && role && !roleMatchesJob(role, job)) job = null;
+  if (!job && role) {
+    const recent = d.prepare('SELECT * FROM jobs ORDER BY created_at DESC LIMIT 80').all();
+    job = recent.find((row) => roleMatchesJob(role, row)) || null;
+  }
+  if (!job && !role) throw Object.assign(new Error('say which role to tailor for'), { status: 400 });
+  const target = {
+    title: role || (job && job.title) || 'Role',
+    company: job && (!role || roleMatchesJob(role, job)) ? job.company : 'your target role',
+    description: `${(job && job.description) || ''} ${emphasis}`.trim(),
+  };
+  const label = role || (job ? `${job.title} at ${job.company}` : target.title);
   const profile = d.prepare('SELECT * FROM profiles WHERE user_id=? ORDER BY updated_at DESC LIMIT 1').get(userId);
-  const tailored = tailorResumeText(resume.text_content || '', job, profile);
-  d.prepare('UPDATE resumes SET tailored_text=?, tailored_for_job_id=? WHERE id=?').run(tailored, jobId, resumeId);
-  return { ...resume, tailored_text: tailored, tailored_for_job_id: jobId };
+  const tailored = tailorResumeText(resume.text_content || '', target, profile, emphasis);
+  const id = uid('res_');
+  d.prepare(`INSERT INTO resumes (id, user_id, original_name, mime_type, size_bytes, storage_path, text_content, tailored_text, tailored_for_job_id, tailored_label)
+             VALUES (?,?,?,?,?,?,?,?,?,?)`).run(
+    id, userId, `Tailored — ${label}`, resume.mime_type, resume.size_bytes, resume.storage_path,
+    resume.text_content, tailored, job ? job.id : null, label);
+  return d.prepare('SELECT * FROM resumes WHERE id=?').get(id);
 }
 
 function resumeToPdfBuffer(text, name) {

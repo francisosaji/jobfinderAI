@@ -19,6 +19,7 @@
  * see BOARD_ACCESS for exactly what each one needs.
  */
 const { getDb, uid, nowIso } = require('./db');
+const { extraProviders, unavailableSourceStatus } = require('./jobSources');
 
 const BOARDS = [
   { id: 'linkedin', name: 'LinkedIn', applyType: 'board', url: 'https://www.linkedin.com/jobs' },
@@ -64,7 +65,8 @@ class DemoBoardProvider extends BoardAdapter {
     return SAMPLE_JOBS.filter((j) => {
       if (q && !(j.title + ' ' + j.company + ' ' + j.description).toLowerCase().includes(q)) return false;
       if (loc && !j.location.toLowerCase().includes(loc) && !j.location.toLowerCase().includes('remote')) return false;
-      if (workType && workType !== 'any' && j.workType !== workType) return false;
+      const want = normalizeWorkType(workType);
+      if (want !== 'any' && j.workType !== want) return false;
       return true;
     }).slice(0, limit).map((j) => ({ ...j, isSample: true }));
   }
@@ -133,6 +135,84 @@ function workTypeFromText(t) {
   return null;
 }
 
+function postedFromChunk(chunk) {
+  const iso = String(chunk || '').match(/datetime="([^"]+)"/i) || String(chunk || '').match(/(\d{4}-\d{2}-\d{2}(?:T[^"<\s]+)?)/);
+  if (!iso) return null;
+  const d = new Date(iso[1]);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toISOString();
+}
+
+function normalizeWorkType(w) {
+  const v = String(w || '').toLowerCase();
+  if (!v || v === 'any') return 'any';
+  if (v.includes('remote')) return 'remote';
+  if (v.includes('hybrid')) return 'hybrid';
+  if (v.includes('site') || v.includes('onsite') || v.includes('office')) return 'onsite';
+  return v;
+}
+
+function cleanSalary(min, max) {
+  const a = min != null && Number(min) > 0 ? Math.round(Number(min)) : null;
+  const b = max != null && Number(max) > 0 ? Math.round(Number(max)) : null;
+  return { salaryMin: a, salaryMax: b };
+}
+
+/** Drop cards with an empty title, a punctuation-only company, or no location. */
+function isJunkJob(j) {
+  const company = String(j.company || '').trim();
+  const title = String(j.title || '').trim();
+  const location = String(j.location || '').trim();
+  if (title.length < 2) return true;
+  if (!company || /^[\s()[\]{}\-–—.,/|]+$/.test(company)) return true;
+  if (!location || /^[\s()[\]{}\-–—.,/|]+$/.test(location)) return true;
+  if (/^see posting$/i.test(location) && /(posting|unknown|n\/a)$/i.test(company)) return true;
+  return false;
+}
+
+function normalizeIncoming(j) {
+  const salary = cleanSalary(j.salaryMin, j.salaryMax);
+  const title = String(j.title || '').trim();
+  let description = String(j.description || '').trim();
+  // Providers used to synthesize "Title — Company (Location)", which the
+  // card then rendered again under the title. Keep only a real description.
+  if (description && title && description.toLowerCase().startsWith(title.toLowerCase()) && description.length < title.length + 90 && !description.includes('\n')) {
+    description = '';
+  }
+  let postedAt = j.postedAt || null;
+  if (postedAt) {
+    const d = new Date(postedAt);
+    postedAt = Number.isNaN(d.getTime()) ? null : d.toISOString();
+  }
+  return {
+    ...j,
+    title,
+    company: String(j.company || '').trim(),
+    location: String(j.location || '').trim(),
+    description,
+    postedAt,
+    salaryMin: salary.salaryMin,
+    salaryMax: salary.salaryMax,
+    workType: j.workType || workTypeFromText(`${j.location || ''} ${j.title || ''}`),
+  };
+}
+
+function dedupeKey(j) {
+  const n = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return `${n(j.title)}|${n(j.company)}|${n(j.location)}`;
+}
+
+function dedupeJobs(jobs) {
+  const byKey = new Map();
+  for (const j of jobs) {
+    const key = dedupeKey(j);
+    const prev = byKey.get(key);
+    const richness = (row) => (row.description ? row.description.length : 0) + (row.postedAt ? 80 : 0) + (row.salaryMax ? 10 : 0);
+    if (!prev || richness(j) > richness(prev)) byKey.set(key, j);
+  }
+  return [...byKey.values()];
+}
+
 class LinkedInProvider extends BoardAdapter {
   async search({ query, location, limit = 20 } = {}) {
     const q = encodeURIComponent(query || '');
@@ -152,7 +232,7 @@ class LinkedInProvider extends BoardAdapter {
         title: decodeEntities(title[1]), company: company ? decodeEntities(company[1]) : 'LinkedIn posting',
         location: locText || 'See posting', workType: workTypeFromText(locText),
         salaryMin: null, salaryMax: null, source: 'linkedin', applyType: 'board',
-        url: link[1].split('?')[0], description: `${decodeEntities(title[1])} — ${company ? decodeEntities(company[1]) : ''} (${locText})`.trim(), isSample: false,
+        url: link[1].split('?')[0], description: '', postedAt: postedFromChunk(chunk), isSample: false,
       });
       if (jobs.length >= limit) break;
     }
@@ -191,7 +271,7 @@ class DiceProvider extends BoardAdapter {
         title, company: company ? decodeEntities(company[1]) : 'Dice posting',
         location: locText || 'See posting', workType: workTypeFromText(locText),
         salaryMin, salaryMax, source: 'dice', applyType: 'board',
-        url: `https://www.dice.com${id}`, description: `${title} — ${company ? decodeEntities(company[1]) : ''} (${locText})`.trim(), isSample: false,
+        url: `https://www.dice.com${id}`, description: '', postedAt: postedFromChunk(chunk), isSample: false,
       });
       if (jobs.length >= limit) break;
     }
@@ -219,7 +299,7 @@ class SimplyHiredProvider extends BoardAdapter {
         title, company: company ? decodeEntities(company[1]) : 'SimplyHired posting',
         location: locText || 'See posting', workType: workTypeFromText(locText),
         salaryMin: null, salaryMax: null, source: 'simplyhired', applyType: 'board',
-        url: `https://www.simplyhired.com${id}`, description: `${title} — ${company ? decodeEntities(company[1]) : ''} (${locText})`.trim(), isSample: false,
+        url: `https://www.simplyhired.com${id}`, description: '', postedAt: postedFromChunk(tail), isSample: false,
       });
       if (jobs.length >= limit) break;
     }
@@ -236,6 +316,10 @@ const LIVE_PROVIDERS = [
 let lastScanStatus = [];
 function getLastScanStatus() { return lastScanStatus; }
 
+function allProviders() {
+  return [...LIVE_PROVIDERS, ...extraProviders()];
+}
+
 function getProvider() {
   // Default is live scanning (see LIVE_PROVIDERS); JOB_PROVIDER=demo forces
   // the deterministic sample provider (used by the smoke test).
@@ -243,10 +327,27 @@ function getProvider() {
   return { search: async (params) => scanLive(params) };
 }
 
-/** Run every live board provider in parallel; returns { jobs, status }. */
+const BOARD_LABELS = {
+  linkedin: 'LinkedIn', dice: 'Dice', simplyhired: 'SimplyHired', indeed: 'Indeed',
+  greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby', jsearch: 'JSearch', theirstack: 'TheirStack',
+};
+
+function boardErrorMessage(boardId, err) {
+  const name = BOARD_LABELS[boardId] || boardId;
+  const msg = String((err && err.message) || err || '');
+  if (/didn't respond/i.test(msg)) return msg;
+  if (/timeout|aborted|timed out|fetch failed|ECONN|ENOTFOUND|EAI_|network|HTTP 5|429|HTTP 403|HTTP 401/i.test(msg)) {
+    return `${name} didn't respond this time; try again in a moment`;
+  }
+  return msg || `${name} didn't respond this time; try again in a moment`;
+}
+
+/** Run live board providers in parallel. params.board limits the scan to one source. */
 async function scanLive(params = {}) {
+  const only = params.board ? String(params.board).toLowerCase() : '';
+  const providers = allProviders().filter((p) => !only || p.board.id === only);
   const settled = await Promise.allSettled(
-    LIVE_PROVIDERS.map(async (p) => {
+    providers.map(async (p) => {
       try {
         return { board: p.board.id, jobs: await p.search(params) };
       } catch (e) {
@@ -264,96 +365,196 @@ async function scanLive(params = {}) {
       status.push({ board: r.value.board, status: 'live', count: r.value.jobs.length });
     } else {
       const board = (r.reason && r.reason.board) || 'unknown';
-      status.push({ board, status: 'error', count: 0, error: String((r.reason && r.reason.message) || r.reason) });
+      status.push({ board, status: 'error', count: 0, error: boardErrorMessage(board, r.reason) });
     }
   }
-  // Boards that cannot be scanned without credentials are reported, not
-  // silently skipped, so the caller can see what is missing.
-  for (const [id, info] of Object.entries(BOARD_ACCESS)) {
-    if (!info.live && !status.some((s) => s.board === id)) {
-      status.push({ board: id, status: 'unavailable', count: 0, needs: info.needs });
+  if (!only) {
+    for (const [id, info] of Object.entries(BOARD_ACCESS)) {
+      if (!info.live && !status.some((s) => s.board === id)) {
+        status.push({ board: id, status: 'unavailable', count: 0, needs: info.needs });
+      }
+    }
+    for (const extra of unavailableSourceStatus()) {
+      if (!status.some((s) => s.board === extra.board)) status.push(extra);
     }
   }
   return { jobs, status };
 }
 
-/** Match score 0-100. Any dealbreaker hit => score 0 and excluded. */
+const ROLE_STOP = new Set(['a', 'an', 'the', 'and', 'or', 'of', 'for', 'to', 'in', 'on', 'at', 'with', 'job', 'jobs', 'role', 'roles', 'position', 'positions']);
+const ROLE_SYNONYMS = {
+  nurse: ['rn', 'nursing'],
+  rn: ['nurse', 'nursing'],
+  nursing: ['nurse', 'rn'],
+  developer: ['engineer'],
+  engineer: ['developer'],
+  support: ['helpdesk', 'help'],
+  it: ['technical'],
+};
+
+function roleTokens(text) {
+  return String(text || '').toLowerCase().replace(/[^a-z0-9+#]+/g, ' ').split(/\s+/).filter((w) => w.length > 1 && !ROLE_STOP.has(w));
+}
+
+function tokenHits(token, hayTokens, hay) {
+  if (hayTokens.has(token) || hay.includes(token)) return true;
+  return (ROLE_SYNONYMS[token] || []).some((s) => hayTokens.has(s) || hay.includes(s));
+}
+
+/** Match score 0-100. Role and location dominate. Any dealbreaker hit => excluded. */
 function scoreJob(job, profile = {}) {
   const dealbreakers = profile.dealbreakers || [];
   const text = `${job.title} ${job.company} ${job.location} ${job.description || ''}`.toLowerCase();
   for (const d of dealbreakers) {
     if (d && text.includes(String(d).toLowerCase())) return { score: 0, excluded: true, reason: `dealbreaker: ${d}` };
   }
-  let score = 50;
+  let score = 15;
+  const wanted = roleTokens(profile.roleTitle || profile.query || '');
+  const titleHay = String(job.title || '').toLowerCase();
+  const titleTokens = new Set(roleTokens(job.title));
+  if (wanted.length) {
+    const hits = wanted.filter((t) => tokenHits(t, titleTokens, titleHay));
+    const ratio = hits.length / wanted.length;
+    if (ratio === 1) score += 50;
+    else if (ratio >= 0.5) score += 32;
+    else if (hits.length > 0) score += 12;
+    else score -= 35;
+  }
+  const wantLoc = String(profile.location || '').trim();
+  const jobLoc = String(job.location || '');
+  const wantRemote = profile.workType === 'remote' || /^remote\b/i.test(wantLoc);
+  const jobRemote = job.workType === 'remote' || /remote/i.test(jobLoc);
+  if (wantLoc && !/^remote\b/i.test(wantLoc)) {
+    const city = wantLoc.split(',')[0].trim().toLowerCase();
+    if (city && jobLoc.toLowerCase().includes(city)) score += 28;
+    else if (jobRemote && !wantRemote) score -= 22;
+    else score -= 16;
+  } else if (wantRemote && jobRemote) score += 12;
+  const wantType = normalizeWorkType(profile.workType);
+  const gotType = normalizeWorkType(job.workType);
+  if (wantType !== 'any') {
+    if (gotType === wantType) score += 8;
+    else if (gotType !== 'any') score -= 8;
+  }
   const mustHaves = profile.mustHaves || profile.must_haves || [];
-  for (const m of mustHaves) if (m && text.includes(String(m).toLowerCase())) score += 8;
-  if (profile.roleTitle && job.title.toLowerCase().includes(profile.roleTitle.toLowerCase())) score += 15;
-  if (profile.location && job.location && job.location.toLowerCase().includes(profile.location.toLowerCase())) score += 10;
-  if (profile.workType && profile.workType !== 'any' && job.workType === profile.workType) score += 8;
-  if (profile.salaryMin && job.salaryMax && job.salaryMax >= profile.salaryMin) score += 5;
-  if (profile.salaryMax && job.salaryMin && job.salaryMin <= profile.salaryMax) score += 2;
-  return { score: Math.max(0, Math.min(100, score)), excluded: false, reason: null };
+  for (const m of mustHaves) if (m && text.includes(String(m).toLowerCase())) score += 4;
+  if (profile.salaryMin && job.salaryMax && job.salaryMax >= profile.salaryMin) score += 3;
+  return { score: Math.max(0, Math.min(100, Math.round(score))), excluded: false, reason: null };
 }
 
-/** Scan boards, dedupe by posting URL / external job ID, persist, return jobs. */
+function scoringProfile(params, profile) {
+  const query = String(params.query || '').trim();
+  const location = String(params.location || '').trim();
+  const workType = normalizeWorkType(params.workType && params.workType !== 'any' ? params.workType : (profile.workType || 'any'));
+  return {
+    ...profile,
+    roleTitle: query || profile.roleTitle || '',
+    location: location || profile.location || '',
+    workType,
+  };
+}
+
+function findExistingJob(d, job) {
+  if (job.url) {
+    const byUrl = d.prepare('SELECT * FROM jobs WHERE url=?').get(job.url);
+    if (byUrl) return byUrl;
+  }
+  const key = dedupeKey(job);
+  try {
+    return d.prepare('SELECT * FROM jobs WHERE dedupe_key=?').get(key) || null;
+  } catch {
+    return null;
+  }
+}
+
+function rankAndFilter(jobs, scoring, minMatch) {
+  const ranked = [];
+  for (const job of jobs) {
+    const { score, excluded } = scoreJob(job, scoring);
+    if (excluded) continue;
+    if (score < minMatch) continue;
+    // A real role query should not keep cards that share no title terms.
+    if (scoring.roleTitle && roleTokens(scoring.roleTitle).length && score < 25) continue;
+    ranked.push({ ...job, matchScore: score });
+  }
+  ranked.sort((a, b) => b.matchScore - a.matchScore || String(a.title).localeCompare(String(b.title)));
+  return ranked;
+}
+
+/** Scan boards, drop junk, dedupe by company+title+location, rank, persist. */
 async function scanJobs(params = {}, profile = {}) {
-  let found;
+  const demo = new DemoBoardProvider({ id: 'demo', name: 'Demo provider' });
+  let raw = [];
+  let usedSample = false;
   if (process.env.JOB_PROVIDER === 'demo') {
-    found = await new DemoBoardProvider({ id: 'demo', name: 'Demo provider' }).search(params);
-    lastScanStatus = [{ board: 'demo', status: 'sample', count: found.length }];
+    raw = await demo.search(params);
+    usedSample = true;
+    lastScanStatus = [{ board: 'demo', status: 'sample', count: raw.length }];
   } else {
     const live = await scanLive(params);
-    found = live.jobs;
+    raw = live.jobs;
     lastScanStatus = live.status;
-    if (found.length === 0) {
-      // Every live board failed or returned nothing for this query — fall
-      // back to the clearly-labelled sample provider so the app still
-      // works offline instead of showing a dead end.
-      found = await new DemoBoardProvider({ id: 'demo', name: 'Demo provider' }).search(params);
-      lastScanStatus = [...live.status, { board: 'demo', status: 'sample-fallback', count: found.length }];
+    if (raw.length === 0 && !params.board) {
+      raw = await demo.search(params);
+      usedSample = true;
+      lastScanStatus = [...live.status, { board: 'demo', status: 'sample-fallback', count: raw.length }];
     }
+  }
+  const scoring = scoringProfile(params, profile);
+  const minMatch = params.minMatch != null ? params.minMatch : 0;
+  let prepared = dedupeJobs(raw.map(normalizeIncoming).filter((j) => !isJunkJob(j) && j.url));
+  let ranked = rankAndFilter(prepared, scoring, minMatch);
+  if (ranked.length === 0 && !usedSample && !params.board && process.env.JOB_PROVIDER !== 'demo') {
+    const samples = await demo.search(params);
+    prepared = dedupeJobs(samples.map(normalizeIncoming).filter((j) => !isJunkJob(j) && j.url));
+    ranked = rankAndFilter(prepared, scoring, minMatch);
+    lastScanStatus = [...lastScanStatus, { board: 'demo', status: 'sample-fallback', count: ranked.length }];
   }
   const d = getDb();
   const seen = new Set();
   const out = [];
-  for (const j of found) {
-    const key = j.url;
-    if (seen.has(key)) continue;
+  for (const j of ranked) {
+    const key = dedupeKey(j);
+    if (seen.has(key) || seen.has(j.url)) continue;
     seen.add(key);
-    const { score, excluded } = scoreJob(j, profile);
-    if (excluded) continue;
-    const minMatch = params.minMatch != null ? params.minMatch : 0;
-    if (score < minMatch) continue;
-    const existing = d.prepare('SELECT * FROM jobs WHERE url=?').get(j.url);
+    seen.add(j.url);
+    const score = j.matchScore;
+    const existing = findExistingJob(d, j);
     let row;
     if (existing) {
-      d.prepare('UPDATE jobs SET match_score=? WHERE id=?').run(score, existing.id);
-      row = { ...existing, match_score: score };
+      d.prepare(`UPDATE jobs SET match_score=?, description=CASE WHEN length(COALESCE(?,'')) > length(COALESCE(description,'')) THEN ? ELSE description END,
+        posted_at=COALESCE(?, posted_at), dedupe_key=?, company=?, location=?, salary_min=?, salary_max=? WHERE id=?`)
+        .run(score, j.description || '', j.description || null, j.postedAt || null, key, j.company, j.location || null, j.salaryMin, j.salaryMax, existing.id);
+      row = d.prepare('SELECT * FROM jobs WHERE id=?').get(existing.id);
     } else {
       const id = uid('job_');
       d.prepare(`INSERT INTO jobs (id, external_id, source, title, company, location, work_type,
-        salary_min, salary_max, description, url, apply_type, apply_email, match_score, raw_json)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        salary_min, salary_max, description, url, apply_type, apply_email, posted_at, match_score, raw_json, dedupe_key)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
         id, j.url, j.source, j.title, j.company, j.location || null, j.workType || null,
-        j.salaryMin || null, j.salaryMax || null, j.description || null, j.url,
-        j.applyType || 'company', j.applyEmail || null, score, JSON.stringify(j));
+        j.salaryMin, j.salaryMax, j.description || null, j.url,
+        j.applyType || 'company', j.applyEmail || null, j.postedAt || null, score, JSON.stringify(j), key);
       row = d.prepare('SELECT * FROM jobs WHERE id=?').get(id);
     }
-    out.push(serializeJob(row));
+    const serialized = serializeJob(row);
+    serialized.matchScore = score;
+    out.push(serialized);
   }
   return out;
 }
 
 function serializeJob(row) {
   if (!row) return null;
-  let isSample = false;
-  try { isSample = !!JSON.parse(row.raw_json || '{}').isSample; } catch { /* ignore */ }
+  let raw = {};
+  try { raw = JSON.parse(row.raw_json || '{}'); } catch { /* ignore */ }
+  const salary = cleanSalary(row.salary_min, row.salary_max);
   return {
     id: row.id, externalId: row.external_id, source: row.source, title: row.title,
     company: row.company, location: row.location, workType: row.work_type,
-    salaryMin: row.salary_min, salaryMax: row.salary_max, description: row.description,
+    salaryMin: salary.salaryMin, salaryMax: salary.salaryMax, description: row.description,
     url: row.url, applyType: row.apply_type, applyEmail: row.apply_email,
-    matchScore: row.match_score, postedAt: row.posted_at, createdAt: row.created_at, isSample,
+    matchScore: row.match_score, postedAt: row.posted_at, createdAt: row.created_at,
+    isSample: !!raw.isSample, submitMode: raw.submitMode || null,
   };
 }
 
@@ -364,8 +565,33 @@ function listJobs({ limit = 50, offset = 0, source, minMatch } = {}) {
   if (source) { where.push('source=?'); args.push(source); }
   if (minMatch != null) { where.push('match_score>=?'); args.push(minMatch); }
   const clause = where.length ? 'WHERE ' + where.join(' AND ') : '';
-  const rows = d.prepare(`SELECT * FROM jobs ${clause} ORDER BY match_score DESC, created_at DESC LIMIT ? OFFSET ?`).all(...args, limit, offset);
-  return rows.map(serializeJob);
+  const rows = d.prepare(`SELECT * FROM jobs ${clause} ORDER BY match_score DESC, created_at DESC LIMIT ? OFFSET ?`).all(...args, Math.min(limit, 200), offset);
+  const jobs = [];
+  const seen = new Set();
+  for (const row of rows) {
+    const job = serializeJob(row);
+    if (!job || isJunkJob(job)) continue;
+    const key = dedupeKey(job);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    jobs.push(job);
+  }
+  return jobs;
 }
 
-module.exports = { BOARDS, BoardAdapter, DemoBoardProvider, getProvider, scoreJob, scanJobs, listJobs, serializeJob, SAMPLE_JOBS, getLastScanStatus, BOARD_ACCESS };
+function rankStoredJobs(jobs, profile = {}) {
+  return rankAndFilter(jobs, {
+    roleTitle: profile.roleTitle || '',
+    location: profile.location || '',
+    workType: normalizeWorkType(profile.workType || 'any'),
+    dealbreakers: profile.dealbreakers || [],
+    mustHaves: profile.mustHaves || [],
+    salaryMin: profile.salaryMin,
+  }, 0);
+}
+
+module.exports = {
+  BOARDS, BoardAdapter, DemoBoardProvider, getProvider, scoreJob, scanJobs, listJobs,
+  serializeJob, SAMPLE_JOBS, getLastScanStatus, BOARD_ACCESS, isJunkJob, dedupeJobs,
+  dedupeKey, rankStoredJobs, normalizeWorkType,
+};

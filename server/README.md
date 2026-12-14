@@ -39,8 +39,13 @@ client build it runs API-only.
 | `STRIPE_WEBHOOK_SECRET` | for webhooks | From the Stripe webhook endpoint (paste your own webhook signing secret) |
 | `STRIPE_PRICE_STARTER` / `STRIPE_PRICE_PRO` / `STRIPE_PRICE_MAX` | no | Stripe Price IDs. If unset, Checkout is built from the fallback amounts below. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` | no | SMTP for real email. If unset, emails are recorded in the `emails` outbox table (status `queued`) and **never claimed as delivered**. |
-| `EMAIL_FROM` | no | From address (default `Jobfinda AI <no-reply@jobfinda.app>`) |
-| `EMAIL_MODE` | no | `test` forces the outbox path even if SMTP is set |
+| `EMAIL_FROM` or `SMTP_FROM` | no | From address. Either name works. |
+| `EMAIL_MODE` | no | `test` forces the outbox path even if SMTP is set. |
+| `LLM_API_KEY` / `OPENAI_API_KEY` / `XAI_API_KEY` | no | Optional. Free-text chat works without a key. |
+| `LLM_BASE_URL`, `LLM_MODEL` | no | OpenAI-compatible endpoint and model. |
+| `GREENHOUSE_BOARDS`, `LEVER_BOARDS`, `ASHBY_BOARDS` | no | Comma-separated public ATS board names. No key required. |
+| `JSEARCH_API_KEY`, `THEIRSTACK_API_KEY` | no | Optional US job aggregators. |
+| `ALLOW_BOARD_PASSWORDS` | no | Leave unset. LinkedIn and Indeed passwords are always refused. |
 
 ## Credit packs (placeholders)
 

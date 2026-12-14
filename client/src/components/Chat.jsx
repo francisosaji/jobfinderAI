@@ -67,45 +67,37 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
 
   const push = (from, text) => setMessages((m) => [...m, { from, text, at: Date.now() }]);
 
+  const answersFromProfile = (p) => ({
+    ...(p.roleTitle ? { role: p.roleTitle } : {}),
+    ...(p.industry ? { industry: p.industry } : {}),
+    ...(p.experienceYears != null ? { experience: String(p.experienceYears) } : {}),
+    ...(p.location ? { location: p.location } : {}),
+    ...(p.workType ? { workType: p.workType } : {}),
+    ...(p.salaryMin != null ? { salary: p.salaryMax ? `${p.salaryMin}–${p.salaryMax}` : `${p.salaryMin} and above` } : {}),
+    ...(Array.isArray(p.mustHaves) && p.mustHaves.length ? { mustHaves: p.mustHaves.join(', ') } : {}),
+    ...(Array.isArray(p.dealbreakers) && p.dealbreakers.length ? { dealbreakers: p.dealbreakers.join(', ') } : {}),
+  });
+
   const sendText = async (text) => {
     const clean = text.trim();
     if (!clean || busy) return;
     push('user', clean);
-    const current = PROMPTS[promptIndex];
-    const nextAnswers = current ? { ...answers, [current.key]: clean } : answers;
-    setAnswers(nextAnswers);
-    saveGuestState({ profile: nextAnswers });
     setBusy(true);
     try {
-      const data = await api.chatMessage({ message: clean, answers: nextAnswers });
-      // Sync from the server profile (source of truth): this keeps the
-      // local answers/prompt step in step with the server's no-repeat
-      // logic, so a question answered once is never asked again.
+      const data = await api.chatMessage({ message: clean });
+      // The server profile is the only source for the answers strip, so a
+      // question like "What should I do next?" cannot leave a stale value.
       if (data.profile) {
-        const p = data.profile;
-        setAnswers({
-          ...(p.roleTitle ? { role: p.roleTitle } : {}),
-          ...(p.industry ? { industry: p.industry } : {}),
-          ...(p.experienceYears != null ? { experience: String(p.experienceYears) } : {}),
-          ...(p.location ? { location: p.location } : {}),
-          ...(p.workType ? { workType: p.workType } : {}),
-          ...(p.salaryMin != null ? { salary: p.salaryMax ? `${p.salaryMin}–${p.salaryMax}` : `${p.salaryMin} and above` } : {}),
-          ...(Array.isArray(p.mustHaves) && p.mustHaves.length ? { mustHaves: p.mustHaves.join(', ') } : {}),
-          ...(Array.isArray(p.dealbreakers) && p.dealbreakers.length ? { dealbreakers: p.dealbreakers.join(', ') } : {}),
-        });
-        if (typeof p.step === 'number') setPromptIndex(Math.min(p.step, PROMPTS.length));
+        const next = answersFromProfile(data.profile);
+        setAnswers(next);
+        saveGuestState({ profile: next });
+        if (typeof data.profile.step === 'number') setPromptIndex(Math.min(data.profile.step, PROMPTS.length));
       }
       push('agent', data.reply || data.message || 'Got it.');
-      if (/resume/i.test(data.reply || '')) setShowUpload(true);
+      if (data.intent === 'upload_resume' || /drop your resume|upload your resume/i.test(data.reply || '')) setShowUpload(true);
     } catch {
-      // Graceful fallback: keep the guided prompts going even if the API is down.
-      if (promptIndex + 1 < PROMPTS.length) {
-        push('agent', PROMPTS[promptIndex + 1].question);
-      } else {
-        push('agent', 'Thanks — I have everything I need. Head to the Jobs tab and I\'ll show you matched roles, or upload your resume so I can tailor your applications.');
-      }
+      push('agent', 'I could not reach the agent just now. Try that again in a moment.');
     } finally {
-      setPromptIndex((i) => Math.min(i + 1, PROMPTS.length));
       setBusy(false);
     }
   };
@@ -186,9 +178,12 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
               </div>
             ))}
             {busy && (
-              <div className="msg-wrap msg-wrap-agent">
+              <div className="msg-wrap msg-wrap-agent" aria-busy="true">
                 <span className="msg-label">Jobfinda AI agent</span>
-                <div className="msg msg-agent">Jobfinda is thinking…</div>
+                <div className="msg msg-agent typing-bubble" role="status">
+                  <span className="typing-dots" aria-hidden="true"><span /><span /><span /></span>
+                  <span className="sr-only">Jobfinda is typing</span>
+                </div>
               </div>
             )}
             <div ref={messagesEndRef} aria-hidden="true" />

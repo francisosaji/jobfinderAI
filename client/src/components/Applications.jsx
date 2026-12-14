@@ -59,7 +59,8 @@ export default function Applications() {
       <p className="muted">Every application Jobfinda AI has submitted for you — and one confirmation email per submitted job.</p>
 
       <div className="stats-strip" style={{ justifyContent: 'flex-start' }}>
-        <div className="stat"><strong>{submitted.length}</strong><span>Applications</span></div>
+        <div className="stat"><strong>{submitted.length}</strong><span>Submitted</span></div>
+        <div className="stat"><strong>{history.length - submitted.length}</strong><span>Tracking</span></div>
         <div className="stat"><strong>{totalCredits}</strong><span>Credits used</span></div>
         {interviewing > 0 && <div className="stat"><strong>{interviewing}</strong><span>Interviewing</span></div>}
         {offers > 0 && <div className="stat"><strong>{offers}</strong><span>Offers</span></div>}
@@ -71,10 +72,12 @@ export default function Applications() {
         <div className="error">{error}</div>
       ) : submitted.length === 0 ? (
         <div className="card" style={{ marginBottom: 24 }}>
-          <p style={{ marginBottom: 0 }}>No submitted applications yet</p>
+          <h2 style={{ marginTop: 0 }}>Submitted</h2>
+          <p style={{ marginBottom: 0 }}>0 submitted. Jobs you are only tracking are listed under Tracking below — they are not counted as applications.</p>
         </div>
       ) : (
         <div className="card" style={{ marginBottom: 24 }}>
+          <h2 style={{ marginTop: 0 }}>Submitted ({submitted.length})</h2>
           <div className="table-wrap stacked-table">
             <table>
               <thead>
@@ -103,15 +106,16 @@ export default function Applications() {
         </div>
       )}
 
-      <h2>Application tracker</h2>
+      <h2>Tracking ({history.filter((h) => h.status !== 'submitted').length})</h2>
+      <p className="small muted">Packets and jobs you are following that have not been submitted. This list is separate from the Submitted count above.</p>
       {loading ? (
         <p className="muted">Loading applications…</p>
-      ) : history.length === 0 ? (
+      ) : history.filter((h) => h.status !== 'submitted').length === 0 ? (
         <div className="card">
-          <p style={{ marginBottom: 0 }}>No applications yet. Head to the <strong>Jobs</strong> tab, pick a role and apply — it will show up here.</p>
+          <p style={{ marginBottom: 0 }}>Nothing in tracking. Prepared packets that are not submitted yet show up here.</p>
         </div>
       ) : (
-        history.map((a) => (
+        history.filter((a) => a.status !== 'submitted').map((a) => (
           <div key={a.id || `${a.jobId}-${a.createdAt}`} className="card" style={{ marginBottom: 12 }}>
             <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-start' }}>
               <div style={{ flex: '1 1 240px' }}>
