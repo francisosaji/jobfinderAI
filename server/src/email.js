@@ -89,7 +89,20 @@ async function sendEmail({ userId = null, to, subject, text, html, kind, refId =
     const transport = getTransporter();
     if (!transport) return { id, delivered: false, note: 'SMTP is not configured — recorded in the outbox only' };
     try {
-      const info = await transport.sendMail({ from: mailFrom(), to, subject, text, html });
+      // Retry only explicit temporary refusals or failures before connecting.
+      // A timeout after DATA could mean acceptance, so never replay it blindly.
+      let info;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          info = await transport.sendMail({ from: mailFrom(), to, subject, text, html });
+          break;
+        } catch (err) {
+          const transient = (err.responseCode >= 400 && err.responseCode < 500) ||
+            ['EAI_AGAIN', 'ECONNREFUSED'].includes(err.code);
+          if (kind !== 'application_submitted' || !transient || attempt >= 2) throw err;
+          await new Promise(resolve => setTimeout(resolve, 500 * 3 ** attempt));
+        }
+      }
       d.prepare(`UPDATE emails SET status='sent', provider_message_id=?, sent_at=? WHERE id=?`)
         .run(info.messageId || null, nowIso(), id);
       return { id, delivered: true, messageId: info.messageId };
