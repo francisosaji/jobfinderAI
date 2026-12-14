@@ -151,7 +151,10 @@ a board submission.
 ## Email
 
 Verification email at signup (link + 6-digit code, 24 hours). Welcome email
-after verification. Sign-in email only for a new browser or IP. Password
+after verification. Sign-in email only for a new browser family, operating
+system, or network prefix (IPv4 /24, IPv6 /64). The message shows the full
+visitor IP. Behind the local reverse proxy that IP is CF-Connecting-IP, so
+a changing Cloudflare edge address does not count as a new device. Password
 reset (link + code, 15 minutes), password changed, account closed, credits
 added, and exactly one email per completed application. Security mail is
 sent even when notification preferences are off. Without SMTP, emails go

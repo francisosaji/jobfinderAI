@@ -331,9 +331,9 @@ const TEMPLATES = {
     greeting: hi(name),
     paragraphs: [
       'Your Jobfinda AI account was closed, and its sessions were signed out. You will not be able to sign in with this account.',
-      'If you did not close it, reset your password from the forgot-password page if the account can still receive mail, or contact support at the address on jobfinda.app.',
+      'If you didn\'t close your account, contact support@jobfinda.app.',
     ],
-    cta: { href: `${publicBase()}/forgot-password`, label: 'Reset your password' },
+    cta: { href: 'mailto:support@jobfinda.app', label: 'Contact support' },
     why: 'You are receiving this because your Jobfinda AI account was closed. These alerts are always sent.',
   }),
   adminInvite: (role, token) => branded({
