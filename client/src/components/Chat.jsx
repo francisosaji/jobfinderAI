@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api, getGuestState, saveGuestState } from '../lib/api.js';
+import { sourceLabel, workTypeLabel } from '../lib/jobLabels.js';
 import BrandLogo from '../lib/logo.jsx';
 import { ArrowRightIcon, CheckIcon, CompassIcon, FileIcon, HistoryIcon, PaperclipIcon, PlayIcon, SearchIcon, SendIcon, SparkleIcon, UploadIcon } from '../lib/icons.jsx';
 
@@ -22,13 +23,26 @@ const PROMPTS = [
 
 const ACCEPTED = '.pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
+function money(n) {
+  return `$${Number(n).toLocaleString('en-US')}`;
+}
+
+function salaryLabel(job) {
+  if (job.salaryMin == null && job.salaryMax == null) return '';
+  if (job.salaryMin != null && job.salaryMax != null) return `${money(job.salaryMin)}–${money(job.salaryMax)}`;
+  if (job.salaryMin != null) return `${money(job.salaryMin)}+`;
+  return `up to ${money(job.salaryMax)}`;
+}
+
 /** Clean job title for chip labels: strip "find me… / get me… / I want…"
  * phrasing and generic words, so chips never read "Find me fresh find me
  * a job jobs". Returns null when there is no real title to show. */
 function cleanRoleTitle(raw) {
   let t = String(raw || '').trim().toLowerCase();
-  t = t.replace(/^(please\s+)?(find|get|search for|look for|looking for)\s+(me\s+)?(a\s+|an\s+|some\s+|fresh\s+|new\s+)?/, '');
+  t = t.replace(/^(please\s+)?(find|get|search for|look for|looking for|show me)\s+(me\s+)?(a\s+|an\s+|some\s+|fresh\s+|new\s+|the\s+)?/, '');
   t = t.replace(/^(i\s+want|i\s+need|i'?m\s+looking for|help me find)\s+(a\s+|an\s+|the\s+)?/, '');
+  t = t.replace(/\bapply\s+for\b/g, ' ');
+  t = t.replace(/\b(entry[-\s]?level|junior|mid[-\s]?level|middle[-\s]?level|middle|mid|senior|lead)\b/g, ' ');
   t = t.replace(/\s+(jobs?|positions?|roles?|work|vacancies)\s*$/, '');
   t = t.replace(/\s+/g, ' ').trim();
   const generic = new Set(['', 'a job', 'job', 'any job', 'anything', 'something', 'work', 'a', 'find', 'me']);
@@ -65,7 +79,7 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [messages, busy, showUpload]);
 
-  const push = (from, text) => setMessages((m) => [...m, { from, text, at: Date.now() }]);
+  const push = (from, text, extra) => setMessages((m) => [...m, { from, text, at: Date.now(), ...(extra || {}) }]);
 
   const answersFromProfile = (p) => ({
     ...(p.roleTitle ? { role: p.roleTitle } : {}),
@@ -93,7 +107,8 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
         saveGuestState({ profile: next });
         if (typeof data.profile.step === 'number') setPromptIndex(Math.min(data.profile.step, PROMPTS.length));
       }
-      push('agent', data.reply || data.message || 'Got it.');
+      const jobs = Array.isArray(data.jobs) ? data.jobs : [];
+      push('agent', data.reply || data.message || 'Got it.', jobs.length ? { jobs, jobsPage: data.jobsPage || null } : null);
       if (data.intent === 'upload_resume' || /drop your resume|upload your resume/i.test(data.reply || '')) setShowUpload(true);
     } catch {
       push('agent', 'I could not reach the agent just now. Try that again in a moment.');
@@ -175,14 +190,50 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
                   m.at ? <span className="msg-label msg-label-user"><span className="msg-time">{new Date(m.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span></span> : null
                 )}
                 <div className={`msg msg-${m.from}`}>{m.text}</div>
+                {m.jobs && m.jobs.length > 0 && (
+                  <div className="chat-jobs">
+                    {m.jobs.map((job) => {
+                      const pay = salaryLabel(job);
+                      const place = [job.location, workTypeLabel(job.workType)].filter(Boolean).join(' · ');
+                      return (
+                        <article key={`${job.id}-${job.listIndex || ''}`} className="chat-job">
+                          <strong className="chat-job-title">{job.listIndex ? `${job.listIndex}. ` : ''}{job.title}</strong>
+                          <div className="chat-job-meta">
+                            {job.company}{place ? ` · ${place}` : ''}
+                            {pay ? ` · ${pay}` : ''}
+                            {' · '}{sourceLabel(job.source)}
+                          </div>
+                          <div className="chat-job-actions">
+                            {job.url && (
+                              <a className="btn btn-outline btn-sm" href={job.url} target="_blank" rel="noopener noreferrer">View posting</a>
+                            )}
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              disabled={busy}
+                              onClick={() => sendText(`prepare application for job ${job.listIndex || 1}`)}
+                            >
+                              Prepare application
+                            </button>
+                          </div>
+                        </article>
+                      );
+                    })}
+                    {m.jobsPage?.hasMore && (
+                      <button type="button" className="btn btn-outline btn-sm" disabled={busy} onClick={() => sendText('show more')}>
+                        Show more
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             ))}
             {busy && (
               <div className="msg-wrap msg-wrap-agent" aria-busy="true">
                 <span className="msg-label">Jobfinda AI agent</span>
-                <div className="msg msg-agent typing-bubble" role="status">
+                <div className="msg msg-agent typing-bubble" role="status" aria-live="polite">
                   <span className="typing-dots" aria-hidden="true"><span /><span /><span /></span>
-                  <span className="sr-only">Jobfinda is typing</span>
+                  <span className="typing-label">Thinking…</span>
                 </div>
               </div>
             )}

@@ -20,9 +20,15 @@ scouts job boards, and applies live while the applicant watches.
 
 ## Features (rebuilt from the v34 spec)
 
-- **Agent chat** — question prompts: role, industry, experience, location, work
-  type, salary, must-haves, dealbreakers; guest progress carries into the
-  account on signup/login, nothing is lost.
+- **Agent chat** — understands a role in plain language (filler such as
+  “find me” / “apply for” is stripped; seniority is a filter), remembers the
+  last search for follow-ups, and lists jobs in the chat. Question prompts
+  still fill in anything the person hasn’t said. Guest progress carries into
+  the account on signup/login. Optional LLM: OpenAI-compatible tool calling
+  via `LLM_API_KEY` (alias `MODEL_API_KEY`), `OPENAI_API_KEY`, or
+  `XAI_API_KEY`. Meta Muse Spark: `LLM_BASE_URL=https://api.meta.ai/v1`,
+  `LLM_MODEL=muse-spark-1.3`. xAI defaults to `https://api.x.ai/v1` and
+  `grok-4`. With no key, the same rules reader answers. See `.env.example`.
 - **Resume** — upload PDF or Word (.doc/.docx) in chat and in Resume Studio;
   tailored resume; downloads are **PDF or Word (.docx) only**, never text.
 - **Job boards** — LinkedIn, Indeed, ZipRecruiter, Glassdoor, Monster,
