@@ -28,11 +28,11 @@ export default function ForgotPassword() {
       <Link to="/" className="back-link"><ArrowLeftIcon size={14} /> Back to home</Link>
       <div className="card">
         <h1>Forgot password</h1>
-        <p className="muted">Enter the email you signed up with and we&apos;ll email you a 6-digit reset code (valid 15 minutes).</p>
+        <p className="muted">Enter the email you signed up with. We&apos;ll email a reset link and a 6-digit code, both valid for 15 minutes.</p>
         {sent ? (
           <div className="success" role="status">
-            If an account exists for <strong>{email}</strong>, a 6-digit reset code is on its way.
-            Check your inbox (and spam folder), then enter the code on the reset page.
+            If an account exists for <strong>{email}</strong>, a reset link and a 6-digit code are on the way.
+            Check your inbox (and spam folder). The link opens the reset page, or you can enter the code yourself.
             <div style={{ marginTop: 12 }}>
               <Link to="/reset-password" className="btn btn-sm">Enter your reset code</Link>
             </div>

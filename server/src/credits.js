@@ -32,7 +32,7 @@ function addCredits(userId, amount, reason, refId = null, { email = true } = {})
   if (email) {
     const user = d.prepare('SELECT * FROM users WHERE id=?').get(userId);
     const t = TEMPLATES.creditsAdded(user.name, amount, balance);
-    sendEmail({ userId, to: user.email, subject: t.subject, text: t.text, kind: 'credits_added' }).catch(() => {});
+    sendEmail({ userId, to: user.email, subject: t.subject, text: t.text, html: t.html, kind: 'credits_added' }).catch(() => {});
     notify(d, userId, 'credits_added', `+${amount} credits`, `Your balance is now ${balance} credits.`);
   }
   return balance;

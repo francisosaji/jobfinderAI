@@ -40,7 +40,7 @@ export default function Signup({ onAuth }) {
       <Link to="/" className="back-link"><ArrowLeftIcon size={14} /> Back to home</Link>
       <div className="card">
         <h1>Sign up</h1>
-        <p className="muted">Create your account — anything you did as a guest carries over automatically.</p>
+        <p className="muted">Create your account — anything you did as a guest carries over automatically. We&apos;ll email you a link and a 6-digit code to verify your address. You can look around before you verify.</p>
         {error && <div className="error" role="alert">{error}</div>}
         <form onSubmit={submit}>
           <div className="field">
@@ -88,6 +88,9 @@ export default function Signup({ onAuth }) {
             </div>
           </div>
           <button type="submit" className="btn btn-block" disabled={busy}>{busy ? 'Creating account…' : 'Create account'}</button>
+          <p className="signup-consent">
+            By creating an account you agree to the <Link to="/terms">Terms of Service</Link> and <Link to="/privacy">Privacy Policy</Link>.
+          </p>
         </form>
         <div className="auth-links">
           <Link to="/forgot-password">Forgot password?</Link>

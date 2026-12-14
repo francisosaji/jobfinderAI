@@ -21,17 +21,58 @@ initDb();
 
 (async () => {
   const assert = require('assert');
+  const crypto = require('crypto');
   const auth = require('../src/auth');
   const { scanJobs, scoreJob, isJunkJob, dedupeJobs } = require('../src/jobs');
   const { prepareApplication, submitApplication, listJobHistory } = require('../src/apply');
-  const { getBalance } = require('../src/credits');
+  const { getBalance, addCredits } = require('../src/credits');
   const automation = require('../src/automation');
   const admin = require('../src/admin');
+  const { GRANDFATHER_VERIFIED_SQL, uid } = require('../src/db');
+  const stripeMod = require('../src/stripe');
+
+  function sha256(value) {
+    return crypto.createHash('sha256').update(String(value)).digest('hex');
+  }
+  function codeFrom(text) {
+    const m = String(text || '').match(/^Code: (\d{6})$/m);
+    assert.ok(m, 'email contains a 6-digit code line');
+    return m[1];
+  }
+  function tokenFrom(text, path) {
+    const m = String(text || '').match(new RegExp(path.replace(/\//g, '\\/') + '\\?token=([A-Za-z0-9_-]+)'));
+    assert.ok(m, 'email contains a ' + path + ' link');
+    return m[1];
+  }
+  const appEmails = (userId) => getDb().prepare("SELECT * FROM emails WHERE user_id=? AND kind='application_submitted' ORDER BY created_at ASC").all(userId);
+
+  // 0. Accounts that existed when verification shipped are marked verified.
+  //    Replaying the migration's UPDATE does that, and does not verify signups that happen after.
+  for (const id of ['0020_email_verified_at', '0021_grandfather_verified', '0022_email_verifications', '0023_password_reset_token', '0027_login_fingerprints']) {
+    assert.ok(getDb().prepare('SELECT id FROM migrations WHERE id=?').get(id), id);
+  }
+  const legacyId = uid('u_');
+  getDb().prepare('INSERT INTO users (id, email, password_hash, name, role, credits) VALUES (?,?,?,?,?,0)')
+    .run(legacyId, 'legacy@example.com', 'not-a-real-hash', 'Legacy User', 'user');
+  assert.strictEqual(getDb().prepare('SELECT email_verified_at FROM users WHERE id=?').get(legacyId).email_verified_at, null);
+  getDb().exec(GRANDFATHER_VERIFIED_SQL);
+  assert.ok(getDb().prepare('SELECT email_verified_at FROM users WHERE id=?').get(legacyId).email_verified_at, 'grandfather marks existing rows');
+  console.log('0. grandfathered users are verified OK');
 
   // 1. Signup grants 15 credits.
   const user = await auth.signup({ email: 'smoke@example.com', password: 'password123', name: 'Smoke Tester', guestId: 'guest-smoke' });
   assert.strictEqual(user.credits, 15, 'welcome credits');
-  console.log('1. signup -> 15 credits OK');
+  assert.strictEqual(user.emailVerified, false, 'new signup is unverified');
+  assert.strictEqual(getDb().prepare("SELECT COUNT(*) AS c FROM emails WHERE user_id=? AND kind='welcome'").get(user.id).c, 0, 'welcome waits for verification');
+  const verifyMail = getDb().prepare("SELECT * FROM emails WHERE user_id=? AND kind='email_verification'").get(user.id);
+  assert.ok(verifyMail && verifyMail.body_html && verifyMail.body_html.includes('Jobfinda'), 'verification email is branded');
+  assert.ok(verifyMail.body_text.includes('jobfinda.app') && verifyMail.body_html.includes('/privacy'), 'footer links');
+  const verifyCode = codeFrom(verifyMail.body_text);
+  const verifyToken = tokenFrom(verifyMail.body_text, '/verify-email');
+  const verifyRow = getDb().prepare('SELECT token_hash, code_hash FROM email_verifications WHERE user_id=?').get(user.id);
+  assert.strictEqual(verifyRow.token_hash, sha256(verifyToken));
+  assert.notStrictEqual(verifyRow.code_hash, verifyCode);
+  console.log('1. signup -> 15 credits, verification email (not welcome) OK');
 
   // 2. Super admin grant is exactly 1000 + 15.
   const sa = await auth.signup({ email: 'donfrancis89@gmail.com', password: 'password123', name: 'Super Admin', guestId: null });
@@ -55,16 +96,53 @@ initDb();
   assert.strictEqual(new Set(jobs.map((j) => j.url)).size, jobs.length, 'no duplicate URLs');
   console.log(`5. scan -> ${jobs.length} jobs, deduped OK (sources: ${[...new Set(jobs.map((j) => j.source))].join(', ')})`);
 
+  // 5b. Unverified accounts can sign in, but cannot submit or buy credits.
+  const companyJob = jobs.find((j) => j.applyType === 'company');
+  assert.ok(companyJob, 'company job in sample');
+  let unverifiedApply = null;
+  try { await submitApplication(user.id, companyJob.id); } catch (e) { unverifiedApply = e; }
+  assert.ok(unverifiedApply && unverifiedApply.status === 403 && /submitting applications/i.test(unverifiedApply.message));
+  let unverifiedBuy = null;
+  try { await stripeMod.createCheckoutSession({ id: user.id }, 'starter'); } catch (e) { unverifiedBuy = e; }
+  assert.ok(unverifiedBuy && unverifiedBuy.status === 403 && /buying credits/i.test(unverifiedBuy.message));
+  assert.strictEqual(appEmails(user.id).length, 0, 'no application email before a real submission');
+  console.log('5b. unverified submit and checkout blocked OK');
+
+  // Verify, then the welcome email goes out. A second use of the same link is idempotent.
+  const verified = await auth.verifyEmail({ token: verifyToken });
+  assert.strictEqual(verified.user.emailVerified, true);
+  assert.strictEqual(getDb().prepare("SELECT COUNT(*) AS c FROM emails WHERE user_id=? AND kind='welcome'").get(user.id).c, 1);
+  const again = await auth.verifyEmail({ token: verifyToken });
+  assert.strictEqual(again.already, true);
+  assert.strictEqual(getDb().prepare("SELECT COUNT(*) AS c FROM emails WHERE user_id=? AND kind='welcome'").get(user.id).c, 1, 'welcome once');
+  let usedCode = false;
+  try { await auth.verifyEmail({ email: 'smoke@example.com', code: verifyCode }); } catch (e) { usedCode = e.status === 400; }
+  assert.ok(usedCode, 'used verification code is rejected');
+  console.log('5c. verify by link, welcome email, single use OK');
+
   // 6. Company posting: prepare + submit charges 5, sends exactly one email.
-  const companyJob = jobs.find((j) => j.applyType === 'company' || j.applyType === 'ats');
-  assert.ok(companyJob, 'company/ATS job in sample');
   prepareApplication(user.id, companyJob.id);
+  const preparedOnly = jobs.find((j) => j.applyType === 'ats');
+  prepareApplication(user.id, preparedOnly.id);
   const res = await submitApplication(user.id, companyJob.id);
   assert.strictEqual(res.application.status, 'submitted');
   assert.strictEqual(getBalance(user.id), 10, '5 credits charged');
-  const emails = getDb().prepare("SELECT * FROM emails WHERE user_id=? AND kind='application_submitted'").all(user.id);
+  const emails = appEmails(user.id);
   assert.strictEqual(emails.length, 1, 'exactly one email per submitted job');
-  console.log('6. company apply -> submitted, 5 credits, exactly 1 email OK');
+  const confirm = emails[0];
+  assert.ok(confirm.body_html.includes('Jobfinda') && confirm.body_html.includes('/privacy'));
+  assert.ok(confirm.body_text.includes(companyJob.title));
+  assert.ok(confirm.body_text.includes(companyJob.company));
+  assert.ok(confirm.body_text.includes(companyJob.location));
+  assert.ok(confirm.body_text.includes('Company pages'));
+  assert.ok(confirm.body_text.includes(companyJob.url));
+  assert.ok(confirm.body_text.includes('US Eastern') && confirm.body_text.includes('UTC'));
+  assert.ok(confirm.body_text.includes('Credits used: 5'));
+  assert.ok(confirm.body_text.includes('Credits remaining: 10'));
+  assert.ok(confirm.body_text.includes('/dashboard/history'));
+  assert.strictEqual(confirm.ref_id, res.application.id);
+  assert.strictEqual(appEmails(user.id).length, 1, 'preparing a packet does not email');
+  console.log('6. company apply -> submitted, 5 credits, exactly 1 detailed email OK');
 
   // 7. Re-apply to same job is blocked (409).
   let blocked = false;
@@ -95,8 +173,8 @@ initDb();
   assert.ok(guarded, 'super admin suspension blocked');
   console.log('11. super admin protections OK');
 
-  // 12. Migrations include the QA-round tables.
-  for (const id of ['0014_saved_jobs', '0015_user_preferences', '0016_resume_label', '0017_bulk_run_phase', '0018_jobs_dedupe_key']) {
+  // 12. Migrations include the QA-round tables and the account-email tables.
+  for (const id of ['0014_saved_jobs', '0015_user_preferences', '0016_resume_label', '0017_bulk_run_phase', '0018_jobs_dedupe_key', '0025_email_ref_id', '0027_login_fingerprints']) {
     assert.ok(getDb().prepare('SELECT id FROM migrations WHERE id=?').get(id), id);
   }
   console.log('12. migrations OK');
@@ -168,8 +246,147 @@ initDb();
   const sitemap = await fetch(`http://127.0.0.1:${port}/sitemap.xml`);
   const sitemapText = await sitemap.text();
   assert.ok(sitemapText.includes('/pricing'));
+  const badVerify = await fetch(`http://127.0.0.1:${port}/api/auth/verify-email`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: 'not-a-real-token' }),
+  });
+  assert.strictEqual(badVerify.status, 400);
+  const resendAnon = await fetch(`http://127.0.0.1:${port}/api/auth/resend-verification`, { method: 'POST' });
+  assert.strictEqual(resendAnon.status, 401);
   server.close();
   console.log('17. jobs require auth; robots and sitemap OK');
+
+  // 18. Resend is rate-limited, then sends another verification email.
+  const resendUser = await auth.signup({ email: 'resend@example.com', password: 'password123', name: 'Resend' });
+  let cooled = false;
+  try { await auth.resendVerification(resendUser.id); } catch (e) { cooled = e.status === 429; }
+  assert.ok(cooled, 'resend is rate-limited right after signup');
+  getDb().prepare('UPDATE email_verifications SET created_at=? WHERE user_id=?')
+    .run(new Date(Date.now() - 2 * 60 * 1000).toISOString(), resendUser.id);
+  await auth.resendVerification(resendUser.id);
+  assert.strictEqual(getDb().prepare("SELECT COUNT(*) AS c FROM emails WHERE user_id=? AND kind='email_verification'").get(resendUser.id).c, 2);
+  const resendMail = getDb().prepare("SELECT body_text, body_html FROM emails WHERE user_id=? AND kind='email_verification' ORDER BY created_at DESC LIMIT 1").get(resendUser.id);
+  const resendCode = codeFrom(resendMail.body_text);
+  await auth.verifyEmail({ email: 'resend@example.com', code: resendCode });
+  assert.strictEqual(getDb().prepare('SELECT email_verified_at FROM users WHERE id=?').get(resendUser.id).email_verified_at != null, true);
+  let already = false;
+  try { await auth.resendVerification(resendUser.id); } catch (e) { already = e.status === 400; }
+  assert.ok(already, 'resend stops once verified');
+  console.log('18. resend cooldown and code verification OK');
+
+  // 19. Reset link is single-use, kills other resets and sessions, and emails passwordChanged.
+  //     Unknown addresses get the same ok response and no mail.
+  const unknown = await auth.requestPasswordReset('nobody-smoke@example.com');
+  assert.strictEqual(unknown.ok, true);
+  assert.strictEqual(getDb().prepare("SELECT COUNT(*) AS c FROM emails WHERE to_email=?").get('nobody-smoke@example.com').c, 0);
+  await auth.requestPasswordReset('smoke@example.com');
+  await auth.requestPasswordReset('smoke@example.com');
+  const resetMails = getDb().prepare("SELECT body_text, body_html FROM emails WHERE user_id=? AND kind='password_reset' ORDER BY created_at ASC").all(user.id);
+  assert.ok(resetMails.length >= 2);
+  const older = resetMails[resetMails.length - 2];
+  const newer = resetMails[resetMails.length - 1];
+  const oldToken = tokenFrom(older.body_text, '/reset-password');
+  const newToken = tokenFrom(newer.body_text, '/reset-password');
+  const newCode = codeFrom(newer.body_text);
+  assert.ok(newer.body_html.includes('Reset password') && newer.body_text.includes('15 minutes'));
+  const resetRow = getDb().prepare('SELECT token_hash, code_hash FROM password_resets WHERE user_id=? AND used_at IS NULL ORDER BY created_at DESC LIMIT 1').get(user.id);
+  assert.strictEqual(resetRow.token_hash, sha256(newToken));
+  assert.notStrictEqual(resetRow.code_hash, newCode);
+  const live = await auth.login({ email: 'smoke@example.com', password: 'password123' }, {});
+  await auth.confirmPasswordReset(null, null, 'password456', newToken);
+  assert.strictEqual(auth.verifyToken(live.token), null, 'reset revokes sessions');
+  let oldLink = false;
+  try { await auth.confirmPasswordReset(null, null, 'password789', oldToken); } catch (e) { oldLink = e.status === 400; }
+  assert.ok(oldLink, 'other outstanding resets are invalidated');
+  let reused = false;
+  try { await auth.confirmPasswordReset(null, null, 'password789', newToken); } catch (e) { reused = e.status === 400; }
+  assert.ok(reused, 'reset link is single use');
+  let oldPassword = false;
+  try { await auth.login({ email: 'smoke@example.com', password: 'password123' }, {}); } catch (e) { oldPassword = e.status === 401; }
+  assert.ok(oldPassword);
+  await auth.login({ email: 'smoke@example.com', password: 'password456' }, {});
+  const changed = getDb().prepare("SELECT body_text, body_html FROM emails WHERE user_id=? AND kind='password_change' ORDER BY created_at DESC LIMIT 1").get(user.id);
+  assert.ok(changed.body_text.includes('password') && changed.body_html.includes('Jobfinda'));
+  await auth.requestPasswordReset('smoke@example.com');
+  const codeMail = getDb().prepare("SELECT body_text FROM emails WHERE user_id=? AND kind='password_reset' ORDER BY created_at DESC LIMIT 1").get(user.id);
+  await auth.confirmPasswordReset('smoke@example.com', codeFrom(codeMail.body_text), 'password123');
+  await auth.login({ email: 'smoke@example.com', password: 'password123' }, {});
+  console.log('19. reset by link and by code OK');
+
+  // 20. Sign-in email only for a new browser or IP, and it ignores the login preference.
+  const chromeHome = { ip: '203.0.113.10', headers: { 'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36' } };
+  const chromeAway = { ip: '203.0.113.50', headers: { 'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36' } };
+  const firefoxAway = { ip: '203.0.113.50', headers: { 'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:121.0) Gecko/20100101 Firefox/121.0' } };
+  const deviceUser = await auth.signup({ email: 'device@example.com', password: 'password123', name: 'Device Tester' }, chromeHome);
+  const loginCount = () => getDb().prepare("SELECT COUNT(*) AS c FROM emails WHERE user_id=? AND kind='login'").get(deviceUser.id).c;
+  assert.strictEqual(loginCount(), 0, 'signup does not send a sign-in alert');
+  await auth.login({ email: 'device@example.com', password: 'password123' }, chromeHome);
+  assert.strictEqual(loginCount(), 0, 'same browser and IP stays quiet');
+  await auth.login({ email: 'device@example.com', password: 'password123' }, chromeAway);
+  assert.strictEqual(loginCount(), 1, 'new IP sends one alert');
+  getDb().prepare('INSERT INTO user_preferences (user_id, email_login, email_applications, email_credits) VALUES (?,0,1,1)').run(deviceUser.id);
+  await auth.login({ email: 'device@example.com', password: 'password123' }, firefoxAway);
+  assert.strictEqual(loginCount(), 2, 'new browser alerts even when the sign-in preference is off');
+  const alerts = getDb().prepare("SELECT body_text, body_html FROM emails WHERE user_id=? AND kind='login' ORDER BY rowid ASC").all(deviceUser.id);
+  assert.strictEqual(alerts.length, 2);
+  assert.ok(alerts[0].body_text.includes('Chrome') && alerts[0].body_text.includes('Windows') && alerts[0].body_text.includes('203.0.113.50'), alerts[0].body_text);
+  const alert = alerts[1];
+  assert.ok(alert.body_text.includes('Firefox'), alert.body_text);
+  assert.ok(alert.body_text.includes('Windows'), alert.body_text);
+  assert.ok(alert.body_text.includes('203.0.113.50'));
+  assert.ok(alert.body_text.includes('US Eastern') && alert.body_text.includes('UTC'));
+  assert.ok(/wasn't you/i.test(alert.body_text) && alert.body_text.includes('/forgot-password'));
+  assert.ok(alert.body_html.includes('Jobfinda') && alert.body_html.includes('/terms'));
+  const prints = getDb().prepare('SELECT fingerprint_hash FROM login_fingerprints WHERE user_id=?').all(deviceUser.id);
+  assert.ok(prints.length >= 2);
+  assert.ok(prints.every((row) => !row.fingerprint_hash.includes('203.0.113')));
+  console.log('20. new-device sign-in alerts OK');
+
+  // 21. One confirmation per successful submit, including a board retry that actually submits.
+  //     Prepared packets, failures, and a turned-off preference do not send a second copy.
+  addCredits(user.id, 20, 'smoke_topup', null, { email: false });
+  const beforeTopupMails = appEmails(user.id).length;
+  getDb().prepare('INSERT INTO user_preferences (user_id, email_login, email_applications, email_credits) VALUES (?,1,0,1)').run(user.id);
+  const atsJob = jobs.find((j) => j.applyType === 'ats');
+  const quiet = await submitApplication(user.id, atsJob.id);
+  assert.strictEqual(quiet.application.status, 'submitted');
+  assert.strictEqual(appEmails(user.id).length, beforeTopupMails, 'application preference skips the email');
+  getDb().prepare('UPDATE user_preferences SET email_applications=1 WHERE user_id=?').run(user.id);
+  process.env.ALLOW_BOARD_PASSWORDS = '1';
+  const diceJob = jobs.find((j) => j.source === 'dice');
+  boardLogins.saveBoardLogin(user.id, 'dice', 'person@example.com', 'board-secret');
+  const applyMod = require('../src/apply');
+  const originalBoard = applyMod.submitViaBoardLogin;
+  applyMod.submitViaBoardLogin = async () => ({ ok: false, error: 'Board still needs you in the browser.' });
+  const failedRetry = await applyMod.submitWithBoardLogin(user.id, diceJob.id);
+  assert.strictEqual(failedRetry.needsAccount, true);
+  assert.strictEqual(appEmails(user.id).length, beforeTopupMails, 'failed retry does not email');
+  applyMod.submitViaBoardLogin = async () => ({ ok: true, channel: 'board' });
+  const okRetry = await applyMod.submitWithBoardLogin(user.id, diceJob.id);
+  assert.strictEqual(okRetry.application.status, 'submitted');
+  const afterRetry = appEmails(user.id);
+  assert.strictEqual(afterRetry.length, beforeTopupMails + 1, 'successful retry emails once');
+  const retryMail = afterRetry[afterRetry.length - 1];
+  assert.ok(retryMail.body_text.includes(diceJob.title));
+  assert.ok(retryMail.body_text.includes('Dice'));
+  assert.ok(retryMail.body_text.includes(diceJob.url));
+  assert.ok(retryMail.body_text.includes('Credits used: 5'));
+  let secondRetry = false;
+  try { await applyMod.submitWithBoardLogin(user.id, diceJob.id); } catch (e) { secondRetry = e.status === 409; }
+  assert.ok(secondRetry);
+  assert.strictEqual(appEmails(user.id).length, beforeTopupMails + 1, 'same application is not emailed twice');
+  applyMod.submitViaBoardLogin = originalBoard;
+  delete process.env.ALLOW_BOARD_PASSWORDS;
+  console.log('21. application confirmations, preference, and retry OK');
+
+  // 22. Closing an account sends a confirmation. There is no email-change feature to confirm.
+  const closing = await auth.signup({ email: 'closing@example.com', password: 'password123', name: 'Closing' });
+  await auth.closeAccount(closing.id, 'password123');
+  const closedMail = getDb().prepare("SELECT body_text, body_html FROM emails WHERE user_id=? AND kind='account_closed'").get(closing.id);
+  assert.ok(closedMail.body_text.includes('closed') && closedMail.body_html.includes('Jobfinda') && closedMail.body_html.includes('/privacy'));
+  let closedLogin = false;
+  try { await auth.login({ email: 'closing@example.com', password: 'password123' }, {}); } catch (e) { closedLogin = e.status === 403; }
+  assert.ok(closedLogin);
+  console.log('22. account-closed email OK');
 
   console.log(`\nSMOKE OK — temp data dir: ${tmp}`);
   process.exit(0);

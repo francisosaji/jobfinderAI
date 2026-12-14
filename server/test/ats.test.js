@@ -279,6 +279,12 @@ test('credits are charged only after a confirmed submit, and a second submit is 
       'Protect production systems.', JSON.stringify(raw),
     );
   }
+  insert('job-gate', { atsType: 'greenhouse', canAutoSubmit: true, applyUrl: 'https://job-boards.greenhouse.io/examplesecurity/jobs/job-gate', atsQuestions: [], boardToken: 'examplesecurity', atsJobId: 'job-gate' });
+  let unverified;
+  try { await submitApplication(user.id, 'job-gate'); } catch (err) { unverified = err; }
+  assert.strictEqual(unverified && unverified.status, 403);
+  assert.strictEqual(getBalance(user.id), 15);
+  d.prepare('UPDATE users SET email_verified_at=? WHERE id=?').run(new Date().toISOString(), user.id);
   let calls = 0;
   setBrowserSubmitter(async () => {
     calls += 1;

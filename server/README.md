@@ -69,8 +69,10 @@ server-side session; 12h idle expiry; explicit logout revokes).
 | POST | `/api/auth/signup` | `{email, password, name?, guestId?}` → 15 credits; guest data adopted |
 | POST | `/api/auth/login` | `{email, password, guestId?}` |
 | POST | `/api/auth/logout` | Revokes this session |
-| POST | `/api/auth/forgot-password` | Sends 6-digit code, valid 15 min |
-| POST | `/api/auth/reset-password` | `{email, code, newPassword}` |
+| POST | `/api/auth/forgot-password` | Non-enumerating. Sends a 15-minute reset link and 6-digit code |
+| POST | `/api/auth/reset-password` | `{token, newPassword}` or `{email, code, newPassword}` |
+| POST | `/api/auth/verify-email` | `{token}` or `{email, code}`. Link and code expire in 24 hours |
+| POST | `/api/auth/resend-verification` | Authed. Rate-limited; sends a new verification email |
 | POST | `/api/auth/change-password` | Authed |
 | POST | `/api/auth/close-account` | Authed, password check |
 | GET | `/api/auth/me` | Authed |
@@ -148,9 +150,12 @@ a board submission.
 
 ## Email
 
-Notifications: signup, login, credits added, password change, exactly one
-email per completed application. Without SMTP, emails go to the `emails`
-outbox table only.
+Verification email at signup (link + 6-digit code, 24 hours). Welcome email
+after verification. Sign-in email only for a new browser or IP. Password
+reset (link + code, 15 minutes), password changed, account closed, credits
+added, and exactly one email per completed application. Security mail is
+sent even when notification preferences are off. Without SMTP, emails go
+to the `emails` outbox table only. `EMAIL_MODE=test` forces that path.
 
 ## Admin
 

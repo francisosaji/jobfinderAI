@@ -54,6 +54,8 @@ app.post('/api/auth/login', authLimiter);
 app.post('/api/auth/signup', authLimiter);
 app.post('/api/auth/forgot-password', authLimiter);
 app.post('/api/auth/reset-password', authLimiter);
+app.post('/api/auth/verify-email', authLimiter);
+app.post('/api/auth/resend-verification', authLimiter);
 
 app.use('/api', routes);
 

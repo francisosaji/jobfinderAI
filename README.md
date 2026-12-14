@@ -52,9 +52,11 @@ scouts job boards, and applies live while the applicant watches.
 - **Credits** — 15 free on signup, **5 per application**. Top-up packs
   (placeholders — real prices not set yet): Starter 50 / $19, Pro 150 / $49,
   Max 400 / $99, via Stripe Checkout in **test mode**.
-- **Email notifications** — signup, login, credits added, password change, and
-  exactly **one email per completed application**. With no SMTP configured,
-  emails are recorded in the local outbox (test mode) and never claimed delivered.
+- **Email notifications** — verification at signup (welcome after verify),
+  new-device sign-in, credits added, password reset and password change,
+  account closed, and exactly **one email per completed application**.
+  With no SMTP configured, emails are recorded in the local outbox (test
+  mode) and never claimed delivered.
 - **Admin** — two levels, Admin and Super Admin. Super Admin is
   `donfrancis89@gmail.com` (seeded with the 1,000-credit grant: 1,015 with
   welcome credits, exactly once). Super Admin can invite/manage admins, manually
