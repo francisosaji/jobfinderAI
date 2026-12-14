@@ -14,9 +14,10 @@
 const { getDb, nowIso } = require('./db');
 const { scanJobs, serializeJob } = require('./jobs');
 const { selectWithRelaxation, dedupeLoose } = require('./searchExpand');
-const { tidyAgentReply, preferStructuredReply } = require('./replyFormat');
+const { tidyAgentReply, preferStructuredReply, stripCredits } = require('./replyFormat');
 const { completeChat, llmEnabled, messageText } = require('./llm');
-const { prepareApplication, getApplication } = require('./apply');
+const { prepareApplicationAsync, getApplication } = require('./apply');
+const { takePendingAnswer, saveAnswer } = require('./ats/answers');
 const { getBalance } = require('./credits');
 const { tailorResume } = require('./resume');
 const {
@@ -41,7 +42,7 @@ const TOOLS = [
     type: 'function',
     function: {
       name: 'search_jobs',
-      description: 'Search US job boards. Pass the role keywords only — not filler like "find me" or "apply for". Put seniority in the seniority argument.',
+      description: 'Search US job boards, including Greenhouse, Lever, and Ashby company sites. Pass the role keywords only — not filler like "find me" or "apply for". Put seniority in the seniority argument. Prefer jobs with canAutoSubmit when several matches are similar.',
       parameters: {
         type: 'object',
         properties: {
@@ -252,19 +253,41 @@ function clarifyReply(seed) {
   ]);
 }
 
-function searchReply({ query, seniority, workType, location, salaryMin, shown, total, relaxed = [] }) {
-  const level = seniority ? `${seniorityLabel(seniority)} ` : '';
-  const bits = [];
-  if (workType && workType !== 'any') bits.push(workType === 'onsite' ? 'on-site' : workType);
-  if (location && !/^remote$/i.test(location)) bits.push(location);
-  if (salaryMin) bits.push(`${money(salaryMin)}+`);
-  const target = `${level}${query || 'jobs'}${bits.length ? ` (${bits.join(', ')})` : ''}`;
-  const widened = relaxed.length ? `\n\nI widened this search: ${relaxed.join('; ')}.` : '';
-  if (!total) {
-    return `I searched for ${target} and didn’t find postings.${widened}\n\nTry a broader title, or say “any level” if seniority filtered them out.`;
+function payShort(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v) || v <= 0) return '';
+  if (v >= 1000) return `$${Math.round(v / 1000)}k`;
+  return money(v);
+}
+
+function bestFitIndexes(jobs) {
+  if (!jobs || jobs.length < 3) return [];
+  const [first, second, third] = jobs;
+  if (first.matchScore == null || third.matchScore == null) return [];
+  const picks = [];
+  if (first.matchScore >= third.matchScore + 10) picks.push(first.listIndex || 1);
+  if (second && second.matchScore != null && second.matchScore >= third.matchScore + 10 && first.matchScore - second.matchScore <= 12) {
+    picks.push(second.listIndex || 2);
   }
-  const more = total > shown ? `\n\nSay “show more” for the rest (${total} total).` : '';
-  return `Here ${shown === 1 ? 'is' : 'are'} ${shown} match${shown === 1 ? '' : 'es'} for ${target}.${widened}${more}`;
+  return picks;
+}
+
+function searchReply({ query, seniority, workType, salaryMin, shown, total, relaxed = [], best = [] }) {
+  const level = seniority ? `${seniorityLabel(seniority)} ` : '';
+  const where = workType === 'remote' ? 'remote ' : (workType && workType !== 'any' ? `${workType === 'onsite' ? 'on-site ' : `${workType} `}` : '');
+  const pay = salaryMin ? ` at ${payShort(salaryMin)}+` : '';
+  const label = `${level}${query || 'matching'}`.trim();
+  if (!total) {
+    const note = relaxed.length ? ` I already widened it (${relaxed.join('; ')}).` : '';
+    return `No ${where}${label} roles${pay} turned up.${note}\nTry a broader title, or say “any level” if seniority filtered them out.`;
+  }
+  let line = `Found ${total} ${where}${label} role${total === 1 ? '' : 's'}${pay}.`;
+  if (best.length === 1) line += ` #${best[0]} fits best.`;
+  else if (best.length > 1) line += ` ${best.map((n) => `#${n}`).join(' and ')} fit best.`;
+  const notes = [];
+  if (relaxed.length) notes.push(`Widened: ${relaxed.join('; ')}.`);
+  if (total > shown) notes.push('Say “show more” for the rest.');
+  return notes.length ? `${line}\n${notes.join(' ')}` : line;
 }
 
 function parseAnswer(key, text) {
@@ -436,13 +459,17 @@ async function runSearch(ctx, slots) {
   thread.page = 0;
   const page = slicePage(view, 0);
   let reply = searchReply({
-    query, seniority, workType, location, salaryMin, shown: page.items.length, total: view.length, relaxed: selected.relaxed,
+    query, seniority, workType, location, salaryMin,
+    shown: page.items.length, total: view.length, relaxed: selected.relaxed, best: bestFitIndexes(page.items),
   });
   if (!view.length && found.length && seniority) {
     reply += `\n\n${found.length} posting${found.length === 1 ? '' : 's'} came back, but the titles didn’t match ${seniorityLabel(seniority)}. Say “any level” to see them.`;
   }
   const updated = reloadProfile(profile.id);
   state.step = skipAnswered(updated, state.step || 0, state);
+  if (page.items.some((job) => job.canAutoSubmit)) {
+    reply += ' Jobs marked Auto-apply can be submitted on the company site after you approve.';
+  }
   return { reply, intent: 'search', done: true, jobs: page.items, jobsPage: page.meta };
 }
 
@@ -564,7 +591,7 @@ function runRefine(ctx, slots) {
   return { reply, intent: 'refine', done: true, jobs: page.items, jobsPage: page.meta };
 }
 
-function runPrepare(ctx, slots) {
+async function runPrepare(ctx, slots) {
   const thread = threadOf(ctx.state);
   const jobs = viewJobs(thread);
   if (!ctx.userId) {
@@ -594,26 +621,37 @@ function runPrepare(ctx, slots) {
       skipped.push(`${job.title} at ${job.company} (already submitted)`);
       continue;
     }
+    let unknown = [];
     try {
-      prepareApplication(ctx.userId, job.id, 'manual');
-      ready.push(job);
+      const prepared = await prepareApplicationAsync(ctx.userId, job.id, 'manual');
+      unknown = prepared.unknownQuestions || [];
+      ready.push({ ...job, unknownQuestions: unknown, canAutoSubmit: job.canAutoSubmit });
     } catch (err) {
       skipped.push(`${job.title}: ${err.message || 'could not prepare'}`);
     }
   }
   const shown = ready.map((job, i) => ({ ...job, listIndex: job.listIndex || i + 1 }));
+  const pending = ready.flatMap((job) => (job.unknownQuestions || []).map((q) => ({ ...q, jobId: job.id })));
+  if (pending.length) {
+    ctx.state.pendingAts = { questions: pending, index: 0 };
+  }
   let reply;
   if (ready.length) {
     const names = ready.map((j) => `${j.title} at ${j.company}`).join('; ');
+    const auto = ready.filter((j) => j.canAutoSubmit).length;
     reply = `I prepared ${ready.length} application packet${ready.length === 1 ? '' : 's'} for your review: ${names}. Nothing has been submitted and no credits were charged. Approve them from the Jobs tab when you want them sent. Each submission uses 5 credits, and I won’t apply to a job that’s already submitted.`;
+    if (auto) reply += ` ${auto} of these can be submitted directly on the company site after you approve.`;
+    const clickOnly = ready.length - auto;
+    if (clickOnly && ready.some((j) => j.atsType)) reply += ' The others are ready and need your click on the company form.';
   } else {
     reply = 'I didn’t prepare a new packet.';
   }
+  if (pending.length) reply += ` ${pending[0].prompt || `I still need your answer to “${pending[0].label}”.`} I won’t guess on that.`;
   if (skipped.length) reply += ` Skipped: ${skipped.join('; ')}.`;
   return {
     reply, intent: 'prepare_applications', done: true, jobs: shown,
     jobsPage: shown.length ? { offset: 0, limit: shown.length, total: jobs.length, hasMore: false } : null,
-    tool: { prepared: ready.length, skipped, submitted: false, creditsCharged: 0 },
+    tool: { prepared: ready.length, skipped, submitted: false, creditsCharged: 0, unknownQuestions: pending.map((q) => q.label) },
   };
 }
 
@@ -626,12 +664,14 @@ function runStatus(ctx) {
   }
   const rows = getDb().prepare('SELECT status FROM applications WHERE user_id=?').all(ctx.userId);
   const submitted = rows.filter((r) => r.status === 'submitted').length;
+  const needsClick = rows.filter((r) => r.status === 'needs_click').length;
   const tracking = rows.length - submitted;
-  const reply = pick(String(submitted) + tracking, [
+  let reply = pick(String(submitted) + tracking, [
     `You have ${submitted} submitted application${submitted === 1 ? '' : 's'} and ${tracking} still in tracking. Submitted means it was actually sent. Open Job History to review them.`,
     `${submitted} sent, ${tracking} still in tracking. I only count a job as submitted after you approve it, and I won’t send the same one twice.`,
   ]);
-  return { reply, intent: 'applications', done: true, tool: { submitted, tracking } };
+  if (needsClick) reply += ` ${needsClick} ${needsClick === 1 ? 'is' : 'are'} ready and need your click — the packet and apply link are in Job History, and no credits were charged.`;
+  return { reply, intent: 'applications', done: true, tool: { submitted, tracking, needsClick } };
 }
 
 function runTailor(ctx, slots) {
@@ -844,7 +884,7 @@ function compactJob(job) {
   return {
     index: job.listIndex, id: job.id, title: job.title, company: job.company,
     location: job.location, workType: job.workType, salaryMin: job.salaryMin, salaryMax: job.salaryMax,
-    source: job.source, url: job.url,
+    source: job.source, url: job.url, atsType: job.atsType || null, canAutoSubmit: job.canAutoSubmit === true,
   };
 }
 
@@ -856,9 +896,10 @@ function systemPrompt(profile, resume, thread) {
   return [
     'You are the Jobfinda AI job-search assistant for people looking in the United States.',
     'Use the tools to search, list results, explain one job, tailor a resume, prepare applications, or check status.',
-    'After a tool returns, write a short intro of one or two sentences. The chat already renders job cards (title, company, location, salary, source, Apply and Details). Do not paste titles, companies, salaries, numbered job lists, or a “Want me to” menu into the reply. Do not invent job listings.',
-    'Use real newlines between sentences. **Bold** and lists are fine, but every ** must have a closing **. Do not repeat the same offer on later turns.',
-    'Never submit an application. prepare_applications only builds a packet for the user to approve. Never apply twice. Credits are 5 per approved submission, 15 free at signup. Prices are US dollars via Stripe, not any other currency.',
+    'When a tool returns jobs, the screen already shows job cards. Reply with one short sentence, for example "Found 3 remote IT security roles at $70k+." You may add which card numbers fit best. Do not repeat titles, companies, locations, salaries, or a numbered list. Do not add a menu of options. Quick-action chips cover next steps. Do not invent job listings.',
+    'Do not mention credits, prices, or packs unless the user asked about cost or credits. Use real newlines. Every ** must have a closing **.',
+    'Never submit an application. prepare_applications only builds a packet for the user to approve. Never apply twice.',
+    'Greenhouse, Lever, and Ashby jobs may be auto-submitted after approval when the server allows it. Workday always needs the user to click. Never invent answers to work authorization, sponsorship, or other legal questions — ask the user.',
     'If the user is following up (“show them”, “the first one”, “only remote”, “job 3”), use the last results instead of starting a new keyword search. A bare number is never a search query.',
     'Search with related titles when the exact title is thin (cybersecurity includes security analyst, information security, SOC analyst, security engineer, GRC, IAM, cloud security, and penetration tester; IT includes system administrator, network admin, IT support, and help desk). Keep postings that do not list a salary, and say so. Do not drop a search to 0 if a wider pass still has matches.',
     `Profile: ${JSON.stringify(publicProfile(profile))}`,
@@ -924,7 +965,9 @@ async function runLlmTurn(ctx) {
       // failure; if we still have no words, drop the turn so the rules
       // reader answers instead of showing a blank.
       if (!text) return last ? last : null;
-      text = preferStructuredReply(text, last);
+      const cardIntent = last && (last.intent === 'search' || last.intent === 'show_results' || last.intent === 'refine');
+      if (cardIntent && last.reply) text = last.reply;
+      else text = preferStructuredReply(text, last);
       if (last && last.intent === 'prepare_applications' && !/approve|not submitted|nothing has been submitted|has not been submitted/i.test(text)) {
         text += '\n\nNothing has been submitted — approve the packet before I send it.';
       }
@@ -973,6 +1016,24 @@ async function chatTurn({ userId = null, guestId = null, message }) {
   const state = JSON.parse(profile.chat_state || '{}');
   threadOf(state);
   const ctx = { userId, guestId, message, profile, state };
+  const pendingQ = takePendingAnswer(state, message);
+  if (pendingQ && userId) {
+    saveAnswer(userId, pendingQ.key, String(message || '').trim());
+    const questions = state.pendingAts.questions;
+    const next = (state.pendingAts.index || 0) + 1;
+    let reply;
+    if (next < questions.length) {
+      state.pendingAts.index = next;
+      const q = questions[next];
+      reply = `Saved. ${q.prompt || `Next question: ${q.label}`}`;
+    } else {
+      state.pendingAts = null;
+      reply = `Saved your answer to “${pendingQ.label}”. I still won’t submit until you approve. Say “prepare application” again and I’ll use what you just told me.`;
+    }
+    pushHistory(state, message, reply);
+    saveState(profile.id, state);
+    return { reply, done: true, intent: 'ats_answer', jobs: [], profile: publicProfile(reloadProfile(profile.id)) };
+  }
   let result = null;
   if (llmEnabled()) {
     try {
@@ -991,7 +1052,9 @@ async function chatTurn({ userId = null, guestId = null, message }) {
   saveState(profile.id, state);
   const fresh = reloadProfile(profile.id);
   return {
-    reply: tidyAgentReply(result.reply),
+    reply: (result.intent === 'search' || result.intent === 'show_results' || result.intent === 'refine')
+      ? stripCredits(tidyAgentReply(result.reply), result.intent)
+      : tidyAgentReply(result.reply),
     done: !!result.done,
     intent: result.intent || 'chat',
     jobs: result.jobs || [],

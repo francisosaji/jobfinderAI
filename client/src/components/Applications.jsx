@@ -13,6 +13,7 @@ const STAGES = ['Ready', 'Applied', 'Interviewing', 'Offer', 'Rejected'];
 function statusLabel(a) {
   if (a.status === 'submitted') return 'Applied';
   if (a.status === 'needs_account') return 'Needs your account';
+  if (a.status === 'needs_click') return 'Ready — needs your click';
   if (a.status === 'in_review') return 'Ready';
   if (a.status === 'failed') return 'Failed';
   if (a.status === 'cancelled') return 'Cancelled';
@@ -128,6 +129,8 @@ export default function Applications() {
                   {a.submittedAt ? `Submitted ${new Date(a.submittedAt).toLocaleDateString()}` : `Updated ${a.createdAt ? new Date(a.createdAt).toLocaleDateString() : '—'}`}
                   {' · '}{a.creditsCharged ?? a.creditsUsed ?? a.credits ?? 0} credits used
                 </p>
+                {a.status === 'needs_click' && a.failureReason && <p className="small" style={{ margin: '8px 0 0' }}>{a.failureReason}</p>}
+                {a.packet?.confirmation?.text && <p className="small" style={{ margin: '8px 0 0' }}>Confirmation: {a.packet.confirmation.text}</p>}
               </div>
               <div className="field" style={{ marginBottom: 0 }}>
                 <label htmlFor={`stage-${a.id}`} className="small">Status</label>
@@ -149,9 +152,9 @@ export default function Applications() {
                 {openCover[a.id] && <p className="small" style={{ whiteSpace: 'pre-wrap', marginTop: 8 }}>{a.coverLetter}</p>}
               </div>
             )}
-            {a.job?.url && (
+            {(a.packet?.applyUrl || a.job?.url) && (
               <p className="small" style={{ margin: '10px 0 0' }}>
-                <a href={a.job.url} target="_blank" rel="noreferrer">Reopen posting <ExternalIcon size={14} /></a>
+                <a href={a.packet?.applyUrl || a.job.url} target="_blank" rel="noreferrer">{a.status === 'needs_click' ? 'Open application form' : 'Reopen posting'} <ExternalIcon size={14} /></a>
               </p>
             )}
           </div>

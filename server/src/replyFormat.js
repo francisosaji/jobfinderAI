@@ -27,6 +27,14 @@ function tidyAgentReply(text) {
   return closeUnbalancedBold(s);
 }
 
+function stripCredits(text, intent) {
+  if (intent === 'credits') return String(text || '');
+  return String(text || '')
+    .replace(/[^\n]*\b(\d+\s+credits?|credit packs?|starter pack|\$19\b|\$49\b|\$99\b)\b[^\n]*/gi, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 function replyLooksJammed(text) {
   const s = String(text || '');
   if (!s.trim()) return false;
@@ -38,17 +46,20 @@ function replyLooksJammed(text) {
   return false;
 }
 
-/** Prefer the short tool reply when the model crammed listings into prose. */
+/** Job cards already list the postings. The bubble stays a one-line intro. */
 function preferStructuredReply(modelText, toolResult) {
   const fallback = toolResult && toolResult.reply ? String(toolResult.reply) : '';
   const hasJobs = !!(toolResult && Array.isArray(toolResult.jobs) && toolResult.jobs.length);
-  if (hasJobs && fallback && replyLooksJammed(modelText)) return tidyAgentReply(fallback);
-  return tidyAgentReply(modelText || fallback);
+  const intent = toolResult && toolResult.intent;
+  const cards = hasJobs && fallback && (!intent || intent === 'search' || intent === 'show_results' || intent === 'refine');
+  if (cards || (hasJobs && fallback && replyLooksJammed(modelText))) return tidyAgentReply(fallback);
+  return tidyAgentReply(stripCredits(modelText || fallback, intent));
 }
 
 module.exports = {
   closeUnbalancedBold,
   tidyAgentReply,
+  stripCredits,
   replyLooksJammed,
   preferStructuredReply,
 };

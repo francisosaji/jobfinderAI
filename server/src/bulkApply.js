@@ -24,7 +24,7 @@
  * instant, and without it the steps would flash past too fast to see.
  */
 const { getDb, uid, nowIso } = require('./db');
-const { STEPS, prepareApplication, submitApplication, getApplication } = require('./apply');
+const { STEPS, prepareApplicationAsync, submitApplication, getApplication } = require('./apply');
 const { assertEmailVerified } = require('./auth');
 const { serializeJob } = require('./jobs');
 
@@ -137,19 +137,19 @@ async function processBulkRun(runId, userId, { submit = false } = {}) {
           updateItem(item.id, { step: STEPS[i], step_index: i, status: 'working' });
           await sleep(STEP_DELAY_MS);
         }
-        prepareApplication(userId, item.job_id, 'bulk');
+        await prepareApplicationAsync(userId, item.job_id, 'bulk');
         updateItem(item.id, {
           status: 'working', step: 'Review your application packet', step_index: STEPS.length - 1, reason: WAITING,
         });
         continue;
       }
       if (item.reason !== WAITING && item.step !== 'Review your application packet') {
-        prepareApplication(userId, item.job_id, 'bulk');
+        await prepareApplicationAsync(userId, item.job_id, 'bulk');
       }
       updateItem(item.id, { step: 'Submitting application', step_index: STEPS.length, status: 'working', reason: '' });
       await sleep(STEP_DELAY_MS);
       const result = await submitApplication(userId, item.job_id);
-      if (result.needsAccount) {
+      if (result.needsClick || result.needsAnswers || result.needsAccount) {
         updateItem(item.id, {
           status: 'needs_account', step: 'Submitting application', step_index: STEPS.length,
           reason: result.explanation || `Your packet is ready. Open it on ${boardLabel(job.source)} and submit it yourself. Nothing was sent, and no credits were charged.`,

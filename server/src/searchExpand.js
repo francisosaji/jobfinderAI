@@ -11,9 +11,11 @@ const FEW_RESULTS = 4;
 const FAMILIES = [
   {
     id: 'cybersecurity',
-    test: (q) => /\b(cyber\s*security|cybersecurity|information security|infosec|soc|siem|security analyst|security engineer|grc|iam|cloud security|penetration|pen[\s-]?test)\b/i.test(q),
+    test: (q) => /\b(cyber\s*security|cybersecurity|information security|infosec|it security|soc|siem|security analyst|security engineer|grc|iam|cloud security|penetration|pen[\s-]?test)\b/i.test(q)
+      || (/\bsecurity\b/i.test(q) && !/\b(physical security|security guard)\b/i.test(q)),
     queries: [
       'cybersecurity',
+      'IT security',
       'security analyst',
       'information security',
       'SOC analyst',
@@ -26,7 +28,7 @@ const FAMILIES = [
   },
   {
     id: 'it',
-    test: (q) => /\b(information technology|system administrator|sysadmin|network administrator|network admin|it support|help desk|helpdesk|technical support)\b/i.test(q) || /\bit\b/i.test(q),
+    test: (q) => !/\bsecurity\b/i.test(q) && (/\b(information technology|system administrator|sysadmin|network administrator|network admin|it support|help desk|helpdesk|technical support)\b/i.test(q) || /\bit\b/i.test(q)),
     queries: [
       'IT',
       'system administrator',
@@ -136,6 +138,28 @@ function isHybridJob(job) {
   return kind === 'hybrid' || /hybrid/i.test(loc);
 }
 
+const OFF_ROLE = /\b(product manager|program manager|project manager|success manager|customer success|sales|account executive|recruiter|recruiting|marketing)\b/i;
+const LEADERSHIP = /\b(manager|director|vice president|\bvp\b|head of|chief)\b/i;
+const HANDS_ON = /\b(analyst|engineer|architect|specialist|consultant|administrator|soc|grc|iam|pentester|penetration|incident|detection)\b/i;
+const FOREIGN_PLACE = /\b(india|noida|gurgaon|gurugram|mumbai|chennai|bengaluru|bangalore|hyderabad|pune|united kingdom|\buk\b|london|canada|toronto|germany|berlin|france|paris|australia|sydney|singapore|ireland|dublin|poland|brazil|mexico|philippines|nigeria|netherlands|israel|china|japan|korea|spain|sweden|uae|dubai|remote\s*[-–]\s*(india|uk|emea|apac))\b/i;
+
+/** Security searches should surface hands-on roles, not product, sales, or success titles. */
+function handsOnAdjustment(title, query) {
+  const t = String(title || '');
+  const q = String(query || '');
+  if (!/\b(security|cyber|infosec|soc|grc|iam)\b/i.test(q)) return 0;
+  let delta = 0;
+  if (HANDS_ON.test(t)) delta += 18;
+  if (OFF_ROLE.test(t) && !OFF_ROLE.test(q)) delta -= 45;
+  if (/\bproduct\b/i.test(t) && !/\bproduct\b/i.test(q)) delta -= 20;
+  if (LEADERSHIP.test(t) && !LEADERSHIP.test(q)) delta -= 18;
+  return delta;
+}
+
+function isForeignPlace(location) {
+  return FOREIGN_PLACE.test(String(location || ''));
+}
+
 function dedupeLoose(jobs) {
   const seen = new Set();
   const out = [];
@@ -241,4 +265,6 @@ module.exports = {
   salaryTop,
   selectWithRelaxation,
   dedupeLoose,
+  handsOnAdjustment,
+  isForeignPlace,
 };

@@ -92,13 +92,21 @@ assert.strictEqual(
 const jammed = 'I found fresh options for IT, but still nothing for Cybersecurity at those filters: **IT - remote, $70,000+** : 2 postings found** 1. **Ferries System Administrator** - Washington State Department of Transportation Want me to: 1. Explain details for job 1?';
 assert.strictEqual(replyLooksJammed(jammed), true);
 const cleaned = preferStructuredReply(jammed, {
-  reply: 'Here are 2 matches for IT and Cybersecurity (remote, $70,000+).\n\nI widened this search: included related titles.',
+  reply: 'Found 3 remote IT Security roles at $70k+.\n#1 and #2 fit best.',
   jobs: [{ id: 'job_1', title: 'Security Analyst' }],
+  intent: 'search',
 });
-assert.match(cleaned, /Here are 2 matches/);
-assert.match(cleaned, /\n\n/);
-assert.doesNotMatch(cleaned, /postings found/i);
-assert.doesNotMatch(cleaned, /want me to/i);
+assert.match(cleaned, /Found 3 remote IT Security roles/);
+assert.match(cleaned, /\n/);
+assert.doesNotMatch(cleaned, /postings found|Ferries|want me to|credits/i);
+const essay = '**Product Manager AI Security Operations** at Acme — Remote — $28,560–$178,500. **Senior Cloud Product Security Engineer**. Want me to tailor your resume, prepare a packet, or explain job 1? Each application uses 5 credits. Starter pack is $19.';
+const replaced = preferStructuredReply(essay, {
+  reply: 'Found 3 remote IT Security roles at $70k+.',
+  jobs: [{ id: 'job_1', title: 'Security Analyst' }, { id: 'job_2' }, { id: 'job_3' }],
+  intent: 'search',
+});
+assert.equal(replaced, 'Found 3 remote IT Security roles at $70k+.');
+assert.doesNotMatch(replaced, /\*\*|Product Manager|credits|\$19/);
 assert.strictEqual((cleaned.match(/\*\*/g) || []).length % 2, 0);
 
 const balanced = tidyAgentReply('**Remote** roles\n\nSay “show more” for the rest.');
@@ -142,7 +150,23 @@ initDb();
   assert.strictEqual(turn.intent, 'search');
   assert.ok(turn.jobs.length > 0, 'remote cybersecurity/IT at $70k+ should not be empty');
   assert.ok(/\n/.test(turn.reply), turn.reply);
-  assert.doesNotMatch(turn.reply, /want me to/i);
+  assert.match(turn.reply, /Found \d+ remote/i);
+  assert.doesNotMatch(turn.reply, /want me to|credits|\*\*|System Administrator|Help Desk Analyst/i);
+  const { scoreJob, cleanSalary } = require('../src/jobs');
+  const fit = { roleTitle: 'IT Security', workType: 'remote', location: 'Remote' };
+  const analyst = scoreJob({ title: 'Security Analyst', company: 'A', location: 'Remote (US)', workType: 'remote' }, fit);
+  const productEng = scoreJob({ title: 'Senior Cloud Product Security Engineer', company: 'C', location: 'Remote (US)', workType: 'remote' }, fit);
+  const manager = scoreJob({ title: 'Product Manager AI Security Operations', company: 'B', location: 'Remote (US)', workType: 'remote', description: 'security analyst' }, fit);
+  const success = scoreJob({ title: 'Senior Technical Success Manager', company: 'D', location: 'Remote (US)', workType: 'remote', description: 'security' }, fit);
+  assert.ok(analyst.score > productEng.score, `analyst ${analyst.score} vs product engineer ${productEng.score}`);
+  assert.ok(productEng.score > manager.score, `product engineer ${productEng.score} vs manager ${manager.score}`);
+  assert.ok(analyst.score > success.score, `analyst ${analyst.score} vs success ${success.score}`);
+  const mixedPay = cleanSalary(28560, 178500);
+  assert.equal(mixedPay.salaryMin, null);
+  assert.equal(mixedPay.salaryMax, null);
+  const hourly = cleanSalary(45, 60);
+  assert.equal(hourly.salaryMin, 45 * 2080);
+  assert.equal(hourly.salaryMax, 60 * 2080);
   assert.strictEqual((turn.reply.match(/\*\*/g) || []).length % 2, 0);
   assert.match(turn.reply, /related titles|don’t list a salary|salary/i);
   for (const job of turn.jobs) {
