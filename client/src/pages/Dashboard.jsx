@@ -56,6 +56,11 @@ export default function Dashboard({ user }) {
   const [liveUser, setLiveUser] = useState(user);
   const [counts, setCounts] = useState({});
   const [banners, setBanners] = useState([]);
+  const [verifyDismissed, setVerifyDismissed] = useState(() => {
+    try { return sessionStorage.getItem('jobfinda_verify_banner_dismissed') === '1'; } catch { return false; }
+  });
+  const [verifyNote, setVerifyNote] = useState('');
+  const [resending, setResending] = useState(false);
   const { handleLogout, setUser } = useContext(AuthContext);
 
   // Deep-link support: /dashboard/credits, /dashboard/settings, …
@@ -118,6 +123,24 @@ export default function Dashboard({ user }) {
     try { await api.markNotificationRead(n.id); } catch { /* already dismissed locally */ }
   };
 
+  const dismissVerify = () => {
+    setVerifyDismissed(true);
+    try { sessionStorage.setItem('jobfinda_verify_banner_dismissed', '1'); } catch { /* ignore */ }
+  };
+
+  const resendVerification = async () => {
+    setResending(true);
+    setVerifyNote('');
+    try {
+      await api.resendVerification();
+      setVerifyNote('Verification email sent. It expires in 24 hours.');
+    } catch (err) {
+      setVerifyNote(err.message || 'Could not resend the verification email.');
+    } finally {
+      setResending(false);
+    }
+  };
+
   const selectTab = (next) => {
     setTab(next);
     navigate(`/dashboard/${next === 'agent' ? '' : next}`, { replace: true });
@@ -130,6 +153,20 @@ export default function Dashboard({ user }) {
     <div className="dash">
       <Sidebar user={liveUser} activeTab={tab} onSelect={selectTab} counts={{ ...counts, credits: counts.credits ?? balance }} />
       <div className="dash-main">
+        {liveUser?.emailVerified === false && !verifyDismissed && (
+          <div className="verify-banner" role="status">
+            <div>
+              <strong>Verify your email</strong>
+              <p className="small">You can browse now. Verify before you submit applications or buy credits. Check your inbox for the link or 6-digit code (they expire in 24 hours).</p>
+              {verifyNote ? <p className="small" style={{ marginTop: 6 }}>{verifyNote}</p> : null}
+            </div>
+            <div className="banner-actions">
+              <button type="button" className="btn btn-sm" onClick={resendVerification} disabled={resending}>{resending ? 'Sending…' : 'Resend'}</button>
+              <button type="button" className="btn btn-outline btn-sm" onClick={() => navigate('/verify-email')}>Enter code</button>
+              <button type="button" className="btn-ghost btn-sm" onClick={dismissVerify}>Dismiss</button>
+            </div>
+          </div>
+        )}
         {balance < 5 && (
           <div className="low-balance" role="alert">
             <strong>Your balance is {balance} credits</strong> — too low for a job application form (5 credits). Buy more credits to keep applying.

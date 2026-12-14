@@ -82,6 +82,7 @@ async function runAutomation(automationInput) {
   const d = getDb();
   const user = d.prepare('SELECT * FROM users WHERE id=?').get(automation.user_id);
   if (!user || user.status !== 'active') return { id: automation.id, skipped: 'user unavailable' };
+  if (!user.email_verified_at) return { id: automation.id, applied: 0, needsAccount: 0, skipped: 0, maxApps: 0, skippedReason: 'email not verified' };
   const profile = d.prepare('SELECT * FROM profiles WHERE user_id=? ORDER BY updated_at DESC LIMIT 1').get(user.id);
   const search = JSON.parse(automation.saved_search_json || '{}');
   const jobs = await scanJobs({

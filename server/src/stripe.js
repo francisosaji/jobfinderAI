@@ -13,6 +13,7 @@
 const { getDb, uid, nowIso } = require('./db');
 const { addCredits } = require('./credits');
 const { sendEmail, notify, TEMPLATES } = require('./email');
+const { assertEmailVerified } = require('./auth');
 
 const PACKS = {
   starter: { name: 'Starter', credits: 50, amountCents: 1900, priceEnv: 'STRIPE_PRICE_STARTER' },
@@ -44,6 +45,7 @@ function getStripe() {
 const NOT_READY = "Credit packs aren't available yet.";
 
 async function createCheckoutSession(user, packId) {
+  assertEmailVerified(user && user.id, 'buy');
   const pack = PACKS[packId];
   if (!pack) throw Object.assign(new Error('unknown credit pack'), { status: 400 });
   const stripe = getStripe();
@@ -97,7 +99,7 @@ async function fulfillPayment(payment, paymentIntentId) {
   const user = d.prepare('SELECT * FROM users WHERE id=?').get(payment.user_id);
   if (user) {
     const t = TEMPLATES.creditsAdded(user.name, payment.credits, balance);
-    await sendEmail({ userId: user.id, to: user.email, subject: t.subject, text: t.text, kind: 'credits_added' }).catch(() => {});
+    await sendEmail({ userId: user.id, to: user.email, subject: t.subject, text: t.text, html: t.html, kind: 'credits_added' }).catch(() => {});
     notify(d, user.id, 'credits_added', `+${payment.credits} credits purchased`, `Your balance is now ${balance} credits.`);
   }
   return { fulfilled: true, balance };

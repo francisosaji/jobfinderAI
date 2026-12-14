@@ -115,6 +115,7 @@ export default function Credits({ user, refreshUser }) {
 
   const unread = notifications.filter((n) => !n.read_at);
   const isAdmin = user?.role === 'admin' || user?.role === 'super_admin';
+  const needsVerify = user?.emailVerified === false;
   const packsAvailable = stripeMode === 'test' || stripeMode === 'live';
 
   return (
@@ -133,7 +134,10 @@ export default function Credits({ user, refreshUser }) {
       {error && <div className="error">{error}</div>}
 
       <h2>Top up credits</h2>
-      {!packsAvailable && (
+      {needsVerify && (
+        <p>Verify your email before buying credits. Use Resend on your dashboard if you need a new link or code.</p>
+      )}
+      {!packsAvailable && !needsVerify && (
         <p>Credit packs aren't available yet. Your free credits still work for applications.</p>
       )}
       {isAdmin && !packsAvailable && (
@@ -151,8 +155,8 @@ export default function Credits({ user, refreshUser }) {
             <p className="small muted" style={{ margin: '4px 0' }}>{pack.credits} credits</p>
             <p className="price">${pack.price}</p>
             <p className="small muted">≈ {Math.floor(pack.credits / 5)} applications</p>
-            <button type="button" className="btn btn-block" disabled={!packsAvailable || busyPack === pack.id} onClick={() => topUp(pack)}>
-              {!packsAvailable ? 'Not available yet' : busyPack === pack.id ? 'Processing…' : `Top up ${pack.credits} credits — $${pack.price}`}
+            <button type="button" className="btn btn-block" disabled={(!needsVerify && !packsAvailable) || busyPack === pack.id} onClick={() => topUp(pack)}>
+              {busyPack === pack.id ? 'Processing…' : needsVerify ? 'Verify email to buy' : !packsAvailable ? 'Not available yet' : `Top up ${pack.credits} credits — $${pack.price}`}
             </button>
           </div>
         ))}

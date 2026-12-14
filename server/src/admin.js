@@ -14,7 +14,7 @@ const bcrypt = require('bcryptjs');
 const { getDb, uid, nowIso } = require('./db');
 const { SUPER_ADMIN_EMAIL } = require('./auth');
 const { addCredits } = require('./credits');
-const { sendEmail } = require('./email');
+const { sendEmail, TEMPLATES } = require('./email');
 
 const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -62,10 +62,9 @@ async function inviteAdmin(inviter, email, role = 'admin', permissions = []) {
     }
   }
   audit(inviter.id, 'admin_invite', 'admin_invite', id, { email: norm, role });
+  const inviteMail = TEMPLATES.adminInvite(role, token);
   await sendEmail({
-    to: norm, subject: 'You are invited to administer Jobfinda AI',
-    text: `You have been invited as ${role} on Jobfinda AI. Use this invite token to accept (valid 7 days): ${token}\n\nIf you did not expect this, ignore it.`,
-    kind: 'admin_invite',
+    to: norm, subject: inviteMail.subject, text: inviteMail.text, html: inviteMail.html, kind: 'admin_invite',
   });
   // Token is returned here for the API response in test/dev only; in
   // production the email is the delivery channel. Never log it elsewhere.
