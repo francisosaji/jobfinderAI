@@ -350,5 +350,5 @@ const TEMPLATES = {
 };
 
 module.exports = {
-  sendEmail, notify, TEMPLATES, emailDeliveryStatus, mailFrom, publicBase, formatWhen, describeClient, esc,
+  getTransporter, sendEmail, notify, TEMPLATES, emailDeliveryStatus, mailFrom, publicBase, formatWhen, describeClient, esc,
 };

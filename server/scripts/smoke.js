@@ -120,6 +120,8 @@ initDb();
   assert.ok(usedCode, 'used verification code is rejected');
   console.log('5c. verify by link, welcome email, single use OK');
 
+  // Simulate a confirmed provider only in this isolated smoke process.
+  require('../src/apply').submitViaChannel = async () => ({ ok: true, confirmation: { text: 'Fixture receipt' } });
   // 6. Company posting: prepare + submit charges 5, sends exactly one email.
   prepareApplication(user.id, companyJob.id);
   const preparedOnly = jobs.find((j) => j.applyType === 'ats');
@@ -228,7 +230,7 @@ initDb();
   const mismatch = getDb().prepare(`SELECT id FROM jobs WHERE title LIKE '%Help Desk%' OR title LIKE '%Analyst%' LIMIT 1`).get();
   const tailored = tailorResume(user.id, resumeId, { role: 'IT Support Specialist', jobId: mismatch && mismatch.id, emphasis: 'Windows' });
   assert.strictEqual(tailored.tailored_label, 'IT Support Specialist');
-  assert.ok(/Tailored for: IT Support Specialist/i.test(tailored.tailored_text));
+  assert.match(tailored.tailored_text, /^IT support specialist\nHelp desk and Windows troubleshooting$/i);
   assert.ok(!/Help Desk Analyst at Exo/i.test(tailored.tailored_label || ''));
   console.log('16. resume tailor uses the typed role OK');
 

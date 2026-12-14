@@ -64,7 +64,7 @@ const STEPS = [
   {
     icon: 'search',
     title: 'Get matched jobs',
-    body: 'The agent scouts all the major job boards — LinkedIn, Indeed, ZipRecruiter, Glassdoor, Monster, SimplyHired, Snagajob, CareerBuilder, Dice, USAJOBS — plus company career pages, merges cross-posted duplicates so the same job never appears twice, and ranks real postings by how well they fit your answers. Every job shows which board it came from, with the reasons for each match. Scanning is included; it costs no credits.',
+    body: 'The agent ranks matches from available sources. Check each job’s location, pay and requirements. Some listings require you to finish on the employer site.',
     detail: (
       <div className="how-detail">
         <div className="how-match">
@@ -84,7 +84,7 @@ const STEPS = [
   {
     icon: 'play',
     title: 'Apply live, with you watching',
-    body: 'Pick a job and watch the agent work through the exact steps: 1 Reading the posting, 2 Tailoring your resume to this, 3 Writing your cover letter, 4 Filling in your application fields, 5 Review your application packet. Next, after you review the packet, Jobfinda AI applies for the job automatically. You can also select up to 10 jobs at a go — Select all in the Jobs list, or just say “apply all jobs” — confirm the count and credits, and it applies in order. Each application takes 5 credits, and you receive exactly one email notification for every successfully submitted job.',
+    body: 'Review the resume and letter prepared for each role. Answer any missing questions and complete employer CAPTCHA checks yourself. A confirmed submission costs 5 credits. You can track unfinished applications separately.',
     detail: (
       <ul className="how-checklist">
         {['Reading the posting', 'Tailoring your resume to this', 'Writing your cover letter', 'Filling in your application fields', 'Review your application packet', 'Applying for the job automatically'].map((item) => (
@@ -96,7 +96,7 @@ const STEPS = [
   {
     icon: 'calendar',
     title: 'Automate daily applications',
-    body: 'Inside your dashboard, set your Automation / Schedule: the days and time, how many applications a day, which saved search to use, and a maximum credits-per-day cap. Jobfinda AI then scans the boards and applies automatically for you on schedule — never the same job twice, respecting your dealbreakers, and stopping at your cap or below 5 credits. Each submitted job lands in your Job History with exactly one email notification. Where a board requires your own logged-in account, Jobfinda AI says so clearly for that job instead. Pause or cancel anytime.',
+    body: 'Choose a schedule, local time, job title, match threshold and spending limit. Review mode prepares drafts. Auto-apply sends eligible applications on supported channels after you authorize the schedule. Each schedule has a separate daily limit. Pause or cancel future runs anytime.',
     detail: (
       <div className="chip-row">
         {['Choose days & time', 'Applications per day', 'Daily credit cap', 'Pause or cancel anytime'].map((c) => (

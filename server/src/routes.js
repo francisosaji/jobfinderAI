@@ -99,7 +99,7 @@ router.get('/auth/me', auth.requireAuth, (req, res) => {
 });
 
 // ---- Agent chat ----
-router.post('/agent/start', asyncHandler(async (req, res) => {
+router.post('/agent/start', auth.requireAuth, asyncHandler(async (req, res) => {
   const userId = req.user?.id || null;
   res.json(startChat({ userId, guestId: guestId(req) }));
 }));

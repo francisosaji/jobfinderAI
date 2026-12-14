@@ -215,11 +215,11 @@ export default function LiveForm({ applicationId, kind, onDone }) {
     }
   };
 
-  const title = kind === 'captcha' ? 'Solve the captcha' : 'Finish this application';
+  const title = kind === 'captcha' ? 'Complete the employer’s CAPTCHA' : 'Finish this application';
   return (
     <div className="live-handoff">
       <h4 style={{ margin: '10px 0 6px' }}>{title}</h4>
-      <p className="small muted" style={{ marginTop: 0 }}>Tap to click. Drag to scroll. Type below to send keystrokes. The form is already filled.</p>
+      <p className="small muted" style={{ marginTop: 0 }}>Complete the highlighted step yourself, then choose Continue to submit. Tap to click or drag to scroll. Do not enter passwords here.</p>
       {statusText && <p className="small">{statusText}</p>}
       <div
         className="live-screen"
@@ -253,7 +253,7 @@ export default function LiveForm({ applicationId, kind, onDone }) {
       />
       {notice && <p className="small needs-login-text">{notice}</p>}
       <div className="needs-login-actions">
-        <button type="button" className="btn btn-sm" disabled={busy} onClick={() => finish('continue')}>{busy ? 'Checking…' : 'Done, continue'}</button>
+        <button type="button" className="btn btn-sm" disabled={busy} onClick={() => finish('continue')}>{busy ? 'Checking…' : 'Continue to submit'}</button>
         <button type="button" className="btn btn-outline btn-sm" disabled={busy} onClick={() => finish('cancel')}>Cancel</button>
       </div>
     </div>

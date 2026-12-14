@@ -41,6 +41,13 @@ export function clearGuestState() {
   localStorage.removeItem('jobfinda_guest');
 }
 
+function guestIdentity() {
+  if (token) return {};
+  const guestId = getGuestState().guestId || crypto.randomUUID();
+  saveGuestState({guestId});
+  return {guestId};
+}
+
 async function request(path, { method = 'GET', body, headers = {}, isForm = false } = {}) {
   const res = await fetch(`${API_BASE}/api${path}`, {
     method,
@@ -73,8 +80,8 @@ async function request(path, { method = 'GET', body, headers = {}, isForm = fals
 
 export const api = {
   // Auth
-  signup: (payload) => request('/auth/signup', { method: 'POST', body: { ...payload, guestState: getGuestState() } }),
-  login: (payload) => request('/auth/login', { method: 'POST', body: { ...payload, guestState: getGuestState() } }),
+  signup: (payload) => request('/auth/signup', { method: 'POST', body: { ...payload, ...guestIdentity(), guestState: getGuestState() } }),
+  login: (payload) => request('/auth/login', { method: 'POST', body: { ...payload, ...guestIdentity(), guestState: getGuestState() } }),
   forgot: (email) => request('/auth/forgot-password', { method: 'POST', body: { email } }),
   reset: (payload) => request('/auth/reset-password', { method: 'POST', body: payload }),
   verifyEmail: (payload) => request('/auth/verify-email', { method: 'POST', body: payload }),
@@ -87,12 +94,14 @@ export const api = {
   savePreferences: (payload) => request('/preferences', { method: 'PUT', body: payload }),
 
   // Agent chat
-  chatMessage: (payload) => request('/agent/chat', { method: 'POST', body: { message: payload.message } }),
+  startAgent: () => request('/agent/start', { method:'POST' }),
+  chatMessage: (payload) => request('/agent/chat', { method: 'POST', body: { ...guestIdentity(), message: payload.message } }),
 
   // Resume
   uploadResume: (file) => {
     const form = new FormData();
     form.append('resume', file);
+    if (!token) form.append('guestId', guestIdentity().guestId);
     return request('/resumes/upload', { method: 'POST', body: form, isForm: true });
   },
   getResumes: () => request('/resumes'),
@@ -120,6 +129,7 @@ export const api = {
   getBulkRun: (runId) => request(`/applications/bulk/${encodeURIComponent(runId)}`),
   retryApplication: (jobId) => request(`/applications/${encodeURIComponent(jobId)}/retry`, { method: 'POST' }),
   approveBulkRun: (runId) => request(`/applications/bulk/${encodeURIComponent(runId)}/approve`, { method: 'POST' }),
+  submitDraft: (id) => request(`/applications/${encodeURIComponent(id)}/submit`, { method: 'POST' }),
   answerApplication: (id, answers) => request(`/applications/${encodeURIComponent(id)}/answers`, { method: 'POST', body: { answers } }),
   liveStatus: (id) => request(`/applications/${encodeURIComponent(id)}/live`),
   liveInput: (id, body) => request(`/applications/${encodeURIComponent(id)}/live/input`, { method: 'POST', body }),

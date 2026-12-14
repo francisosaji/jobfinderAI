@@ -73,7 +73,7 @@ export default function Sidebar({ user, activeTab, onSelect, counts = {} }) {
         <strong>{user?.name || 'Job seeker'}</strong>
         <span>{user?.email || ''}</span>
         <div className="credits-line"><BoltIcon size={16} /> {Number(user?.credits ?? 0).toLocaleString()} credits</div>
-        <p className="small muted" style={{ margin: '4px 0 10px' }}>5 credits per job application form</p>
+        <p className="small muted" style={{ margin: '4px 0 10px' }}>5 credits per confirmed submission</p>
         <button type="button" className="btn btn-block btn-sm" onClick={() => onSelect('credits')}>
           <WalletIcon size={16} /> Top up credits
         </button>

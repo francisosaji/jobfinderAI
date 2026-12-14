@@ -92,6 +92,7 @@ export default function Dashboard({ user }) {
       try {
         const h = await api.getHistory();
         const apps = h.applications || h.history || h || [];
+        next.attention = apps.filter(a => ['needs_captcha','needs_live','needs_click','needs_account','in_review'].includes(a.status)).length;
         next.history = apps.filter((a) => a.status === 'submitted').length;
       } catch { /* leave count off */ }
       try {
@@ -106,7 +107,7 @@ export default function Dashboard({ user }) {
       if (!cancelled) setCounts(next);
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [tab]);
 
   // "Credits purchased" banners above the active tab (up to 3 unread).
   useEffect(() => {
@@ -153,6 +154,12 @@ export default function Dashboard({ user }) {
     <div className="dash">
       <Sidebar user={liveUser} activeTab={tab} onSelect={selectTab} counts={{ ...counts, credits: counts.credits ?? balance }} />
       <div className="dash-main">
+        {tab === 'agent' && <section className="agent-overview" aria-label="Your job search">
+          <button onClick={() => selectTab('jobs')}><strong>{counts.jobs ?? '…'}</strong>Job matches</button>
+          <button onClick={() => selectTab('history')}><strong>{counts.attention ?? '…'}</strong>Review in history</button>
+          <button onClick={() => selectTab('automation')}><strong>{counts.automationOn ? 'Active' : 'Set up'}</strong>Schedule</button>
+          <button onClick={() => selectTab('credits')}><strong>{Number(counts.credits ?? balance).toLocaleString()}</strong>Buy credits</button>
+        </section>}
         {liveUser?.emailVerified === false && !verifyDismissed && (
           <div className="verify-banner" role="status">
             <div>

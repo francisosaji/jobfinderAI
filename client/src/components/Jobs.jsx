@@ -22,12 +22,7 @@ const LIVE_STEPS = [
   'Submitting application',
 ];
 
-// Fallback sample jobs shown only if the API is unreachable — clearly marked.
-const FALLBACK_JOBS = [
-  { id: 'sample-1', title: 'Registered Nurse — ICU', company: 'Mercy General Hospital', location: 'New York, NY', source: 'Indeed', matchScore: 96, salaryMin: 85000, salaryMax: 105000, workType: 'Full-time', applyType: 'company' },
-  { id: 'sample-2', title: 'Registered Nurse — Emergency', company: 'St. Mary Medical Center', location: 'Brooklyn, NY', source: 'LinkedIn', matchScore: 91, salaryMin: 82000, salaryMax: 100000, workType: 'Full-time', applyType: 'board' },
-  { id: 'sample-3', title: 'Registered Nurse — Pediatrics', company: 'City Children’s Hospital', location: 'Queens, NY', source: 'ZipRecruiter', matchScore: 88, salaryMin: 80000, salaryMax: 98000, workType: 'Full-time', applyType: 'company' },
-];
+
 
 // "5 days ago" style label from the posting date (or when the job was first
 // found by a scan, if the board gave no date). Never invented — no date, no label.
@@ -112,9 +107,9 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
         });
       }
     } catch {
-      setJobs(FALLBACK_JOBS);
+      setJobs([]);
       setUsingFallback(true);
-      if (isScan) setScanInfo({ total: FALLBACK_JOBS.length, boards: [], sample: true, failed: true });
+      if (isScan) setScanInfo({ total: 0, boards: [], sample: false, failed: true });
     } finally {
       setLoading(false);
     }
@@ -408,7 +403,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
       {scanInfo && (
         <p className="small muted" style={{ marginTop: -8, marginBottom: 12 }}>
           {scanInfo.failed
-            ? 'Live board scan is unavailable right now — showing sample jobs. Try “Scan for jobs” again in a moment.'
+            ? 'Live board scan is unavailable right now. Try “Scan for jobs” again in a moment.'
             : (
               <>
                 {`Found ${scanInfo.total} job${scanInfo.total === 1 ? '' : 's'}`}
@@ -431,7 +426,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
       ))}
       {usingFallback && (
         <div className="success" style={{ marginBottom: 16 }}>
-          Showing sample jobs — the live board scan is unavailable right now. Try “Scan for jobs” again in a moment.
+          Could not load jobs. Try “Scan for jobs” again in a moment.
         </div>
       )}
       {notice && <div className="success"><CheckIcon size={15} /> {notice}</div>}

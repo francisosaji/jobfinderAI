@@ -13,15 +13,32 @@ function listAnswers(userId) {
   ).all(userId);
 }
 
-function answersMap(userId) {
+function scopedKey(key, jobId) {
+  return jobId && (key.startsWith('q:') || key === 'prior_employment') ? 'job/' + jobId + '/' + key : key;
+}
+
+function answersMap(userId, jobId) {
   const map = {};
-  for (const row of listAnswers(userId)) map[row.key] = row.answer;
+  for (const row of listAnswers(userId)) {
+    // Ignore malformed legacy replies, including commands captured by older clients.
+    const prefix = 'job/' + jobId + '/';
+    if (row.key.startsWith('job/') && !row.key.startsWith(prefix)) continue;
+    if (jobId && scopedKey(row.key, jobId) !== row.key) continue;
+    const key = row.key.startsWith(prefix) ? row.key.slice(prefix.length) : row.key;
+    if (validAnswer(key, row.answer)) map[key] = row.answer;
+  }
   return map;
+}
+
+function validAnswer(key, value) {
+  if (!value || /^(how are my applications doing|what should i do next|find me fresh jobs|apply all jobs|tailor my resume|upload my resume)\??$/i.test(value.trim())) return false;
+  return !['sponsorship', 'work_authorization'].includes(key) || /^(yes|no)$/i.test(value.trim());
 }
 
 function saveAnswer(userId, key, answer) {
   const k = String(key || '').trim().slice(0, 120);
   const v = String(answer || '').trim().slice(0, 4000);
+  if (!validAnswer(k, v)) throw Object.assign(new Error('Please provide a valid screening answer.'), { status: 400 });
   if (!userId || !k || !v) throw Object.assign(new Error('question and answer are required'), { status: 400 });
   getDb().prepare(`INSERT INTO application_answers (user_id, question_key, answer, updated_at)
     VALUES (?,?,?,?)
@@ -30,11 +47,11 @@ function saveAnswer(userId, key, answer) {
   return { key: k, answer: v };
 }
 
-function saveAnswers(userId, entries) {
+function saveAnswers(userId, entries, jobId) {
   const saved = [];
   for (const [key, answer] of Object.entries(entries || {})) {
     if (answer == null || String(answer).trim() === '') continue;
-    saved.push(saveAnswer(userId, key, answer));
+    saved.push(saveAnswer(userId, scopedKey(key, jobId), answer));
   }
   return saved;
 }
@@ -69,13 +86,13 @@ function takePendingAnswer(state, message) {
   const pending = state && state.pendingAts;
   if (!pending || !Array.isArray(pending.questions) || !pending.questions.length) return null;
   const text = String(message || '').trim();
-  if (!text || looksLikeNewRequest(text)) return null;
+  if (!/^(?:yes|no|answer:\s*\S.*)$/i.test(text)) return null;
   const q = pending.questions[pending.index || 0];
-  if (!q) return null;
+  if (!q || !validAnswer(q.key, text.replace(/^answer:\s*/i, ''))) return null;
   return q;
 }
 
 module.exports = {
-  listAnswers, answersMap, saveAnswer, saveAnswers, requireAnswers, isAnswerableQuestion,
+  scopedKey, listAnswers, answersMap, saveAnswer, saveAnswers, requireAnswers, isAnswerableQuestion,
   takePendingAnswer, looksLikeNewRequest,
 };

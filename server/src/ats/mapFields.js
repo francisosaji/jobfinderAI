@@ -60,7 +60,7 @@ function matchOption(options, answer) {
   const want = String(answer).trim().toLowerCase();
   return options.find((o) => String(o.label || '').trim().toLowerCase() === want
     || String(o.value || '').trim().toLowerCase() === want
-    || String(o.label || '').trim().toLowerCase().includes(want)) || null;
+    || (/^(yes|no)$/.test(want) && new RegExp('^' + want + '\\b', 'i').test(String(o.label || '').trim()))) || null;
 }
 
 function splitName(name) {

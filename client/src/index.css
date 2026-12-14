@@ -628,3 +628,19 @@ th { color: var(--navy); font-size: 0.88rem; text-transform: uppercase; letter-s
   line-height: 1.45; color: var(--muted);
 }
 .signup-consent a { white-space: nowrap; }
+
+.agent-overview { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin:0 0 18px; }
+.agent-overview button { background:var(--section); color:var(--muted); font-size:.83rem; text-align:left; padding:14px; border:1px solid var(--border); border-radius:14px; cursor:pointer; }
+.agent-overview button:hover, .agent-overview button:focus-visible { border-color:var(--blue); }
+.agent-overview strong { display:block; color:var(--navy); font-size:1.25rem; margin-bottom:4px; }
+.agent-overview button:last-child { color:var(--blue-dark); }
+.dash-main details { overflow-wrap:anywhere; }
+.dash-main summary { cursor:pointer; padding-block:12px; color:var(--blue-dark); }
+.dash-main fieldset input[type=radio], .dash-main fieldset input[type=checkbox] { width:18px; height:18px; vertical-align:middle; accent-color:var(--blue); }
+@media(max-width:650px) {
+  .agent-overview {grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}
+  .agent-overview button {padding:10px 12px;}
+  .mobile-tabs {overflow-x:auto;}
+  .mobile-tabs button {min-width:52px;}
+  .dash-main input:not([type=checkbox]):not([type=radio]), .dash-main textarea {font-size:16px;min-width:0;}
+}

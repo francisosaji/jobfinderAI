@@ -368,7 +368,7 @@ async function resumeFromAnswers(userId, applicationId, answers) {
   let packet = {};
   try { packet = JSON.parse(row.packet_json || '{}'); } catch { packet = {}; }
   const entries = requireAnswers(packet.unknownQuestions, answers);
-  saveAnswers(userId, entries);
+  saveAnswers(userId, entries, row.job_id);
   resumingApplications.add(row.id);
   const item = latestRunItem(userId, row.job_id);
   if (item && item.status !== 'submitted') {

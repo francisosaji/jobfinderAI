@@ -57,12 +57,23 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
   // (first name + credit balance); guests get the generic greeting.
   const firstName = (user?.name || '').trim().split(/\s+/)[0];
   const greeting = firstName
-    ? `Welcome back, ${firstName} — continuing where you left off. You have ${Number(user?.credits ?? 0).toLocaleString()} credits in your account. Scanning and tailoring are included; each job application form I complete takes 5 credits. Tell me what job you're looking for, or tap “Apply live” on any posting, select up to 10 jobs, or say “apply all jobs” — after you review, I apply automatically.`
+    ? `Welcome back, ${firstName} — continuing where you left off. You have ${Number(user?.credits ?? 0).toLocaleString()} credits in your account. Scanning and tailoring are included; each confirmed submission costs 5 credits. Tell me what job you're looking for, or tap “Apply live” on any posting, select up to 10 jobs, or say “apply all jobs” — I’ll ask for missing answers and verification. Set up automatic applications in Automation / Schedule.`
     : `Hi! I'm Jobfinda AI. Tell me what job you're looking for and I'll scout the boards and apply for you — while you watch.`;
   const [messages, setMessages] = useState([
     { from: 'agent', text: greeting },
     { from: 'agent', text: PROMPTS[0].question },
   ]);
+  useEffect(() => {
+    if (!user?.id) return;
+    let active = true;
+    api.startAgent().then(data => {
+      if (!active) return;
+      if (data.pending) setMessages(previous => previous.length === 2
+        ? [previous[0], {from:'agent', text:data.pending}] : previous);
+      if (data.profile) setAnswers(answersFromProfile(data.profile));
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [user?.id]);
   const [input, setInput] = useState('');
   const [answers, setAnswers] = useState({});
   const [promptIndex, setPromptIndex] = useState(0);
@@ -200,7 +211,7 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
                         <article key={`${job.id}-${job.listIndex || ''}`} className="chat-job">
                           <strong className="chat-job-title">{job.listIndex ? `${job.listIndex}. ` : ''}{job.title}</strong>
                           <div className="chat-job-meta">
-                            {job.company}{place ? ` · ${place}` : ''}
+                            {job.isSample ? 'Sample · ' : ''}{job.company}{place ? ` · ${place}` : ''}
                             {pay ? ` · ${pay}` : ''}
                             {' · '}{sourceLabel(job.source)}
                             {job.canAutoSubmit ? <span className="pill pill-green" style={{ marginLeft: 6 }}>Auto-apply</span> : null}

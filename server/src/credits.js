@@ -39,9 +39,9 @@ function addCredits(userId, amount, reason, refId = null, { email = true } = {})
 }
 
 /** Deduct credits atomically; returns false (no change) when balance is too low. */
-function deductCredits(userId, amount, reason, refId = null) {
+function deductCredits(userId, amount, reason, refId = null, inTransaction = false) {
   const d = getDb();
-  return withTransaction(d, () => {
+  const change = () => {
     const user = d.prepare('SELECT * FROM users WHERE id=?').get(userId);
     if (!user) throw new Error('user not found');
     if (user.credits < amount) return null;
@@ -50,7 +50,8 @@ function deductCredits(userId, amount, reason, refId = null) {
     d.prepare(`INSERT INTO credit_transactions (id, user_id, amount, balance_after, reason, ref_id)
                VALUES (?,?,?,?,?,?)`).run(uid('ct_'), userId, -amount, bal, reason, refId);
     return bal;
-  });
+  };
+  return inTransaction ? change() : withTransaction(d, change);
 }
 
 function listTransactions(userId, limit = 50) {
