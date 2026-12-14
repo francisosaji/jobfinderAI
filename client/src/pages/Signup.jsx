@@ -88,6 +88,9 @@ export default function Signup({ onAuth }) {
             </div>
           </div>
           <button type="submit" className="btn btn-block" disabled={busy}>{busy ? 'Creating account…' : 'Create account'}</button>
+          <p className="signup-consent">
+            By creating an account you agree to the <Link to="/terms">Terms of Service</Link> and <Link to="/privacy">Privacy Policy</Link>.
+          </p>
         </form>
         <div className="auth-links">
           <Link to="/forgot-password">Forgot password?</Link>
