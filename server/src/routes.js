@@ -43,7 +43,7 @@ router.get('/boards', (_req, res) => res.json({ boards: BOARDS }));
 router.post('/auth/signup', asyncHandler(async (req, res) => {
   const { email, password, name } = req.body || {};
   if (!email || !password) return res.status(400).json({ error: 'email and password are required' });
-  const user = await auth.signup({ email, password, name, guestId: guestId(req) });
+  const user = await auth.signup({ email, password, name, guestId: guestId(req) }, req);
   const token = auth.createSession(user.id, req);
   res.status(201).json({ token, user });
 }));
@@ -58,12 +58,28 @@ router.post('/auth/logout', auth.requireAuth, asyncHandler(async (req, res) => {
 }));
 router.post('/auth/forgot-password', asyncHandler(async (req, res) => {
   await auth.requestPasswordReset(req.body?.email || '');
-  res.json({ ok: true, message: 'If an account exists for that email, a reset code was sent (valid 15 minutes).' });
+  res.json({ ok: true, message: 'If an account exists for that email, a reset link and code were sent (valid 15 minutes).' });
 }));
 router.post('/auth/reset-password', asyncHandler(async (req, res) => {
-  const { email, code, newPassword } = req.body || {};
-  await auth.confirmPasswordReset(email, code, newPassword);
+  const { email, code, newPassword, token } = req.body || {};
+  await auth.confirmPasswordReset(email, code, newPassword, token);
   res.json({ ok: true });
+}));
+router.post('/auth/verify-email', asyncHandler(async (req, res) => {
+  const h = req.headers.authorization || '';
+  const sessionToken = h.startsWith('Bearer ') ? h.slice(7) : null;
+  const userId = sessionToken ? auth.verifyToken(sessionToken) : null;
+  const result = await auth.verifyEmail({
+    token: req.body?.token,
+    code: req.body?.code,
+    email: req.body?.email,
+    userId,
+  });
+  res.json(result);
+}));
+router.post('/auth/resend-verification', auth.requireAuth, asyncHandler(async (req, res) => {
+  await auth.resendVerification(req.user.id);
+  res.json({ ok: true, message: 'A new verification email is on its way. It expires in 24 hours.' });
 }));
 router.post('/auth/change-password', auth.requireAuth, asyncHandler(async (req, res) => {
   await auth.changePassword(req.user.id, req.body?.currentPassword, req.body?.newPassword);

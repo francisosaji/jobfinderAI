@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { api, saveGuestState } from '../lib/api.js';
 import { sourceLabel, workTypeLabel } from '../lib/jobLabels.js';
 import { AlertIcon, CheckIcon, ExternalIcon, PlayIcon, SearchIcon } from '../lib/icons.jsx';
@@ -84,6 +84,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
   const [run, setRun] = useState(null);
   const [runItems, setRunItems] = useState([]);
   const [runError, setRunError] = useState('');
+  const runErrorRef = useRef(null);
   const [approving, setApproving] = useState(false);
   const pollRef = React.useRef(null);
 
@@ -113,6 +114,12 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
   };
 
   useEffect(() => { load(); }, []);
+
+  useEffect(() => {
+    if (runError && runErrorRef.current) {
+      runErrorRef.current.scrollIntoView({ block: 'center' });
+    }
+  }, [runError]);
 
   useEffect(() => {
     api.getSavedJobs()
@@ -450,7 +457,6 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
               </div>
             </div>
           )}
-          {runError && <div className="error">{runError}</div>}
           <div className="live-job-list">
             {runItems.map((item) => {
               const job = item.job || jobs.find((j) => j.id === item.jobId) || {};
@@ -512,6 +518,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
               );
             })}
           </div>
+          {runError && <div className="error" ref={runErrorRef} role="alert">{runError}</div>}
           {run.phase === 'awaiting_approval' && run.status !== 'done' && (
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 12 }}>
               <button type="button" className="btn btn-sm" disabled={approving} onClick={approveRun}>{approving ? 'Submitting…' : 'Approve and submit'}</button>

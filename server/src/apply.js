@@ -17,8 +17,22 @@
  */
 const { getDb, uid, nowIso } = require('./db');
 const { COST_PER_APPLICATION, deductCredits } = require('./credits');
-const { sendEmail, notify, TEMPLATES } = require('./email');
+const { sendEmail, notify, TEMPLATES, publicBase, formatWhen } = require('./email');
+const { assertEmailVerified } = require('./auth');
 const { serializeJob } = require('./jobs');
+
+const SOURCE_LABELS = {
+  linkedin: 'LinkedIn', indeed: 'Indeed', ziprecruiter: 'ZipRecruiter', glassdoor: 'Glassdoor',
+  monster: 'Monster', simplyhired: 'SimplyHired', snagajob: 'Snagajob', careerbuilder: 'CareerBuilder',
+  dice: 'Dice', usajobs: 'USAJOBS', company: 'Company pages', greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby',
+};
+
+function sourceLabel(source) {
+  const key = String(source || '').toLowerCase().replace(/[\s_-]/g, '');
+  if (SOURCE_LABELS[key]) return SOURCE_LABELS[key];
+  if (!source) return 'Company pages';
+  return String(source);
+}
 
 const STEPS = [
   'Reading the posting',
@@ -103,9 +117,58 @@ function prepareApplication(userId, jobId, origin = 'manual') {
 }
 
 /**
+ * Record a confirmed submission and send exactly one confirmation.
+ * A second call for the same application does not send another email.
+ */
+async function confirmSubmitted(user, job, existing, origin) {
+  const d = getDb();
+  if (user.credits < COST_PER_APPLICATION) {
+    throw Object.assign(new Error(`not enough credits — you need ${COST_PER_APPLICATION} credits per application`), { status: 402 });
+  }
+  const balance = deductCredits(user.id, COST_PER_APPLICATION, 'application', job.id);
+  if (balance === null) throw Object.assign(new Error('not enough credits'), { status: 402 });
+  const submittedAt = nowIso();
+  const appId = existing ? existing.id : uid('app_');
+  if (existing) {
+    const info = d.prepare(`UPDATE applications SET status='submitted', credits_charged=?, submitted_at=? WHERE id=? AND status!='submitted'`)
+      .run(COST_PER_APPLICATION, submittedAt, appId);
+    if (!info.changes) throw Object.assign(new Error('already applied to this job'), { status: 409 });
+  } else {
+    try {
+      d.prepare(`INSERT INTO applications (id, user_id, job_id, status, origin, credits_charged, submitted_at)
+                 VALUES (?,?,?,'submitted',?,?,?)`).run(appId, user.id, job.id, origin || 'manual', COST_PER_APPLICATION, submittedAt);
+    } catch (err) {
+      if (/UNIQUE/i.test(String(err && err.message))) {
+        throw Object.assign(new Error('already applied to this job'), { status: 409 });
+      }
+      throw err;
+    }
+  }
+  const row = d.prepare('SELECT * FROM applications WHERE id=?').get(appId);
+  const t = TEMPLATES.applicationSubmitted(user.name, {
+    title: job.title,
+    company: job.company,
+    location: job.location || 'Not listed',
+    source: sourceLabel(job.source),
+    url: job.url,
+    submittedAt: formatWhen(new Date(submittedAt)),
+    creditsUsed: COST_PER_APPLICATION,
+    balance,
+    applicationsUrl: `${publicBase()}/dashboard/history`,
+  });
+  await sendEmail({
+    userId: user.id, to: user.email, subject: t.subject, text: t.text, html: t.html,
+    kind: 'application_submitted', refId: row.id,
+  });
+  notify(d, user.id, 'application_submitted', `Application submitted: ${job.title}`, `${job.title} at ${job.company}.`);
+  return { application: serializeApplication(row), needsAccount: false };
+}
+
+/**
  * Submit after review. Returns the application record.
  * Board postings -> status 'needs_account', no charge, no submission email.
  * Company/ATS/email -> status 'submitted', 5 credits, exactly one email.
+ * Unverified accounts are rejected before anything is submitted.
  */
 async function submitApplication(userId, jobId) {
   const d = getDb();
@@ -115,6 +178,7 @@ async function submitApplication(userId, jobId) {
   if (existing && existing.status === 'submitted') throw Object.assign(new Error('already applied to this job'), { status: 409 });
   const user = d.prepare('SELECT * FROM users WHERE id=?').get(userId);
   if (!user) throw Object.assign(new Error('user not found'), { status: 404 });
+  assertEmailVerified(userId, 'apply');
 
   let raw = {};
   try { raw = JSON.parse(job.raw_json || '{}'); } catch { /* ignore */ }
@@ -135,32 +199,14 @@ async function submitApplication(userId, jobId) {
   }
 
   // Automatic submission (company / ATS / email-apply). Charge only on success.
-  if (user.credits < COST_PER_APPLICATION) {
-    throw Object.assign(new Error(`not enough credits — you need ${COST_PER_APPLICATION} credits per application`), { status: 402 });
-  }
-  // Submission itself: in this export the company/ATS/email channel is the
-  // integration point (ATS API / email send). Recorded as submitted; the
-  // per-channel adapter lives here so a real ATS/email sender can be wired in.
+  // Submission itself: the company/ATS/email channel is the integration
+  // point (ATS API / email send). A real sender can be wired into
+  // submitViaChannel. Nothing is emailed unless this returns ok.
   const submission = await submitViaChannel(job, user);
   if (!submission.ok) {
     throw Object.assign(new Error('submission failed: ' + submission.error), { status: 502 });
   }
-  const balance = deductCredits(userId, COST_PER_APPLICATION, 'application', jobId);
-  if (balance === null) throw Object.assign(new Error('not enough credits'), { status: 402 });
-  const appId = existing ? existing.id : uid('app_');
-  if (existing) {
-    d.prepare(`UPDATE applications SET status='submitted', credits_charged=?, submitted_at=? WHERE id=?`)
-      .run(COST_PER_APPLICATION, nowIso(), appId);
-  } else {
-    d.prepare(`INSERT INTO applications (id, user_id, job_id, status, origin, credits_charged, submitted_at)
-               VALUES (?,?,?,'submitted','manual',?,?)`).run(appId, userId, jobId, COST_PER_APPLICATION, nowIso());
-  }
-  const app = serializeApplication(d.prepare('SELECT * FROM applications WHERE id=?').get(appId));
-  // Exactly one email per submitted job.
-  const t = TEMPLATES.applicationSubmitted(user.name, job);
-  await sendEmail({ userId, to: user.email, subject: t.subject, text: t.text, kind: 'application_submitted' });
-  notify(d, userId, 'application_submitted', `Application submitted: ${job.title}`, `${job.title} at ${job.company}.`);
-  return { application: app, needsAccount: false };
+  return confirmSubmitted(user, job, existing, existing ? existing.origin : 'manual');
 }
 
 /** Channel adapter stub-point: replace with a real ATS API / email sender. */
@@ -213,11 +259,18 @@ async function submitWithBoardLogin(userId, jobId) {
   const job = d.prepare('SELECT * FROM jobs WHERE id=?').get(jobId);
   if (!job) throw Object.assign(new Error('job not found'), { status: 404 });
   if (job.apply_type !== 'board') return submitApplication(userId, jobId);
+  const existingBefore = getApplication(userId, jobId);
+  if (existingBefore && existingBefore.status === 'submitted') throw Object.assign(new Error('already applied to this job'), { status: 409 });
+  assertEmailVerified(userId, 'apply');
   const login = getBoardLogin(userId, job.source);
   if (!login) throw Object.assign(new Error(`Add your ${job.source} login first, then retry.`), { status: 400 });
   prepareApplication(userId, jobId, 'manual');
-  const attempt = await submitViaBoardLogin(job, login);
+  const attempt = await module.exports.submitViaBoardLogin(job, login);
   const existing = getApplication(userId, jobId);
+  if (attempt && attempt.ok) {
+    const user = d.prepare('SELECT * FROM users WHERE id=?').get(userId);
+    return confirmSubmitted(user, job, existing, 'manual');
+  }
   const reason = attempt.error;
   if (existing) {
     d.prepare(`UPDATE applications SET status='needs_account', failure_reason=? WHERE id=?`).run(reason, existing.id);

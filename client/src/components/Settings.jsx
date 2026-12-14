@@ -485,10 +485,6 @@ export default function Settings({ user, onLogout, onSelectTab, refreshUser, mod
         <h3>Notification preferences</h3>
         <form onSubmit={savePrefs}>
           <label className="small" style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8 }}>
-            <input type="checkbox" checked={!!prefs.emailLogin} onChange={(e) => setPrefs((p) => ({ ...p, emailLogin: e.target.checked }))} />
-            Email me when I sign in
-          </label>
-          <label className="small" style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8 }}>
             <input type="checkbox" checked={!!prefs.emailApplications} onChange={(e) => setPrefs((p) => ({ ...p, emailApplications: e.target.checked }))} />
             Email me when an application is submitted
           </label>
@@ -498,7 +494,7 @@ export default function Settings({ user, onLogout, onSelectTab, refreshUser, mod
           </label>
           <button type="submit" className="btn btn-sm">Save notification preferences</button>
         </form>
-        <p className="small muted" style={{ marginBottom: 0 }}>Password reset emails are always attempted. Other emails follow the choices above.</p>
+        <p className="small muted" style={{ marginBottom: 0 }}>Security emails are always sent: email verification, password reset, password changes, new-device sign-in alerts, and account closed. Application and credit emails follow the choices above.</p>
       </div>
 
       <div className="card" style={{ marginBottom: 20 }}>

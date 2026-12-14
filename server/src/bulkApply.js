@@ -25,6 +25,7 @@
  */
 const { getDb, uid, nowIso } = require('./db');
 const { STEPS, prepareApplication, submitApplication, getApplication } = require('./apply');
+const { assertEmailVerified } = require('./auth');
 const { serializeJob } = require('./jobs');
 
 const LIVE_STEPS = [...STEPS, 'Submitting application'];
@@ -179,6 +180,7 @@ async function approveBulkRun(userId, runId) {
   const found = getRun(userId, runId);
   if (!found) throw Object.assign(new Error('application run not found'), { status: 404 });
   if (found.run.status === 'done') return found;
+  assertEmailVerified(userId, 'apply');
   await processBulkRun(runId, userId, { submit: true });
   return getRun(userId, runId);
 }

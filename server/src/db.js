@@ -17,6 +17,11 @@ const DB_PATH = process.env.DATABASE_PATH || path.join(DATA_DIR, 'jobfinda.db');
 
 let db = null;
 
+/** One-time backfill: every account that already exists when email
+ * verification ships is treated as verified. New signups leave the
+ * column null until they verify. Exported so tests can replay it. */
+const GRANDFATHER_VERIFIED_SQL = `UPDATE users SET email_verified_at = COALESCE(created_at, datetime('now')) WHERE email_verified_at IS NULL;`;
+
 const MIGRATIONS = [
   // 0001 users
   [`0001_users`, `
@@ -291,6 +296,38 @@ const MIGRATIONS = [
   [`0017_bulk_run_phase`, `ALTER TABLE bulk_runs ADD COLUMN phase TEXT;`],
   [`0018_jobs_dedupe_key`, `ALTER TABLE jobs ADD COLUMN dedupe_key TEXT;`],
   [`0019_jobs_dedupe_index`, `CREATE INDEX IF NOT EXISTS idx_jobs_dedupe ON jobs(dedupe_key);`],
+  // 0020 email verification. Null means not verified. Existing accounts are
+  // marked verified in the next migration so current users are not locked out.
+  [`0020_email_verified_at`, `ALTER TABLE users ADD COLUMN email_verified_at TEXT;`],
+  [`0021_grandfather_verified`, GRANDFATHER_VERIFIED_SQL],
+  [`0022_email_verifications`, `
+    CREATE TABLE IF NOT EXISTS email_verifications (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      token_hash TEXT NOT NULL,
+      code_hash TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      used_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_verify_user ON email_verifications(user_id);
+    CREATE INDEX IF NOT EXISTS idx_verify_token ON email_verifications(token_hash);
+  `],
+  [`0023_password_reset_token`, `ALTER TABLE password_resets ADD COLUMN token_hash TEXT;`],
+  [`0024_password_reset_token_index`, `CREATE INDEX IF NOT EXISTS idx_resets_token ON password_resets(token_hash);`],
+  [`0025_email_ref_id`, `ALTER TABLE emails ADD COLUMN ref_id TEXT;`],
+  [`0026_email_ref_index`, `CREATE INDEX IF NOT EXISTS idx_emails_ref ON emails(user_id, kind, ref_id);`],
+  [`0027_login_fingerprints`, `
+    CREATE TABLE IF NOT EXISTS login_fingerprints (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      fingerprint_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      last_seen_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(user_id, fingerprint_hash)
+    );
+    CREATE INDEX IF NOT EXISTS idx_login_fp_user ON login_fingerprints(user_id);
+  `],
 ];
 
 function getDb() {
@@ -311,7 +348,7 @@ function initDb() {
     } catch (err) {
       // Idempotent ALTERs throw "duplicate column name" on a DB that
       // already has the column; record them applied and continue.
-      const alterOk = new Set(['0011_application_stage', '0016_resume_label', '0017_bulk_run_phase', '0018_jobs_dedupe_key']);
+      const alterOk = new Set(['0011_application_stage', '0016_resume_label', '0017_bulk_run_phase', '0018_jobs_dedupe_key', '0020_email_verified_at', '0023_password_reset_token', '0025_email_ref_id']);
       if (!alterOk.has(id)) throw err;
     }
     d.prepare('INSERT INTO migrations (id) VALUES (?)').run(id);
@@ -337,4 +374,4 @@ function withTransaction(d, fn) {
   }
 }
 
-module.exports = { getDb, initDb, uid, nowIso, withTransaction, DB_PATH, DATA_DIR };
+module.exports = { getDb, initDb, uid, nowIso, withTransaction, DB_PATH, DATA_DIR, GRANDFATHER_VERIFIED_SQL };
