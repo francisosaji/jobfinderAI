@@ -31,6 +31,10 @@ function standardKey(label) {
   if (/sponsor/.test(s)) return 'sponsorship';
   if (/authori[sz]ed to work|legally authorized|eligible to work|work authorization|right to work|eligib/.test(s)) return 'work_authorization';
   if (/previously (been )?employed|prior employment|previously worked|former employee|have you (ever )?(worked|been employed) (at|for|here|with us)/.test(s)) return 'prior_employment';
+  if (/relocat|willing to move|open to moving/.test(s)) return 'relocation';
+  if (/salary expectations?|compensation expectations?|pay expectations?|expected (annual )?(salary|compensation|pay)|desired (annual )?(salary|compensation|pay)|target (salary|compensation)|salary requirement/.test(s)) return 'salary_expectation';
+  if (/notice period|notice required|weeks of notice|how much notice|how soon can you start|when can you start|when are you available to start/.test(s)) return 'notice_period';
+  if (/how (did|do) you hear|how you heard|where did you hear|how did you find|how did you learn|who referred you|referral source/.test(s)) return 'how_heard';
   if (/veteran/.test(s)) return 'eeo_veteran';
   if (/disabilit/.test(s)) return 'eeo_disability';
   if (/gender/.test(s)) return 'eeo_gender';

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { api, saveGuestState } from '../lib/api.js';
 import { sourceLabel, workTypeLabel } from '../lib/jobLabels.js';
 import { AlertIcon, CheckIcon, ExternalIcon, PlayIcon, SearchIcon } from '../lib/icons.jsx';
+import ApplicationQuestions from './ApplicationQuestions.jsx';
 
 export const BOARDS = [
   'LinkedIn', 'Indeed', 'ZipRecruiter', 'Glassdoor', 'Monster',
@@ -91,6 +92,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
   const [runError, setRunError] = useState('');
   const runErrorRef = useRef(null);
   const [approving, setApproving] = useState(false);
+  const [answering, setAnswering] = useState('');
   const pollRef = React.useRef(null);
 
   const load = async (params = {}, isScan = false) => {
@@ -142,11 +144,14 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
         setRun(data.run);
         setRunItems(data.items || []);
         if (data.run.status === 'done') {
-          const submitted = (data.items || []).filter((i) => i.status === 'submitted').length;
-          const needsLogin = (data.items || []).filter((i) => i.status === 'needs_account').length;
-          const failed = (data.items || []).filter((i) => i.status === 'failed').length;
-          const skipped = (data.items || []).filter((i) => i.status === 'skipped').length;
-          setNotice(`${submitted} application(s) submitted${needsLogin ? `, ${needsLogin} need your board login` : ''}${failed ? `, ${failed} failed` : ''}${skipped ? `, ${skipped} already applied` : ''}. ${data.run.creditsCharged || 0} credits used — one confirmation email per submitted job.`);
+          const items = data.items || [];
+          const submitted = items.filter((i) => i.status === 'submitted').length;
+          const needsAnswer = items.filter((i) => (i.questions || []).length).length;
+          const needsClick = items.filter((i) => i.status === 'needs_account' && /needs your click/i.test(i.reason || '')).length;
+          const needsLogin = items.filter((i) => i.status === 'needs_account' && !/needs your click/i.test(i.reason || '') && !(i.questions || []).length).length;
+          const failed = items.filter((i) => i.status === 'failed').length;
+          const skipped = items.filter((i) => i.status === 'skipped').length;
+          setNotice(`${submitted} application(s) submitted${needsAnswer ? `, ${needsAnswer} need your answer` : ''}${needsClick ? `, ${needsClick} need your click` : ''}${needsLogin ? `, ${needsLogin} need your board login` : ''}${failed ? `, ${failed} failed` : ''}${skipped ? `, ${skipped} already applied` : ''}. ${data.run.creditsCharged || 0} credits used — one confirmation email per submitted job.`);
           setSelected(new Set());
           saveGuestState({ lastApplied: (data.items || []).map((i) => i.jobId) });
           onApplied?.();
@@ -302,6 +307,33 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
     }
   };
 
+  const submitAnswers = async (item, answers) => {
+    if (!item.applicationId || !run) return;
+    setAnswering(item.applicationId);
+    setRunError('');
+    setRunItems((items) => items.map((i) => (
+      i.jobId === item.jobId
+        ? { ...i, status: 'working', reason: '', questions: [], step: LIVE_STEPS[0], stepIndex: 0 }
+        : i
+    )));
+    try {
+      const data = await api.answerApplication(item.applicationId, answers);
+      if (data.run) {
+        setRun(data.run);
+        setRunItems(data.items || []);
+      }
+    } catch (err) {
+      setRunError(err.message || 'Could not save those answers.');
+      try {
+        const data = await api.getBulkRun(run.id);
+        setRun(data.run);
+        setRunItems(data.items || []);
+      } catch { /* the error above stays visible */ }
+    } finally {
+      setAnswering('');
+    }
+  };
+
   const startRetry = async (jobId) => {
     setRunError('');
     try {
@@ -316,6 +348,8 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
   const selectedJobs = visible.filter((j) => selected.has(j.id));
   const needsAccount = selectedJobs.filter((j) => (j.applyType || '') === 'board');
   const autoJobs = selectedJobs.filter((j) => (j.applyType || '') !== 'board');
+  const needsClickCount = runItems.filter((i) => i.status === 'needs_account' && /needs your click/i.test(i.reason || '')).length;
+  const selfSubmitCount = runItems.filter((i) => i.status === 'needs_account' && !/needs your click/i.test(i.reason || '') && !(i.questions || []).length).length;
 
   return (
     <div>
@@ -473,20 +507,20 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
           <p className="small muted" style={{ marginTop: 8 }}>
             {run.done || 0} of {run.total} done · {run.creditsCharged || 0} credits used (5 per submitted application)
           </p>
-          {runItems.filter((i) => i.status === 'needs_account' && /needs your click/i.test(i.reason || '')).length > 0 && (
+          {needsClickCount > 0 && (
             <div className="needs-login-banner">
               <AlertIcon size={18} />
               <div>
-                <strong>{runItems.filter((i) => i.status === 'needs_account' && /needs your click/i.test(i.reason || '')).length} packet{runItems.filter((i) => i.status === 'needs_account' && /needs your click/i.test(i.reason || '')).length === 1 ? '' : 's'} ready — needs your click</strong>
+                <strong>{needsClickCount} packet{needsClickCount === 1 ? '' : 's'} ready — needs your click</strong>
                 <span> — the filled answers, resume, and cover letter are saved with the direct apply link. Nothing was sent, and no credits were charged.</span>
               </div>
             </div>
           )}
-          {runItems.filter((i) => i.status === 'needs_account' && !/needs your click/i.test(i.reason || '')).length > 0 && (
+          {selfSubmitCount > 0 && (
             <div className="needs-login-banner">
               <AlertIcon size={18} />
               <div>
-                <strong>{runItems.filter((i) => i.status === 'needs_account' && !/needs your click/i.test(i.reason || '')).length} packet{runItems.filter((i) => i.status === 'needs_account' && !/needs your click/i.test(i.reason || '')).length === 1 ? '' : 's'} ready for you to submit</strong>
+                <strong>{selfSubmitCount} packet{selfSubmitCount === 1 ? '' : 's'} ready for you to submit</strong>
                 <span> — Jobfinda does not store LinkedIn or Indeed passwords and did not send these. Open the posting and apply there yourself. No credits were charged.</span>
               </div>
             </div>
@@ -496,6 +530,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
               const job = item.job || jobs.find((j) => j.id === item.jobId) || {};
               const board = sourceLabel(job.source || item.job?.source);
               const isNeedsLogin = item.status === 'needs_account';
+              const isAsking = (item.questions || []).length > 0;
               const awaitingItem = /approval/i.test(item.reason || '');
               const isCurrent = item.status === 'working' && !awaitingItem;
               const isDone = item.status === 'submitted';
@@ -509,7 +544,8 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
                       <span className="small muted"> · {job.company || ''} · {board}</span>
                     </div>
                     {isDone && <span className="pill pill-green"><CheckIcon size={13} /> Submitted</span>}
-                    {isNeedsLogin && <span className="pill pill-amber"><AlertIcon size={13} /> {/needs your click/i.test(item.reason || '') ? 'Ready — needs your click' : 'Submit it yourself'}</span>}
+                    {isAsking && <span className="pill pill-amber"><AlertIcon size={13} /> Needs your answer</span>}
+                    {isNeedsLogin && !isAsking && <span className="pill pill-amber"><AlertIcon size={13} /> {/needs your click/i.test(item.reason || '') ? 'Ready — needs your click' : 'Submit it yourself'}</span>}
                     {awaitingItem && <span className="pill pill-amber">Waiting for approval</span>}
                     {isCurrent && <span className="pill pill-blue">Preparing…</span>}
                     {item.status === 'queued' && <span className="pill">Waiting</span>}
@@ -533,10 +569,18 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
                       {item.reason}
                     </p>
                   )}
+                  {isAsking && (
+                    <ApplicationQuestions
+                      questions={item.questions}
+                      idPrefix={`run-${item.applicationId}`}
+                      disabled={answering === item.applicationId}
+                      onSubmit={(answers) => submitAnswers(item, answers)}
+                    />
+                  )}
                   {(isNeedsLogin || awaitingItem) && item.coverLetter && (
                     <pre className="resume-preview">{item.coverLetter}</pre>
                   )}
-                  {isNeedsLogin && job.url && (
+                  {isNeedsLogin && !isAsking && job.url && (
                     <div className="needs-login-actions">
                       <a className="btn btn-outline btn-sm" href={job.url} target="_blank" rel="noreferrer">
                         Open posting and submit yourself <ExternalIcon size={14} />

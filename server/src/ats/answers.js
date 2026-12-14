@@ -39,6 +39,28 @@ function saveAnswers(userId, entries) {
   return saved;
 }
 
+function isAnswerableQuestion(q) {
+  if (!q || !q.key) return false;
+  if (q.key === 'resume' || q.type === 'file') return false;
+  return true;
+}
+
+/** Every paused question needs a non-empty answer. Blank answers are not stored. */
+function requireAnswers(questions, provided) {
+  const list = (questions || []).filter(isAnswerableQuestion);
+  if (!list.length) throw Object.assign(new Error('this application is not waiting for answers'), { status: 400 });
+  if (!provided || typeof provided !== 'object' || Array.isArray(provided)) {
+    throw Object.assign(new Error('answer is required'), { status: 400 });
+  }
+  const entries = {};
+  for (const q of list) {
+    const value = provided[q.key] == null ? '' : String(provided[q.key]).trim();
+    if (!value) throw Object.assign(new Error('answer is required'), { status: 400 });
+    entries[q.key] = value;
+  }
+  return entries;
+}
+
 function looksLikeNewRequest(message) {
   return /\b(find|search|show|list|jobs?|apply|prepare|tailor|status|credits?|remote|hybrid)\b/i.test(message || '');
 }
@@ -53,4 +75,7 @@ function takePendingAnswer(state, message) {
   return q;
 }
 
-module.exports = { listAnswers, answersMap, saveAnswer, saveAnswers, takePendingAnswer, looksLikeNewRequest };
+module.exports = {
+  listAnswers, answersMap, saveAnswer, saveAnswers, requireAnswers, isAnswerableQuestion,
+  takePendingAnswer, looksLikeNewRequest,
+};

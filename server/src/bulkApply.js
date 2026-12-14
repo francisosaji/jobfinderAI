@@ -27,13 +27,18 @@ const { getDb, uid, nowIso } = require('./db');
 const { STEPS, prepareApplicationAsync, submitApplication, getApplication } = require('./apply');
 const { assertEmailVerified } = require('./auth');
 const { serializeJob } = require('./jobs');
+const { requireAnswers, isAnswerableQuestion, saveAnswers } = require('./ats/answers');
+const { setPendingAts, clearPendingAts } = require('./agent');
 
 const LIVE_STEPS = [...STEPS, 'Submitting application'];
-const STEP_DELAY_MS = 650;
+const STEP_DELAY_MS = process.env.BULK_STEP_DELAY_MS != null && process.env.BULK_STEP_DELAY_MS !== ''
+  ? Number(process.env.BULK_STEP_DELAY_MS)
+  : 650;
 const BOARD_LABELS = { linkedin: 'LinkedIn', indeed: 'Indeed', ziprecruiter: 'ZipRecruiter', glassdoor: 'Glassdoor', monster: 'Monster', simplyhired: 'SimplyHired', snagajob: 'Snagajob', careerbuilder: 'CareerBuilder', dice: 'Dice', usajobs: 'USAJOBS', company: 'Company pages' };
 const boardLabel = (s) => BOARD_LABELS[String(s || '').toLowerCase()] || String(s || 'the board');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const resumingApplications = new Set();
 
 function serializeRun(row) {
   if (!row) return null;
@@ -45,15 +50,34 @@ function serializeRun(row) {
   };
 }
 
+function publicQuestion(q) {
+  return {
+    key: q.key,
+    label: q.label,
+    prompt: q.prompt || '',
+    type: q.type || 'text',
+    options: (q.options || []).map((o) => ({ label: o.label, value: o.value })),
+  };
+}
+
+function questionsForItem(row) {
+  if (!row || row.status !== 'needs_account' || row.application_status !== 'in_review') return [];
+  let packet = {};
+  try { packet = JSON.parse(row.packet_json || '{}'); } catch { packet = {}; }
+  return (packet.unknownQuestions || []).filter(isAnswerableQuestion).map(publicQuestion);
+}
+
 function serializeItem(row) {
   if (!row) return null;
   return {
     id: row.id, runId: row.run_id, jobId: row.job_id,
+    applicationId: row.application_id || null,
     job: row.job_title ? { title: row.job_title, company: row.job_company, source: row.job_source, url: row.job_url, applyType: row.job_apply_type } : null,
     step: row.step, stepIndex: row.step_index,
     status: row.status, reason: row.reason,
     creditsCharged: row.credits_charged,
     coverLetter: row.cover_letter || null,
+    questions: questionsForItem(row),
     createdAt: row.created_at, updatedAt: row.updated_at,
   };
 }
@@ -64,7 +88,9 @@ function getRun(userId, runId) {
   if (!row) return null;
   const items = d.prepare(
     `SELECT i.*, j.title AS job_title, j.company AS job_company, j.source AS job_source,
-            j.url AS job_url, j.apply_type AS job_apply_type, a.cover_letter
+            j.url AS job_url, j.apply_type AS job_apply_type, a.cover_letter,
+            a.id AS application_id, a.status AS application_status,
+            a.failure_reason AS application_failure_reason, a.packet_json
      FROM bulk_run_items i
      LEFT JOIN jobs j ON j.id = i.job_id
      LEFT JOIN applications a ON a.job_id = i.job_id AND a.user_id = ?
@@ -149,14 +175,7 @@ async function processBulkRun(runId, userId, { submit = false } = {}) {
       updateItem(item.id, { step: 'Submitting application', step_index: STEPS.length, status: 'working', reason: '' });
       await sleep(STEP_DELAY_MS);
       const result = await submitApplication(userId, item.job_id);
-      if (result.needsClick || result.needsAnswers || result.needsAccount) {
-        updateItem(item.id, {
-          status: 'needs_account', step: 'Submitting application', step_index: STEPS.length,
-          reason: result.explanation || `Your packet is ready. Open it on ${boardLabel(job.source)} and submit it yourself. Nothing was sent, and no credits were charged.`,
-        });
-      } else {
-        updateItem(item.id, { status: 'submitted', step: 'Submitting application', step_index: STEPS.length, credits_charged: 5, reason: '' });
-      }
+      recordSubmitResult(userId, item, job, result);
     } catch (err) {
       const msg = err && err.message ? err.message : 'Application failed.';
       const already = /already applied/i.test(msg);
@@ -185,6 +204,123 @@ async function approveBulkRun(userId, runId) {
   return getRun(userId, runId);
 }
 
+function syncPending(userId, jobId, result) {
+  if (result && result.needsAnswers) {
+    setPendingAts(userId, (result.questions || []).filter(isAnswerableQuestion).map((q) => ({
+      key: q.key, label: q.label, prompt: q.prompt, jobId,
+    })));
+  } else {
+    clearPendingAts(userId, jobId);
+  }
+}
+
+function recordSubmitResult(userId, item, job, result) {
+  if (result.needsClick || result.needsAnswers || result.needsAccount) {
+    updateItem(item.id, {
+      status: 'needs_account', step: 'Submitting application', step_index: STEPS.length,
+      credits_charged: 0,
+      reason: result.explanation || `Your packet is ready. Open it on ${boardLabel(job.source)} and submit it yourself. Nothing was sent, and no credits were charged.`,
+    });
+  } else {
+    updateItem(item.id, {
+      status: 'submitted', step: 'Submitting application', step_index: STEPS.length,
+      credits_charged: 5, reason: '',
+    });
+  }
+  syncPending(userId, item.job_id, result);
+}
+
+function markRunDone(runId) {
+  const d = getDb();
+  const open = d.prepare(`SELECT COUNT(*) AS n FROM bulk_run_items WHERE run_id=? AND status IN ('queued','working')`).get(runId).n;
+  if (open) return;
+  const charged = d.prepare(`SELECT COALESCE(SUM(credits_charged),0) AS c FROM bulk_run_items WHERE run_id=?`).get(runId).c;
+  d.prepare(`UPDATE bulk_runs SET status='done', phase='done', credits_charged=?, updated_at=? WHERE id=?`).run(charged, nowIso(), runId);
+}
+
+function latestRunItem(userId, jobId) {
+  return getDb().prepare(
+    `SELECT i.* FROM bulk_run_items i
+     JOIN bulk_runs r ON r.id = i.run_id
+     WHERE r.user_id=? AND i.job_id=?
+     ORDER BY i.updated_at DESC LIMIT 1`
+  ).get(userId, jobId);
+}
+
+async function completeAnsweredApplication(userId, row) {
+  await prepareApplicationAsync(userId, row.job_id, row.origin || 'manual');
+  return submitApplication(userId, row.job_id);
+}
+
+async function runResume(userId, row, item) {
+  const d = getDb();
+  const job = d.prepare('SELECT * FROM jobs WHERE id=?').get(row.job_id);
+  try {
+    if (item) {
+      for (let i = 0; i < STEPS.length; i++) {
+        updateItem(item.id, { step: STEPS[i], step_index: i, status: 'working', reason: '' });
+        await sleep(STEP_DELAY_MS);
+      }
+      updateItem(item.id, { step: 'Submitting application', step_index: STEPS.length, status: 'working', reason: '' });
+      await sleep(STEP_DELAY_MS);
+    }
+    const result = await completeAnsweredApplication(userId, row);
+    if (item && job) recordSubmitResult(userId, item, job, result);
+    else syncPending(userId, row.job_id, result);
+    if (item) {
+      bumpRun(item.run_id);
+      markRunDone(item.run_id);
+    }
+    return result;
+  } catch (err) {
+    if (item) {
+      const msg = err && err.message ? err.message : 'Application failed.';
+      const already = /already applied/i.test(msg);
+      updateItem(item.id, {
+        status: already ? 'skipped' : 'failed',
+        step: 'Submitting application', step_index: STEPS.length,
+        reason: already ? 'Already applied to this job — no charge.' : msg,
+      });
+      bumpRun(item.run_id);
+      markRunDone(item.run_id);
+      return null;
+    }
+    throw err;
+  }
+}
+
+/**
+ * Save the applicant's answers and continue the same application:
+ * prepare again, then the approved submit. Credits stay on the submit rules.
+ * A Jobs-page run is marked running immediately so the progress card can poll.
+ */
+async function resumeFromAnswers(userId, applicationId, answers) {
+  const d = getDb();
+  const row = d.prepare('SELECT * FROM applications WHERE id=? AND user_id=?').get(applicationId, userId);
+  if (!row) throw Object.assign(new Error('application not found'), { status: 404 });
+  if (row.status === 'submitted') throw Object.assign(new Error('already applied to this job'), { status: 409 });
+  if (resumingApplications.has(row.id)) {
+    throw Object.assign(new Error('application is already resuming'), { status: 409 });
+  }
+  let packet = {};
+  try { packet = JSON.parse(row.packet_json || '{}'); } catch { packet = {}; }
+  const entries = requireAnswers(packet.unknownQuestions, answers);
+  saveAnswers(userId, entries);
+  resumingApplications.add(row.id);
+  const item = latestRunItem(userId, row.job_id);
+  if (item && item.status !== 'submitted') {
+    d.prepare(`UPDATE bulk_runs SET status='running', phase='running', updated_at=? WHERE id=?`).run(nowIso(), item.run_id);
+    updateItem(item.id, { status: 'working', step: LIVE_STEPS[0], step_index: 0, reason: '', credits_charged: 0 });
+    runResume(userId, row, item).finally(() => resumingApplications.delete(row.id)).catch(() => {});
+    return getRun(userId, item.run_id);
+  }
+  try {
+    return await runResume(userId, row, null);
+  } finally {
+    resumingApplications.delete(row.id);
+  }
+}
+
 function cancelBulkRun(userId, runId) {
   const d = getDb();
   const found = getRun(userId, runId);
@@ -196,4 +332,6 @@ function cancelBulkRun(userId, runId) {
   return getRun(userId, runId);
 }
 
-module.exports = { LIVE_STEPS, startBulkRun, getRun, activeRunFor, approveBulkRun, cancelBulkRun, serializeJob };
+module.exports = {
+  LIVE_STEPS, startBulkRun, getRun, activeRunFor, approveBulkRun, cancelBulkRun, resumeFromAnswers, serializeJob,
+};

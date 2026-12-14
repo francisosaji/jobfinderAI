@@ -1,0 +1,239 @@
+'use strict';
+/**
+ * Saved application answers are reused across differently worded questions,
+ * and answering on a paused application resumes that same submit.
+ */
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const assert = require('assert');
+const test = require('node:test');
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'jobfinda-answers-'));
+process.env.DATA_DIR = tmp;
+process.env.DATABASE_PATH = path.join(tmp, 'answers.db');
+process.env.JWT_SECRET = 'answers-test-secret';
+process.env.EMAIL_MODE = 'test';
+process.env.JOB_PROVIDER = 'demo';
+process.env.ATS_AUTOSUBMIT = 'true';
+process.env.BULK_STEP_DELAY_MS = '0';
+delete process.env.GREENHOUSE_BOARDS;
+delete process.env.LEVER_BOARDS;
+delete process.env.ASHBY_BOARDS;
+
+const { mapFields, standardKey } = require('../src/ats/mapFields');
+const { initDb, getDb } = require('../src/db');
+initDb();
+const auth = require('../src/auth');
+const { submitApplication } = require('../src/apply');
+const { getBalance } = require('../src/credits');
+const { answersMap } = require('../src/ats/answers');
+const { setBrowserSubmitter } = require('../src/ats/submit');
+const { startBulkRun, getRun, approveBulkRun, resumeFromAnswers } = require('../src/bulkApply');
+const { chatTurn } = require('../src/agent');
+
+test('one saved category answer covers other wordings of the same question', () => {
+  const keys = [
+    ['Are you authorized to work in the country where the job is located?', 'work_authorization'],
+    ['Are you legally authorized to work in the United States?', 'work_authorization'],
+    ['Will you now or in the future require sponsorship for employment visa status?', 'sponsorship'],
+    ['Do you require visa sponsorship?', 'sponsorship'],
+    ['Are you willing to relocate?', 'relocation'],
+    ['Would you relocate for this role?', 'relocation'],
+    ['What is your salary expectation?', 'salary_expectation'],
+    ['Desired annual compensation', 'salary_expectation'],
+    ['What is your notice period?', 'notice_period'],
+    ['How soon can you start?', 'notice_period'],
+    ['How did you hear about us?', 'how_heard'],
+    ['Where did you hear about this position?', 'how_heard'],
+  ];
+  for (const [label, key] of keys) assert.strictEqual(standardKey(label), key, label);
+  assert.strictEqual(standardKey('Are you able to work 3 days per week in the office?'), null);
+  assert.strictEqual(standardKey('Which programming languages do you use?'), null);
+  assert.strictEqual(standardKey('Current salary'), null);
+
+  const saved = {
+    work_authorization: 'Yes',
+    sponsorship: 'No',
+    relocation: 'Yes',
+    salary_expectation: '120000',
+    notice_period: '2 weeks',
+    how_heard: 'A friend',
+  };
+  const questions = [
+    { id: 'auth2', label: 'Are you authorized to work in the country where the job is located?', required: true, type: 'select', options: [{ label: 'Yes', value: 'yes' }, { label: 'No', value: 'no' }] },
+    { id: 'sponsor2', label: 'Do you require visa sponsorship?', required: true, type: 'select', options: [{ label: 'Yes', value: 'yes' }, { label: 'No', value: 'no' }] },
+    { id: 'move2', label: 'Would you relocate for this role?', required: true, type: 'select', options: [{ label: 'Yes', value: 'Yes' }, { label: 'No', value: 'No' }] },
+    { id: 'pay2', label: 'Desired annual compensation', required: true, type: 'text' },
+    { id: 'notice2', label: 'How soon can you start?', required: true, type: 'text' },
+    { id: 'heard2', label: 'Where did you hear about this position?', required: true, type: 'text' },
+    { id: 'custom', label: 'Which programming languages do you use?', required: true, type: 'text' },
+  ];
+  const mapped = mapFields(questions, { savedAnswers: saved });
+  const byKey = Object.fromEntries(mapped.answers.map((a) => [a.key, a.value]));
+  assert.strictEqual(byKey.work_authorization, 'Yes');
+  assert.strictEqual(byKey.sponsorship, 'No');
+  assert.strictEqual(byKey.relocation, 'Yes');
+  assert.strictEqual(byKey.salary_expectation, '120000');
+  assert.strictEqual(byKey.notice_period, '2 weeks');
+  assert.strictEqual(byKey.how_heard, 'A friend');
+  assert.deepStrictEqual(mapped.unknownRequired.map((q) => q.key), ['q:which_programming_languages_do_you_use']);
+
+  const unmatched = mapFields([
+    { id: 'rel', label: 'Are you willing to relocate?', required: true, type: 'select', options: [{ label: 'Yes', value: 'Yes' }, { label: 'No', value: 'No' }] },
+  ], { savedAnswers: { relocation: 'Maybe later' } });
+  assert.ok(unmatched.unknownRequired.some((q) => q.key === 'relocation'));
+});
+
+function insertJob(id, raw, source = 'greenhouse') {
+  getDb().prepare(`INSERT INTO jobs (id, external_id, source, title, company, location, url, apply_type, description, raw_json)
+    VALUES (?,?,?,?,?,?,?,?,?,?)`).run(
+    id, id, source, 'Security Analyst', 'Example Security', 'Austin, TX',
+    `https://job-boards.greenhouse.io/examplesecurity/jobs/${id}`, 'ats',
+    'Protect production systems.', JSON.stringify(raw),
+  );
+}
+
+async function waitFor(fn, label) {
+  for (let i = 0; i < 80; i++) {
+    const value = await fn();
+    if (value) return value;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error(label || 'timed out');
+}
+
+test('saving answers resumes the same application and does not charge until submit', async () => {
+  const user = await auth.signup({ email: 'answers@example.com', password: 'password123', name: 'Ada Lovelace' });
+  getDb().prepare('UPDATE users SET email_verified_at=? WHERE id=?').run(new Date().toISOString(), user.id);
+  assert.strictEqual(getBalance(user.id), 15);
+  let calls = 0;
+  setBrowserSubmitter(async () => {
+    calls += 1;
+    return { ok: true, confirmed: true, confirmationText: 'Thank you' };
+  });
+  try {
+    insertJob('job-ask', {
+      atsType: 'greenhouse', canAutoSubmit: true,
+      applyUrl: 'https://job-boards.greenhouse.io/examplesecurity/jobs/job-ask',
+      boardToken: 'examplesecurity', atsJobId: 'job-ask',
+      atsQuestions: [
+        { id: 'auth', label: 'Are you legally authorized to work in the United States?', required: true, type: 'select', options: [{ label: 'Yes', value: 'yes' }, { label: 'No', value: 'no' }] },
+        { id: 'heard', label: 'How did you hear about us?', required: true, type: 'text' },
+      ],
+    });
+    const { run } = startBulkRun(user.id, ['job-ask']);
+    await waitFor(async () => {
+      const found = getRun(user.id, run.id);
+      return found && found.run.phase === 'awaiting_approval' ? found : null;
+    }, 'prepare did not finish');
+    const approved = await approveBulkRun(user.id, run.id);
+    const paused = approved.items[0];
+    assert.strictEqual(paused.status, 'needs_account');
+    assert.strictEqual(paused.creditsCharged, 0);
+    assert.ok(paused.applicationId);
+    assert.deepStrictEqual(paused.questions.map((q) => q.key), ['work_authorization', 'how_heard']);
+    assert.strictEqual(calls, 0, 'unknown questions do not launch a submit');
+    assert.strictEqual(getBalance(user.id), 15);
+
+    const profile = getDb().prepare('SELECT chat_state FROM profiles WHERE user_id=?').get(user.id);
+    const pending = JSON.parse(profile.chat_state).pendingAts;
+    assert.strictEqual(pending.questions[0].key, 'work_authorization');
+    assert.strictEqual(pending.questions[0].jobId, 'job-ask');
+    const chat = await chatTurn({ userId: user.id, message: 'Yes' });
+    assert.match(chat.reply, /Saved/);
+    assert.match(chat.reply, /How did you hear about us/);
+    assert.strictEqual(answersMap(user.id).work_authorization, 'Yes');
+    assert.strictEqual(getBalance(user.id), 15, 'chat does not submit or charge');
+
+    await assert.rejects(
+      () => resumeFromAnswers(user.id, paused.applicationId, { work_authorization: '   ', how_heard: 'A friend' }),
+      (err) => err.status === 400,
+    );
+    assert.strictEqual(answersMap(user.id).how_heard, undefined);
+    assert.strictEqual(getBalance(user.id), 15);
+    assert.strictEqual(calls, 0);
+
+    const started = await resumeFromAnswers(user.id, paused.applicationId, {
+      work_authorization: 'Yes',
+      how_heard: 'A friend',
+    });
+    assert.strictEqual(started.run.status, 'running');
+    const finished = await waitFor(async () => {
+      const found = getRun(user.id, run.id);
+      return found && found.run.status === 'done' ? found : null;
+    }, 'resume did not finish');
+    assert.strictEqual(finished.items[0].status, 'submitted');
+    assert.strictEqual(finished.items[0].questions.length, 0);
+    assert.strictEqual(finished.run.creditsCharged, 5);
+    assert.strictEqual(getBalance(user.id), 10);
+    assert.strictEqual(calls, 1);
+    assert.strictEqual(answersMap(user.id).how_heard, 'A friend');
+    const afterChat = JSON.parse(getDb().prepare('SELECT chat_state FROM profiles WHERE user_id=?').get(user.id).chat_state);
+    assert.strictEqual(afterChat.pendingAts, null);
+
+    await assert.rejects(
+      () => resumeFromAnswers(user.id, paused.applicationId, { work_authorization: 'Yes', how_heard: 'A friend' }),
+      (err) => err.status === 409,
+    );
+    assert.strictEqual(getBalance(user.id), 10, 'a second resume does not charge again');
+
+    insertJob('job-next', {
+      atsType: 'greenhouse', canAutoSubmit: true,
+      applyUrl: 'https://job-boards.greenhouse.io/examplesecurity/jobs/job-next',
+      boardToken: 'examplesecurity', atsJobId: 'job-next',
+      atsQuestions: [
+        { id: 'auth', label: 'Are you authorized to work in the country where the job is located?', required: true, type: 'select', options: [{ label: 'Yes', value: 'yes' }, { label: 'No', value: 'no' }] },
+        { id: 'heard', label: 'Where did you hear about this position?', required: true, type: 'text' },
+        { id: 'notice', label: 'What is your notice period?', required: true, type: 'text' },
+      ],
+    });
+    const askedAgain = await submitApplication(user.id, 'job-next');
+    assert.strictEqual(askedAgain.needsAnswers, true);
+    assert.deepStrictEqual(askedAgain.questions.map((q) => q.key), ['notice_period']);
+    assert.strictEqual(calls, 1, 'saved answers are reused without a new submit');
+    assert.strictEqual(getBalance(user.id), 10);
+    const resumed = await resumeFromAnswers(user.id, askedAgain.application.id, { notice_period: '2 weeks' });
+    assert.strictEqual(resumed.application.status, 'submitted');
+    assert.strictEqual(resumed.application.creditsCharged, 5);
+    assert.strictEqual(getBalance(user.id), 5);
+    assert.strictEqual(calls, 2);
+    assert.strictEqual(answersMap(user.id).notice_period, '2 weeks');
+
+    setBrowserSubmitter(async () => {
+      calls += 1;
+      return { captcha: true };
+    });
+    insertJob('job-captcha', {
+      atsType: 'lever', canAutoSubmit: true,
+      applyUrl: 'https://jobs.lever.co/example/job-captcha/apply',
+      boardToken: 'example', atsJobId: 'job-captcha',
+      atsQuestions: [
+        { id: 'phone', label: 'Phone', required: true, type: 'text' },
+      ],
+    });
+    const needPhone = await submitApplication(user.id, 'job-captcha');
+    assert.strictEqual(needPhone.needsAnswers, true);
+    assert.strictEqual(calls, 2);
+    const held = await resumeFromAnswers(user.id, needPhone.application.id, { phone: '555-0100' });
+    assert.strictEqual(held.needsClick, true);
+    assert.match(held.explanation, /captcha/i);
+    assert.strictEqual(held.application.creditsCharged, 0);
+    assert.strictEqual(getBalance(user.id), 5);
+    assert.strictEqual(calls, 3);
+
+    const beforeWorkday = calls;
+    insertJob('job-wd', {
+      atsType: 'workday', canAutoSubmit: false,
+      applyUrl: 'https://acme.wd5.myworkdayjobs.com/job/1',
+      atsQuestions: [],
+    }, 'company');
+    const workday = await submitApplication(user.id, 'job-wd');
+    assert.strictEqual(workday.needsClick, true);
+    assert.match(workday.explanation, /Workday|needs your click/i);
+    assert.strictEqual(calls, beforeWorkday, 'Workday still does not auto-submit');
+    assert.strictEqual(getBalance(user.id), 5);
+  } finally {
+    setBrowserSubmitter(null);
+  }
+});
