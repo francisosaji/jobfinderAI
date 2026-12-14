@@ -20,6 +20,7 @@ const { COST_PER_APPLICATION, deductCredits } = require('./credits');
 const { sendEmail, notify, TEMPLATES, publicBase, formatWhen } = require('./email');
 const { assertEmailVerified } = require('./auth');
 const { serializeJob } = require('./jobs');
+const { isAtsJob, resolveAtsSubmission, attachAtsToPacket } = require('./ats/submit');
 
 const SOURCE_LABELS = {
   linkedin: 'LinkedIn', indeed: 'Indeed', ziprecruiter: 'ZipRecruiter', glassdoor: 'Glassdoor',
@@ -116,6 +117,18 @@ function prepareApplication(userId, jobId, origin = 'manual') {
   return { application: serializeApplication(d.prepare('SELECT * FROM applications WHERE id=?').get(appId)), packet };
 }
 
+/** Prepare the packet, then attach ATS questions and mapped answers when the posting is on a company board. */
+async function prepareApplicationAsync(userId, jobId, origin = 'manual') {
+  const prepared = prepareApplication(userId, jobId, origin);
+  const extra = await attachAtsToPacket(userId, prepared);
+  if (!extra) return prepared;
+  const d = getDb();
+  d.prepare('UPDATE applications SET packet_json=?, cover_letter=? WHERE id=?')
+    .run(JSON.stringify(extra.packet), extra.packet.coverLetter || prepared.packet.coverLetter, prepared.application.id);
+  const application = serializeApplication(d.prepare('SELECT * FROM applications WHERE id=?').get(prepared.application.id));
+  return { application, packet: extra.packet, unknownQuestions: extra.unknownQuestions || [] };
+}
+
 /**
  * Record a confirmed submission and send exactly one confirmation.
  * A second call for the same application does not send another email.
@@ -182,7 +195,26 @@ async function submitApplication(userId, jobId) {
 
   let raw = {};
   try { raw = JSON.parse(job.raw_json || '{}'); } catch { /* ignore */ }
-  const userSubmits = job.apply_type === 'board' || raw.submitMode === 'user';
+
+  let atsConfirmation = null;
+  let atsPacket = null;
+  if (isAtsJob(job)) {
+    const outcome = await resolveAtsSubmission({ userId, user, job, existing });
+    if (outcome && outcome.action === 'blocked') {
+      throw Object.assign(new Error(outcome.reason), { status: 402 });
+    }
+    if (!outcome || outcome.action !== 'submitted') {
+      return holdAtsApplication(userId, job, existing, outcome || {
+        action: 'needs_click',
+        reason: 'Ready — needs your click. Nothing was submitted and no credits were charged.',
+        packet: null,
+      });
+    }
+    atsConfirmation = outcome.confirmation || null;
+    atsPacket = outcome.packet || null;
+  }
+
+  const userSubmits = !isAtsJob(job) && (job.apply_type === 'board' || raw.submitMode === 'user');
   if (userSubmits) {
     const appId = existing ? existing.id : uid('app_');
     const boardName = ({ linkedin: 'LinkedIn', indeed: 'Indeed', ziprecruiter: 'ZipRecruiter', glassdoor: 'Glassdoor', monster: 'Monster', simplyhired: 'SimplyHired', snagajob: 'Snagajob', careerbuilder: 'CareerBuilder', dice: 'Dice', usajobs: 'USAJOBS' })[String(job.source || '').toLowerCase()] || job.source;
@@ -198,15 +230,48 @@ async function submitApplication(userId, jobId) {
     return { application: serializeApplication(d.prepare('SELECT * FROM applications WHERE id=?').get(appId)), needsAccount: true, explanation: reason };
   }
 
-  // Automatic submission (company / ATS / email-apply). Charge only on success.
-  // Submission itself: the company/ATS/email channel is the integration
-  // point (ATS API / email send). A real sender can be wired into
-  // submitViaChannel. Nothing is emailed unless this returns ok.
-  const submission = await submitViaChannel(job, user);
+  // Company/email channel, or a Greenhouse/Lever/Ashby submit that already
+  // confirmed in the browser. confirmSubmitted charges 5 credits and sends
+  // one deduped confirmation email. needs_click never reaches this.
+  const submission = isAtsJob(job) ? { ok: true, channel: 'ats' } : await submitViaChannel(job, user);
   if (!submission.ok) {
     throw Object.assign(new Error('submission failed: ' + submission.error), { status: 502 });
   }
-  return confirmSubmitted(user, job, existing, existing ? existing.origin : 'manual');
+  const result = await confirmSubmitted(user, job, existing, existing ? existing.origin : 'manual');
+  if (atsConfirmation || atsPacket) {
+    const appId = result.application.id;
+    let stored = {};
+    try { stored = JSON.parse((d.prepare('SELECT packet_json FROM applications WHERE id=?').get(appId) || {}).packet_json || '{}'); } catch { stored = {}; }
+    const merged = { ...stored, ...(atsPacket || {}) };
+    if (atsConfirmation) merged.confirmation = { ...atsConfirmation, at: nowIso() };
+    d.prepare('UPDATE applications SET packet_json=? WHERE id=?').run(JSON.stringify(merged), appId);
+    result.application = serializeApplication(d.prepare('SELECT * FROM applications WHERE id=?').get(appId));
+  }
+  return result;
+}
+
+function holdAtsApplication(userId, job, existing, outcome) {
+  const d = getDb();
+  const status = outcome.action === 'ask' ? 'in_review' : 'needs_click';
+  const reason = outcome.reason || 'Ready — needs your click. Nothing was submitted and no credits were charged.';
+  const packet = outcome.packet || null;
+  const appId = existing ? existing.id : uid('app_');
+  if (existing) {
+    d.prepare(`UPDATE applications SET status=?, failure_reason=?, packet_json=COALESCE(?, packet_json), credits_charged=0 WHERE id=?`)
+      .run(status, reason, packet ? JSON.stringify(packet) : null, appId);
+  } else {
+    d.prepare(`INSERT INTO applications (id, user_id, job_id, status, origin, failure_reason, packet_json, credits_charged)
+      VALUES (?,?,?,?, 'manual', ?, ?, 0)`)
+      .run(appId, userId, job.id, status, reason, packet ? JSON.stringify(packet) : null);
+  }
+  return {
+    application: serializeApplication(d.prepare('SELECT * FROM applications WHERE id=?').get(appId)),
+    needsAccount: false,
+    needsClick: status === 'needs_click',
+    needsAnswers: outcome.action === 'ask',
+    explanation: reason,
+    questions: outcome.questions || [],
+  };
 }
 
 /** Channel adapter stub-point: replace with a real ATS API / email sender. */
@@ -289,4 +354,4 @@ function listJobHistory(userId, { limit = 50, offset = 0 } = {}) {
   return rows.map((r) => ({ ...serializeApplication(r), job: { title: r.job_title, company: r.job_company, source: r.job_source, url: r.job_url } }));
 }
 
-module.exports = { STEPS, buildCoverLetter, buildPacket, prepareApplication, submitApplication, submitWithBoardLogin, submitViaBoardLogin, getApplication, listJobHistory, serializeApplication, submitViaChannel };
+module.exports = { STEPS, buildCoverLetter, buildPacket, prepareApplication, prepareApplicationAsync, submitApplication, submitWithBoardLogin, submitViaBoardLogin, getApplication, listJobHistory, serializeApplication, submitViaChannel };

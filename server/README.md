@@ -43,9 +43,11 @@ client build it runs API-only.
 | `EMAIL_MODE` | no | `test` forces the outbox path even if SMTP is set. |
 | `LLM_API_KEY` / `MODEL_API_KEY` / `OPENAI_API_KEY` / `XAI_API_KEY` | no | Optional. First match wins. Free-text chat works without a key. `MODEL_API_KEY` is an alias for `LLM_API_KEY`. Muse Spark keys look like `LLM_<digits>_<secret>`. |
 | `LLM_BASE_URL`, `LLM_MODEL` | no | OpenAI-compatible Chat Completions (tool calling). Muse Spark: `LLM_BASE_URL=https://api.meta.ai/v1` and `LLM_MODEL=muse-spark-1.3` (a reasoning model — the client waits 45s and does not set a small `max_tokens`; null content falls back to the rules reader). xAI: `https://api.x.ai/v1`, default model `grok-4` when the base URL is xAI and `LLM_MODEL` is unset. |
-| `GREENHOUSE_BOARDS`, `LEVER_BOARDS`, `ASHBY_BOARDS` | no | Comma-separated public ATS board names. No key required. |
+| `GREENHOUSE_BOARDS`, `LEVER_BOARDS`, `ASHBY_BOARDS` | no | Curated US boards are on by default (see `src/ats/boards.js`). Add comma-separated tokens to extend that list. Start the value with `=` (or `only:`) to replace it. Set `off` to disable that ATS. No API key and no passwords. |
+| `ATS_AUTOSUBMIT` | no | Set `true` to submit Greenhouse, Lever, and Ashby forms in headless Chromium after the user approves. Otherwise the packet is saved as ready — needs your click. Workday is never auto-submitted. |
+| `ATS_FETCH_BUDGET_MS` | no | How long a search waits on cold ATS board fetches. Default 12000. Results are cached for 10 minutes. |
 | `JSEARCH_API_KEY`, `THEIRSTACK_API_KEY` | no | Optional US job aggregators. |
-| `ALLOW_BOARD_PASSWORDS` | no | Leave unset. LinkedIn and Indeed passwords are always refused. |
+| `ALLOW_BOARD_PASSWORDS` | no | Leave unset. LinkedIn and Indeed passwords are always refused. Board passwords are not used for ATS apply. |
 
 ## Credit packs (placeholders)
 
@@ -104,6 +106,37 @@ server-side session; 12h idle expiry; explicit logout revokes).
 | DELETE | `/api/admin/users/:id` | Super Admin — remove admin (never the Super Admin) |
 | GET | `/api/admin/history` | Admin + `view_all_history` permission |
 | GET | `/api/admin/audit` | Super Admin |
+
+## Direct apply on company ATS boards
+
+Job search includes public Greenhouse, Lever, and Ashby postings for a curated list of US companies (tech, healthcare, finance, and security). Each job is tagged with its ATS and the application form URL. A LinkedIn, Dice, or other card that links out to one of those hosts is treated as that ATS job. Cards that can be submitted on Greenhouse, Lever, or Ashby show an Auto-apply badge.
+
+The server does not store board passwords. `ALLOW_BOARD_PASSWORDS` stays unset.
+
+Submitting uses the hosted form in headless Chromium, and only when `ATS_AUTOSUBMIT=true` and the user has approved the packet in the app. The same job is never submitted twice. 5 credits are charged only after the company site confirms the submission. A captcha, login wall, unreadable step, or missing browser saves the packet as **ready — needs your click** (status `needs_click`) with the answers, tailored resume, cover letter, and direct link. Workday and other ATS types always take that path.
+
+Required questions that are not on the profile are asked in chat, or filled from the per-user application answers (`GET`/`PUT /api/profile/application-answers`). Work authorization, sponsorship, and other eligibility questions are never invented. EEO questions default to “decline to self-identify” when that choice exists and the user has not set one.
+
+Playwright is optional. The server boots and deploys without it. The first time a direct submit needs Chromium and it is missing or cannot launch, the server logs that once and uses the needs-click packet.
+
+Install Chromium as the service user (no sudo):
+
+```bash
+cd /opt/jobfinda/server
+npm install playwright
+npx playwright install chromium
+```
+
+`npx playwright install chromium` downloads the browser into the user cache. It does not install operating-system libraries. Those need an administrator, once, because the service account has no sudo. On Ubuntu 24.04:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 libpango-1.0-0 libcairo2 libatspi2.0-0 libxshmfence1 fonts-liberation
+```
+
+On Ubuntu 22.04 the ALSA package is `libasound2` instead of `libasound2t64`. Do not rely on `npx playwright install --with-deps`; that asks for sudo.
+
+Lever’s postings API asks for a 1 second crawl delay, and that delay is honored. Greenhouse, Lever, and Ashby job JSON is cached. Hosted form pages are checked against robots.txt before a browser opens them. Ashby’s `/api/` path is disallowed and is not requested.
 
 ## Job boards
 

@@ -328,6 +328,37 @@ const MIGRATIONS = [
     );
     CREATE INDEX IF NOT EXISTS idx_login_fp_user ON login_fingerprints(user_id);
   `],
+  // After the email migrations (0020-0027). needs_click is the held ATS packet.
+  // SQLite cannot alter a CHECK, so the applications table is rebuilt.
+  [`0028_application_needs_click`, `
+    CREATE TABLE applications_ats (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      job_id TEXT NOT NULL REFERENCES jobs(id),
+      status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','in_review','submitted','needs_account','needs_click','failed','cancelled')),
+      origin TEXT NOT NULL DEFAULT 'manual' CHECK (origin IN ('manual','scheduled','bulk')),
+      credits_charged INTEGER NOT NULL DEFAULT 0,
+      packet_json TEXT, cover_letter TEXT, tailored_resume_id TEXT,
+      submitted_at TEXT, failure_reason TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      stage TEXT
+    );
+    INSERT INTO applications_ats (id, user_id, job_id, status, origin, credits_charged, packet_json, cover_letter, tailored_resume_id, submitted_at, failure_reason, created_at, stage)
+      SELECT id, user_id, job_id, status, origin, credits_charged, packet_json, cover_letter, tailored_resume_id, submitted_at, failure_reason, created_at, stage FROM applications;
+    DROP TABLE applications;
+    ALTER TABLE applications_ats RENAME TO applications;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_apps_user_job ON applications(user_id, job_id);
+    CREATE INDEX IF NOT EXISTS idx_apps_user ON applications(user_id);
+  `],
+  [`0029_application_answers`, `
+    CREATE TABLE IF NOT EXISTS application_answers (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      question_key TEXT NOT NULL,
+      answer TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (user_id, question_key)
+    );
+  `],
 ];
 
 function getDb() {
