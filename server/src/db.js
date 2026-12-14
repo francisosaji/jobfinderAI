@@ -291,6 +291,38 @@ const MIGRATIONS = [
   [`0017_bulk_run_phase`, `ALTER TABLE bulk_runs ADD COLUMN phase TEXT;`],
   [`0018_jobs_dedupe_key`, `ALTER TABLE jobs ADD COLUMN dedupe_key TEXT;`],
   [`0019_jobs_dedupe_index`, `CREATE INDEX IF NOT EXISTS idx_jobs_dedupe ON jobs(dedupe_key);`],
+  // 0020 — applications may be held as needs_click when the company form
+  // cannot be submitted from the server. SQLite cannot alter a CHECK, so the
+  // table is rebuilt with the extra status.
+  [`0020_application_needs_click`, `
+    CREATE TABLE applications_ats (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      job_id TEXT NOT NULL REFERENCES jobs(id),
+      status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','in_review','submitted','needs_account','needs_click','failed','cancelled')),
+      origin TEXT NOT NULL DEFAULT 'manual' CHECK (origin IN ('manual','scheduled','bulk')),
+      credits_charged INTEGER NOT NULL DEFAULT 0,
+      packet_json TEXT, cover_letter TEXT, tailored_resume_id TEXT,
+      submitted_at TEXT, failure_reason TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      stage TEXT
+    );
+    INSERT INTO applications_ats (id, user_id, job_id, status, origin, credits_charged, packet_json, cover_letter, tailored_resume_id, submitted_at, failure_reason, created_at, stage)
+      SELECT id, user_id, job_id, status, origin, credits_charged, packet_json, cover_letter, tailored_resume_id, submitted_at, failure_reason, created_at, stage FROM applications;
+    DROP TABLE applications;
+    ALTER TABLE applications_ats RENAME TO applications;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_apps_user_job ON applications(user_id, job_id);
+    CREATE INDEX IF NOT EXISTS idx_apps_user ON applications(user_id);
+  `],
+  [`0021_application_answers`, `
+    CREATE TABLE IF NOT EXISTS application_answers (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      question_key TEXT NOT NULL,
+      answer TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (user_id, question_key)
+    );
+  `],
 ];
 
 function getDb() {

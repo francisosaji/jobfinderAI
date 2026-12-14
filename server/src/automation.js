@@ -9,7 +9,7 @@
  */
 const { getDb, uid, nowIso } = require('./db');
 const { scanJobs } = require('./jobs');
-const { prepareApplication, submitApplication } = require('./apply');
+const { prepareApplicationAsync, submitApplication } = require('./apply');
 const { COST_PER_APPLICATION } = require('./credits');
 
 function serializeAutomation(row) {
@@ -103,9 +103,9 @@ async function runAutomation(automationInput) {
     const already = d.prepare('SELECT id FROM applications WHERE user_id=? AND job_id=?').get(user.id, job.id);
     if (already) { skipped++; continue; }
     try {
-      prepareApplication(user.id, job.id, 'scheduled');
+      await prepareApplicationAsync(user.id, job.id, 'scheduled');
       const result = await submitApplication(user.id, job.id);
-      if (result.needsAccount) needsAccount++;
+      if (result.needsAccount || result.needsClick || result.needsAnswers) needsAccount++;
       else applied++;
     } catch (err) {
       if (err.status === 409) skipped++;

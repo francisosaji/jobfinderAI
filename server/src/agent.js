@@ -14,7 +14,8 @@
 const { getDb, nowIso } = require('./db');
 const { scanJobs, serializeJob } = require('./jobs');
 const { completeChat, llmEnabled, messageText } = require('./llm');
-const { prepareApplication, getApplication } = require('./apply');
+const { prepareApplicationAsync, getApplication } = require('./apply');
+const { takePendingAnswer, saveAnswer } = require('./ats/answers');
 const { getBalance } = require('./credits');
 const { tailorResume } = require('./resume');
 const {
@@ -39,7 +40,7 @@ const TOOLS = [
     type: 'function',
     function: {
       name: 'search_jobs',
-      description: 'Search US job boards. Pass the role keywords only — not filler like "find me" or "apply for". Put seniority in the seniority argument.',
+      description: 'Search US job boards, including Greenhouse, Lever, and Ashby company sites. Pass the role keywords only — not filler like "find me" or "apply for". Put seniority in the seniority argument. Prefer jobs with canAutoSubmit when several matches are similar.',
       parameters: {
         type: 'object',
         properties: {
@@ -417,6 +418,9 @@ async function runSearch(ctx, slots) {
   }
   const updated = reloadProfile(profile.id);
   state.step = skipAnswered(updated, state.step || 0, state);
+  if (page.items.some((job) => job.canAutoSubmit)) {
+    reply += ' Jobs marked Auto-apply can be submitted on the company site after you approve.';
+  }
   return { reply, intent: 'search', done: true, jobs: page.items, jobsPage: page.meta };
 }
 
@@ -530,7 +534,7 @@ function runRefine(ctx, slots) {
   return { reply, intent: 'refine', done: true, jobs: page.items, jobsPage: page.meta };
 }
 
-function runPrepare(ctx, slots) {
+async function runPrepare(ctx, slots) {
   const thread = threadOf(ctx.state);
   const jobs = viewJobs(thread);
   if (!ctx.userId) {
@@ -560,26 +564,37 @@ function runPrepare(ctx, slots) {
       skipped.push(`${job.title} at ${job.company} (already submitted)`);
       continue;
     }
+    let unknown = [];
     try {
-      prepareApplication(ctx.userId, job.id, 'manual');
-      ready.push(job);
+      const prepared = await prepareApplicationAsync(ctx.userId, job.id, 'manual');
+      unknown = prepared.unknownQuestions || [];
+      ready.push({ ...job, unknownQuestions: unknown, canAutoSubmit: job.canAutoSubmit });
     } catch (err) {
       skipped.push(`${job.title}: ${err.message || 'could not prepare'}`);
     }
   }
   const shown = ready.map((job, i) => ({ ...job, listIndex: job.listIndex || i + 1 }));
+  const pending = ready.flatMap((job) => (job.unknownQuestions || []).map((q) => ({ ...q, jobId: job.id })));
+  if (pending.length) {
+    ctx.state.pendingAts = { questions: pending, index: 0 };
+  }
   let reply;
   if (ready.length) {
     const names = ready.map((j) => `${j.title} at ${j.company}`).join('; ');
+    const auto = ready.filter((j) => j.canAutoSubmit).length;
     reply = `I prepared ${ready.length} application packet${ready.length === 1 ? '' : 's'} for your review: ${names}. Nothing has been submitted and no credits were charged. Approve them from the Jobs tab when you want them sent. Each submission uses 5 credits, and I won’t apply to a job that’s already submitted.`;
+    if (auto) reply += ` ${auto} of these can be submitted directly on the company site after you approve.`;
+    const clickOnly = ready.length - auto;
+    if (clickOnly && ready.some((j) => j.atsType)) reply += ' The others are ready and need your click on the company form.';
   } else {
     reply = 'I didn’t prepare a new packet.';
   }
+  if (pending.length) reply += ` ${pending[0].prompt || `I still need your answer to “${pending[0].label}”.`} I won’t guess on that.`;
   if (skipped.length) reply += ` Skipped: ${skipped.join('; ')}.`;
   return {
     reply, intent: 'prepare_applications', done: true, jobs: shown,
     jobsPage: shown.length ? { offset: 0, limit: shown.length, total: jobs.length, hasMore: false } : null,
-    tool: { prepared: ready.length, skipped, submitted: false, creditsCharged: 0 },
+    tool: { prepared: ready.length, skipped, submitted: false, creditsCharged: 0, unknownQuestions: pending.map((q) => q.label) },
   };
 }
 
@@ -592,12 +607,14 @@ function runStatus(ctx) {
   }
   const rows = getDb().prepare('SELECT status FROM applications WHERE user_id=?').all(ctx.userId);
   const submitted = rows.filter((r) => r.status === 'submitted').length;
+  const needsClick = rows.filter((r) => r.status === 'needs_click').length;
   const tracking = rows.length - submitted;
-  const reply = pick(String(submitted) + tracking, [
+  let reply = pick(String(submitted) + tracking, [
     `You have ${submitted} submitted application${submitted === 1 ? '' : 's'} and ${tracking} still in tracking. Submitted means it was actually sent. Open Job History to review them.`,
     `${submitted} sent, ${tracking} still in tracking. I only count a job as submitted after you approve it, and I won’t send the same one twice.`,
   ]);
-  return { reply, intent: 'applications', done: true, tool: { submitted, tracking } };
+  if (needsClick) reply += ` ${needsClick} ${needsClick === 1 ? 'is' : 'are'} ready and need your click — the packet and apply link are in Job History, and no credits were charged.`;
+  return { reply, intent: 'applications', done: true, tool: { submitted, tracking, needsClick } };
 }
 
 function runTailor(ctx, slots) {
@@ -810,7 +827,7 @@ function compactJob(job) {
   return {
     index: job.listIndex, id: job.id, title: job.title, company: job.company,
     location: job.location, workType: job.workType, salaryMin: job.salaryMin, salaryMax: job.salaryMax,
-    source: job.source, url: job.url,
+    source: job.source, url: job.url, atsType: job.atsType || null, canAutoSubmit: job.canAutoSubmit === true,
   };
 }
 
@@ -824,6 +841,7 @@ function systemPrompt(profile, resume, thread) {
     'Use the tools to search, list results, explain one job, tailor a resume, prepare applications, or check status.',
     'Answer in your own words after a tool returns. Do not invent job listings.',
     'Never submit an application. prepare_applications only builds a packet for the user to approve. Never apply twice. Credits are 5 per approved submission, 15 free at signup. Prices are US dollars via Stripe, not any other currency.',
+    'Greenhouse, Lever, and Ashby jobs may be auto-submitted after approval when the server allows it. Workday always needs the user to click. Never invent answers to work authorization, sponsorship, or other legal questions — ask the user.',
     'If the user is following up (“show them”, “the first one”, “only remote”, “job 3”), use the last results instead of starting a new keyword search. A bare number is never a search query.',
     `Profile: ${JSON.stringify(publicProfile(profile))}`,
     resume ? `Resume on file: ${resume.name}. Excerpt: ${resume.excerpt}` : 'No resume on file.',
@@ -936,6 +954,24 @@ async function chatTurn({ userId = null, guestId = null, message }) {
   const state = JSON.parse(profile.chat_state || '{}');
   threadOf(state);
   const ctx = { userId, guestId, message, profile, state };
+  const pendingQ = takePendingAnswer(state, message);
+  if (pendingQ && userId) {
+    saveAnswer(userId, pendingQ.key, String(message || '').trim());
+    const questions = state.pendingAts.questions;
+    const next = (state.pendingAts.index || 0) + 1;
+    let reply;
+    if (next < questions.length) {
+      state.pendingAts.index = next;
+      const q = questions[next];
+      reply = `Saved. ${q.prompt || `Next question: ${q.label}`}`;
+    } else {
+      state.pendingAts = null;
+      reply = `Saved your answer to “${pendingQ.label}”. I still won’t submit until you approve. Say “prepare application” again and I’ll use what you just told me.`;
+    }
+    pushHistory(state, message, reply);
+    saveState(profile.id, state);
+    return { reply, done: true, intent: 'ats_answer', jobs: [], profile: publicProfile(reloadProfile(profile.id)) };
+  }
   let result = null;
   if (llmEnabled()) {
     try {

@@ -10,7 +10,8 @@ const auth = require('./auth');
 const { asyncHandler } = require('./middleware');
 const { chatTurn, startChat, publicProfile, getProfileFor } = require('./agent');
 const { BOARDS, scanJobs, listJobs, serializeJob, getLastScanStatus, rankStoredJobs } = require('./jobs');
-const { prepareApplication, submitApplication, listJobHistory } = require('./apply');
+const { prepareApplicationAsync, submitApplication, listJobHistory } = require('./apply');
+const { listAnswers, saveAnswers } = require('./ats/answers');
 const { startBulkRun, getRun, approveBulkRun, cancelBulkRun } = require('./bulkApply');
 const boardLogins = require('./boardLogins');
 const { getBalance, listTransactions } = require('./credits');
@@ -113,6 +114,14 @@ router.put('/profile', auth.requireAuth, asyncHandler(async (req, res) => {
   const userRow = d.prepare('SELECT * FROM users WHERE id=?').get(req.user.id);
   res.json({ profile: publicProfile(d.prepare('SELECT * FROM profiles WHERE id=?').get(p.id)), user: auth.publicUser(userRow) });
 }));
+router.get('/profile/application-answers', auth.requireAuth, (req, res) => {
+  res.json({ applicationAnswers: listAnswers(req.user.id) });
+});
+router.put('/profile/application-answers', auth.requireAuth, (req, res) => {
+  const body = req.body || {};
+  const entries = body.answers && typeof body.answers === 'object' ? body.answers : body;
+  res.json({ applicationAnswers: saveAnswers(req.user.id, entries), saved: listAnswers(req.user.id) });
+});
 
 function scoringProfileFor(userId) {
   const p = getProfileFor(userId, null);
@@ -185,7 +194,7 @@ router.put('/preferences', auth.requireAuth, (req, res) => {
 
 // ---- Applications ----
 router.post('/applications/:jobId/prepare', auth.requireAuth, asyncHandler(async (req, res) => {
-  res.json(prepareApplication(req.user.id, req.params.jobId, 'manual'));
+  res.json(await prepareApplicationAsync(req.user.id, req.params.jobId, 'manual'));
 }));
 router.post('/applications/:jobId/submit', auth.requireAuth, asyncHandler(async (req, res) => {
   res.json(await submitApplication(req.user.id, req.params.jobId));

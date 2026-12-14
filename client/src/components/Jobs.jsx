@@ -441,11 +441,20 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
           <p className="small muted" style={{ marginTop: 8 }}>
             {run.done || 0} of {run.total} done · {run.creditsCharged || 0} credits used (5 per submitted application)
           </p>
-          {runItems.filter((i) => i.status === 'needs_account').length > 0 && (
+          {runItems.filter((i) => i.status === 'needs_account' && /needs your click/i.test(i.reason || '')).length > 0 && (
             <div className="needs-login-banner">
               <AlertIcon size={18} />
               <div>
-                <strong>{runItems.filter((i) => i.status === 'needs_account').length} packet{runItems.filter((i) => i.status === 'needs_account').length === 1 ? '' : 's'} ready for you to submit</strong>
+                <strong>{runItems.filter((i) => i.status === 'needs_account' && /needs your click/i.test(i.reason || '')).length} packet{runItems.filter((i) => i.status === 'needs_account' && /needs your click/i.test(i.reason || '')).length === 1 ? '' : 's'} ready — needs your click</strong>
+                <span> — the filled answers, resume, and cover letter are saved with the direct apply link. Nothing was sent, and no credits were charged.</span>
+              </div>
+            </div>
+          )}
+          {runItems.filter((i) => i.status === 'needs_account' && !/needs your click/i.test(i.reason || '')).length > 0 && (
+            <div className="needs-login-banner">
+              <AlertIcon size={18} />
+              <div>
+                <strong>{runItems.filter((i) => i.status === 'needs_account' && !/needs your click/i.test(i.reason || '')).length} packet{runItems.filter((i) => i.status === 'needs_account' && !/needs your click/i.test(i.reason || '')).length === 1 ? '' : 's'} ready for you to submit</strong>
                 <span> — Jobfinda does not store LinkedIn or Indeed passwords and did not send these. Open the posting and apply there yourself. No credits were charged.</span>
               </div>
             </div>
@@ -469,7 +478,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
                       <span className="small muted"> · {job.company || ''} · {board}</span>
                     </div>
                     {isDone && <span className="pill pill-green"><CheckIcon size={13} /> Submitted</span>}
-                    {isNeedsLogin && <span className="pill pill-amber"><AlertIcon size={13} /> Submit it yourself</span>}
+                    {isNeedsLogin && <span className="pill pill-amber"><AlertIcon size={13} /> {/needs your click/i.test(item.reason || '') ? 'Ready — needs your click' : 'Submit it yourself'}</span>}
                     {awaitingItem && <span className="pill pill-amber">Waiting for approval</span>}
                     {isCurrent && <span className="pill pill-blue">Preparing…</span>}
                     {item.status === 'queued' && <span className="pill">Waiting</span>}
@@ -566,8 +575,9 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
                 <div style={{ marginTop: 6, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   {match != null && <span className="pill pill-green">{match}% match</span>}
                   <span className="pill">{sourceLabel(job.source)}</span>
+                  {job.canAutoSubmit && <span className="pill pill-green">Auto-apply</span>}
                   {salary(job) && <span className="pill pill-grey">{salary(job)}</span>}
-                  {(job.applyType || '') === 'board' && <span className="pill pill-amber">Needs your board account</span>}
+                  {(job.applyType || '') === 'board' && !job.canAutoSubmit && <span className="pill pill-amber">Needs your board account</span>}
                 </div>
               </div>
               <div className="job-actions">

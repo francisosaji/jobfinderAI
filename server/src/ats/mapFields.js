@@ -1,0 +1,177 @@
+'use strict';
+/**
+ * Map an ATS question list onto the applicant's profile, resume, and saved
+ * application answers. Legal and eligibility questions are never guessed.
+ * EEO questions default to a "decline to self-identify" choice when the form
+ * offers one and the user has not stored an answer.
+ */
+
+function slug(label) {
+  return String(label || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().replace(/\s+/g, '_').slice(0, 80);
+}
+
+function cleanLabel(label) {
+  return String(label || '').replace(/\s+/g, ' ').replace(/[✱*]+/g, '').trim();
+}
+
+function standardKey(label) {
+  const s = cleanLabel(label).toLowerCase();
+  if (!s) return null;
+  if (/preferred/.test(s) && /name/.test(s)) return 'preferred_name';
+  if (/first name/.test(s)) return 'first_name';
+  if (/last name/.test(s)) return 'last_name';
+  if (/full name|^name$/.test(s)) return 'full_name';
+  if (/e-?mail/.test(s)) return 'email';
+  if (/phone|mobile/.test(s)) return 'phone';
+  if (/linkedin/.test(s)) return 'linkedin';
+  if (/portfolio|website|github|^other$|other website/.test(s)) return 'website';
+  if (/^location$|current location|city/.test(s) && !/company/.test(s)) return 'location';
+  if (/resume|\bcv\b/.test(s)) return 'resume';
+  if (/cover letter/.test(s)) return 'cover_letter';
+  if (/sponsor/.test(s)) return 'sponsorship';
+  if (/authori[sz]ed to work|legally authorized|eligible to work|work authorization|right to work/.test(s)) return 'work_authorization';
+  if (/veteran/.test(s)) return 'eeo_veteran';
+  if (/disabilit/.test(s)) return 'eeo_disability';
+  if (/gender/.test(s)) return 'eeo_gender';
+  if (/race|ethnic/.test(s)) return 'eeo_race';
+  return null;
+}
+
+function isEeoKey(key) {
+  return key === 'eeo_veteran' || key === 'eeo_disability' || key === 'eeo_gender' || key === 'eeo_race';
+}
+
+function isLegalKey(key, label) {
+  if (key === 'work_authorization' || key === 'sponsorship') return true;
+  return /felony|criminal|conviction|citizen|permanent resident|visa|immigration/i.test(label || '');
+}
+
+function declineOption(options) {
+  return (options || []).find((o) => /decline|don'?t wish|do not wish|prefer not|choose not|not to (say|answer|self)|self-identify|wish not|i don't want|do not want to/i.test(o.label || ''));
+}
+
+function matchOption(options, answer) {
+  if (answer == null || answer === '' || !options || !options.length) return null;
+  const want = String(answer).trim().toLowerCase();
+  return options.find((o) => String(o.label || '').trim().toLowerCase() === want
+    || String(o.value || '').trim().toLowerCase() === want
+    || String(o.label || '').trim().toLowerCase().includes(want)) || null;
+}
+
+function splitName(name) {
+  const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return { first: '', last: '' };
+  if (parts.length === 1) return { first: parts[0], last: '' };
+  return { first: parts[0], last: parts.slice(1).join(' ') };
+}
+
+function valueFor(key, ctx) {
+  const name = splitName(ctx.name);
+  if (key === 'first_name' || key === 'preferred_name') return name.first;
+  if (key === 'last_name') return name.last;
+  if (key === 'full_name') return String(ctx.name || '').trim();
+  if (key === 'email') return ctx.email || '';
+  if (key === 'phone') return ctx.phone || '';
+  if (key === 'location') return ctx.location || '';
+  if (key === 'linkedin') return ctx.linkedin || '';
+  if (key === 'website') return ctx.website || '';
+  if (key === 'cover_letter') return ctx.coverLetter || '';
+  if (key === 'work_authorization') return ctx.workAuthorization || '';
+  if (key === 'sponsorship') return ctx.sponsorship || '';
+  if (isEeoKey(key)) return ctx.eeo && ctx.eeo[key] ? ctx.eeo[key] : '';
+  return '';
+}
+
+function questionKey(q) {
+  return standardKey(q.label) || `q:${slug(q.label) || q.id || q.name || 'question'}`;
+}
+
+/**
+ * @returns {{ answers: object[], unknownRequired: object[] }}
+ */
+function mapFields(questions, ctx) {
+  const answers = [];
+  const unknownRequired = [];
+  const seenUnknown = new Set();
+  for (const raw of questions || []) {
+    const label = cleanLabel(raw.label);
+    if (!label) continue;
+    const type = raw.type || 'text';
+    if (type === 'hidden') continue;
+    const key = questionKey(raw);
+    const options = raw.options || [];
+    const required = !!raw.required;
+    const entry = {
+      id: raw.id || raw.name || key,
+      key,
+      label,
+      name: raw.name || raw.id || key,
+      type,
+      required,
+      options,
+    };
+    if (key === 'resume') {
+      if (ctx.resumePath) {
+        answers.push({ ...entry, value: ctx.resumeName || 'resume', filePath: ctx.resumePath });
+      } else if (required) {
+        pushUnknown(unknownRequired, seenUnknown, { ...entry, prompt: 'Upload your resume (PDF or Word) so I can attach it. I won’t invent one.' });
+      }
+      continue;
+    }
+    if (isEeoKey(key)) {
+      const chosen = matchOption(options, valueFor(key, ctx)) || (!valueFor(key, ctx) ? declineOption(options) : null);
+      if (chosen) {
+        answers.push({ ...entry, value: chosen.label, optionValue: chosen.value });
+      } else if (required) {
+        pushUnknown(unknownRequired, seenUnknown, entry);
+      }
+      continue;
+    }
+    if (isLegalKey(key, label)) {
+      const saved = valueFor(key, ctx);
+      const chosen = options.length ? matchOption(options, saved) : null;
+      if (options.length && chosen) {
+        answers.push({ ...entry, value: chosen.label, optionValue: chosen.value });
+      } else if (!options.length && saved) {
+        answers.push({ ...entry, value: saved });
+      } else if (required) {
+        pushUnknown(unknownRequired, seenUnknown, {
+          ...entry,
+          prompt: `I need your answer to “${label}”. I won’t guess on work authorization, sponsorship, or other eligibility questions.`,
+        });
+      }
+      continue;
+    }
+    const direct = valueFor(key, ctx);
+    if (direct) {
+      if (options.length) {
+        const chosen = matchOption(options, direct);
+        if (chosen) answers.push({ ...entry, value: chosen.label, optionValue: chosen.value });
+        else if (required) pushUnknown(unknownRequired, seenUnknown, entry);
+        else answers.push({ ...entry, value: direct });
+      } else {
+        answers.push({ ...entry, value: direct });
+      }
+      continue;
+    }
+    if (required) pushUnknown(unknownRequired, seenUnknown, entry);
+  }
+  return { answers, unknownRequired };
+}
+
+function pushUnknown(list, seen, entry) {
+  const id = entry.key || entry.id;
+  if (seen.has(id)) return;
+  seen.add(id);
+  list.push({
+    id: entry.id,
+    key: entry.key,
+    label: entry.label,
+    name: entry.name,
+    type: entry.type,
+    options: entry.options || [],
+    prompt: entry.prompt || `I need your answer to “${entry.label}”.`,
+  });
+}
+
+module.exports = { mapFields, standardKey, questionKey, slug, declineOption, splitName, isLegalKey };

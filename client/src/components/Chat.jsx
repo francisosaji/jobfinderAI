@@ -202,6 +202,7 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
                             {job.company}{place ? ` · ${place}` : ''}
                             {pay ? ` · ${pay}` : ''}
                             {' · '}{sourceLabel(job.source)}
+                            {job.canAutoSubmit ? <span className="pill pill-green" style={{ marginLeft: 6 }}>Auto-apply</span> : null}
                           </div>
                           <div className="chat-job-actions">
                             {job.url && (
