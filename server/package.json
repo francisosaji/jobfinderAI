@@ -17,6 +17,9 @@
     "stripe": "^16.6.0",
     "zod": "^3.23.8"
   },
+  "devDependencies": {
+    "jsdom": "^26.1.0"
+  },
   "description": "Jobfinda AI — server for the public job-seeker AI agent (Express + node:sqlite).",
   "engines": {
     "node": ">=20"
@@ -29,7 +32,7 @@
     "migrate": "node -e \"require('./src/db').initDb(); console.log('migrations applied')\"",
     "smoke": "node scripts/smoke.js",
     "start": "node src/index.js",
-    "test": "node scripts/check-src.js && node scripts/agent-intent.test.js && node scripts/search-expand.test.js && node --test test/ats.test.js test/ats-match.test.js test/auth-client.test.js && node --test ../client/src/lib/markdown.test.js && echo OK"
+    "test": "node scripts/check-src.js && node scripts/agent-intent.test.js && node scripts/search-expand.test.js && node --test test/ats.test.js test/ats-match.test.js test/ats-ashby.test.js test/auth-client.test.js && node --test ../client/src/lib/markdown.test.js && echo OK"
   },
   "type": "commonjs",
   "version": "1.0.0"

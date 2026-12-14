@@ -3,15 +3,50 @@
  * Optional Playwright submitter. The package is not required to boot or deploy.
  * If Chromium cannot be loaded, this logs once and the caller uses the
  * "ready — needs your click" packet instead of submitting.
+ * A captcha is only detected. It is never solved or bypassed.
  */
 const fs = require('fs');
 const path = require('path');
 const { DATA_DIR } = require('../db');
 const { urlAllowed } = require('./robots');
+const { logAts, makeAtsDiagnostics, trimAtsError } = require('./diagnostics');
 
 let missingLogged = false;
 let launchLogged = false;
 let queue = Promise.resolve();
+
+const FORM_WAIT_MS = 15000;
+const FORM_FIELD_SELECTOR = [
+  '.ashby-application-form-field-entry',
+  'input[type="file"]',
+  'form input:not([type="hidden"])',
+  'form textarea:not([name="g-recaptcha-response"])',
+  'form select',
+  '.application-question input',
+].join(', ');
+const CAPTCHA_SELECTOR = [
+  'iframe[src*="recaptcha"]',
+  'iframe[src*="hcaptcha"]',
+  'iframe[src*="challenges.cloudflare.com"]',
+  'iframe[src*="turnstile"]',
+  '.g-recaptcha',
+  '.h-captcha',
+  'textarea[name="g-recaptcha-response"]',
+  'textarea[name="h-captcha-response"]',
+].join(', ');
+
+function formWaitSelector(applyUrl) {
+  if (/ashbyhq\.com/i.test(String(applyUrl || ''))) return '.ashby-application-form-field-entry';
+  return FORM_FIELD_SELECTOR;
+}
+
+function browserNavigationPlan(applyUrl) {
+  return {
+    waitUntil: 'domcontentloaded',
+    selector: formWaitSelector(applyUrl),
+    timeoutMs: FORM_WAIT_MS,
+  };
+}
 
 function logMissing() {
   if (missingLogged) return;
@@ -50,87 +85,460 @@ async function launchChromium(pw) {
   }
 }
 
-function extractQuestionsInPage() {
+/**
+ * Read hosted application controls. Runs inside the page (Playwright evaluate)
+ * and in unit tests against a DOM. Self-contained: no outer bindings.
+ * Ashby renders questions after load: yes/no buttons, checkbox and radio
+ * groups, a resume file input, and a location combobox with no name.
+ * The hidden reCAPTCHA textarea and other hidden fields are not questions.
+ */
+function extractFormQuestions(rootDoc) {
+  const doc = rootDoc || (typeof document !== 'undefined' ? document : globalThis.document);
   const questions = [];
   const seen = new Set();
-  const controls = document.querySelectorAll('input, textarea, select');
+
+  function clean(s) {
+    return String(s || '').replace(/[✱*]/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+  function textOf(node) {
+    if (!node) return '';
+    return String(node.textContent || '');
+  }
+  function cssEscape(value) {
+    if (typeof CSS !== 'undefined' && CSS.escape) return CSS.escape(String(value));
+    return String(value).replace(/["\\]/g, '\\$&');
+  }
+  function push(q) {
+    const label = clean(q.label);
+    if (!label) return;
+    if (/g-recaptcha-response|h-captcha-response/i.test(label)) return;
+    const id = q.id || q.name || label;
+    if (/g-recaptcha-response|h-captcha-response/i.test(String(id))) return;
+    const key = `${String(id).toLowerCase()}::${label.toLowerCase()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    questions.push({
+      id: String(id),
+      name: String(q.name || q.id || label),
+      label,
+      required: !!q.required,
+      type: q.type || 'text',
+      options: q.options || [],
+    });
+  }
+  function entryOf(el) {
+    if (!el || !el.closest) return null;
+    return el.closest('.ashby-application-form-field-entry')
+      || el.closest('[data-field-path]')
+      || el.closest('fieldset')
+      || el.parentElement;
+  }
+  function titleOf(container) {
+    if (!container || !container.querySelector) return '';
+    const title = container.querySelector('.ashby-application-form-question-title');
+    if (title && clean(textOf(title))) return textOf(title);
+    const legend = container.querySelector('legend');
+    if (legend && clean(textOf(legend))) return textOf(legend);
+    return '';
+  }
+  function fieldPath(container) {
+    if (!container) return '';
+    if (container.getAttribute && container.getAttribute('data-field-path')) {
+      return container.getAttribute('data-field-path');
+    }
+    const parent = container.closest ? container.closest('[data-field-path]') : null;
+    return parent ? parent.getAttribute('data-field-path') || '' : '';
+  }
+  function requiredOf(container, control) {
+    const title = container && container.querySelector
+      ? container.querySelector('.ashby-application-form-question-title, legend')
+      : null;
+    if (title) {
+      if (/_required/i.test(title.getAttribute('class') || '')) return true;
+      if (/[✱*]/.test(textOf(title))) return true;
+    }
+    if (container && container.getAttribute && container.getAttribute('aria-required') === 'true') return true;
+    if (control && (control.required || (control.getAttribute && control.getAttribute('aria-required') === 'true'))) return true;
+    return false;
+  }
+  function optionText(input) {
+    const id = input.id;
+    if (id) {
+      const lab = doc.querySelector(`label[for="${cssEscape(id)}"]`);
+      if (lab && clean(textOf(lab))) return clean(textOf(lab));
+    }
+    const wrap = input.closest ? input.closest('label') : null;
+    if (wrap && clean(textOf(wrap))) return clean(textOf(wrap));
+    const aria = input.getAttribute && input.getAttribute('aria-label');
+    if (clean(aria || '')) return clean(aria);
+    return clean(input.value || '');
+  }
+  function identOf(el) {
+    return `${el.getAttribute('name') || ''} ${el.id || ''} ${el.getAttribute('class') || ''}`;
+  }
+  function skipControl(el) {
+    if (!el || !el.getAttribute) return true;
+    const type = (el.getAttribute('type') || '').toLowerCase();
+    if (/g-recaptcha-response|h-captcha-response|recaptcha-token/i.test(identOf(el))) return true;
+    if (type === 'hidden' || type === 'submit' || type === 'button' || type === 'reset' || type === 'image') return true;
+    if (el.closest && el.closest('.ashby-application-form-input-yesno')) return true;
+    if (type === 'file' || type === 'checkbox' || type === 'radio') return false;
+    if (el.getAttribute('role') === 'combobox' || el.getAttribute('aria-autocomplete')) return false;
+    if (el.hasAttribute && el.hasAttribute('hidden')) return true;
+    if (el.getAttribute('aria-hidden') === 'true') return true;
+    const style = el.getAttribute('style') || '';
+    if (/display\s*:\s*none|visibility\s*:\s*hidden/i.test(style)) return true;
+    return false;
+  }
+  function labelForControl(el) {
+    if (el.id) {
+      const lab = doc.querySelector(`label[for="${cssEscape(el.id)}"]`);
+      if (lab && clean(textOf(lab))) return textOf(lab);
+    }
+    const labelledBy = el.getAttribute('aria-labelledby');
+    if (labelledBy) {
+      const text = labelledBy.split(/\s+/).map((id) => {
+        const n = doc.getElementById(id);
+        return n ? textOf(n) : '';
+      }).join(' ');
+      if (clean(text)) return text;
+    }
+    const aria = el.getAttribute('aria-label');
+    if (clean(aria || '')) return aria;
+    const titled = titleOf(entryOf(el));
+    if (clean(titled)) return titled;
+    const wrap = el.closest ? el.closest('label') : null;
+    if (wrap && clean(textOf(wrap))) return textOf(wrap);
+    return el.getAttribute('placeholder') || '';
+  }
+
+  const ashby = !!(doc.querySelector('.ashby-application-form-container, .ashby-application-form-field-entry, .ashby-application-form-input-yesno'));
+  const root = doc.querySelector('.ashby-application-form-container') || doc.body || doc;
+
+  if (ashby && root) {
+    root.querySelectorAll('.ashby-application-form-input-yesno').forEach((group) => {
+      const buttons = [...group.querySelectorAll('button')].filter((b) => clean(textOf(b)));
+      if (buttons.length < 2) return;
+      const entry = entryOf(group);
+      const path = fieldPath(entry) || fieldPath(group);
+      const label = titleOf(entry) || group.getAttribute('aria-label') || '';
+      push({
+        id: path || clean(label),
+        name: path || clean(label),
+        label,
+        required: requiredOf(entry, group),
+        type: 'select',
+        options: buttons.map((b) => ({ label: clean(textOf(b)), value: clean(textOf(b)) })),
+      });
+    });
+
+    const checkboxSeen = new Set();
+    root.querySelectorAll('input[type="checkbox"]').forEach((el) => {
+      if (checkboxSeen.has(el) || skipControl(el)) return;
+      const entry = entryOf(el);
+      const boxes = [...(entry ? entry.querySelectorAll('input[type="checkbox"]') : [el])].filter((b) => !skipControl(b));
+      boxes.forEach((b) => checkboxSeen.add(b));
+      if (!boxes.length) return;
+      const options = boxes.map((b) => {
+        const text = optionText(b);
+        return { label: text, value: b.value || text };
+      }).filter((o) => o.label);
+      const path = fieldPath(entry);
+      const label = titleOf(entry) || (options[0] && options[0].label) || '';
+      push({
+        id: path || el.getAttribute('name') || el.id || clean(label),
+        name: path || el.getAttribute('name') || el.id || clean(label),
+        label,
+        required: requiredOf(entry, el),
+        type: 'select',
+        options,
+      });
+    });
+
+    const radioSeen = new Set();
+    root.querySelectorAll('input[type="radio"]').forEach((el) => {
+      if (radioSeen.has(el) || skipControl(el)) return;
+      const entry = entryOf(el);
+      let group = entry ? [...entry.querySelectorAll('input[type="radio"]')] : [el];
+      group = group.filter((r) => !skipControl(r));
+      if (group.length < 2 && el.getAttribute('name')) {
+        group = [...root.querySelectorAll(`input[type="radio"][name="${cssEscape(el.getAttribute('name'))}"]`)].filter((r) => !skipControl(r));
+      }
+      group.forEach((r) => radioSeen.add(r));
+      const options = group.map((r) => {
+        const text = optionText(r);
+        return { label: text, value: r.value || text };
+      }).filter((o) => o.label);
+      const path = fieldPath(entry);
+      const name = path || el.getAttribute('name') || clean(titleOf(entry));
+      push({
+        id: name,
+        name,
+        label: titleOf(entry) || el.getAttribute('name') || '',
+        required: requiredOf(entry, el) || group.some((r) => r.required),
+        type: 'select',
+        options,
+      });
+    });
+
+    root.querySelectorAll('input, textarea, select').forEach((el) => {
+      const type = (el.getAttribute('type') || '').toLowerCase();
+      if (type === 'checkbox' || type === 'radio') return;
+      if (skipControl(el)) return;
+      const autofill = el.closest && el.closest('.ashby-application-form-autofill-uploader, .ashby-application-form-autofill-pane, .ashby-application-form-autofill-input');
+      if (autofill && type === 'file') return;
+      const entry = entryOf(el);
+      const path = fieldPath(entry);
+      const label = labelForControl(el);
+      const tag = (el.tagName || '').toUpperCase();
+      let qType = 'text';
+      let options = [];
+      if (type === 'file') qType = 'file';
+      else if (tag === 'TEXTAREA') qType = 'textarea';
+      else if (tag === 'SELECT') {
+        qType = 'select';
+        options = [...el.options].map((o) => ({
+          value: o.value,
+          label: clean(o.label || o.textContent || ''),
+        })).filter((o) => o.label);
+      }
+      const id = path || el.getAttribute('name') || el.id || clean(label);
+      push({
+        id,
+        name: id,
+        label,
+        required: requiredOf(entry, el),
+        type: qType,
+        options,
+      });
+    });
+
+    if (!questions.some((q) => q.type === 'file')) {
+      const file = root.querySelector('input[type="file"]');
+      if (file) {
+        const entry = entryOf(file);
+        push({
+          id: fieldPath(entry) || file.getAttribute('name') || file.id || '_systemfield_resume',
+          name: fieldPath(entry) || file.getAttribute('name') || file.id || '_systemfield_resume',
+          label: titleOf(entry) || 'Resume',
+          required: requiredOf(entry, file),
+          type: 'file',
+          options: [],
+        });
+      }
+    }
+    if (questions.length) return questions;
+  }
+
+  const controls = doc.querySelectorAll('input, textarea, select');
+  const genericSeen = new Set();
+  function labelFor(el) {
+    if (el.id) {
+      const lab = doc.querySelector(`label[for="${cssEscape(el.id)}"]`);
+      if (lab) return textOf(lab);
+    }
+    const wrap = el.closest ? el.closest('label') : null;
+    if (wrap) return textOf(wrap);
+    const prev = el.closest ? el.closest('div, li, p') : null;
+    const lab = prev && prev.querySelector('label');
+    return lab ? textOf(lab) : '';
+  }
   for (const el of controls) {
     const type = (el.getAttribute('type') || el.tagName || '').toLowerCase();
-    if (type === 'hidden' || type === 'submit' || type === 'button' || type === 'checkbox' && !el.name) continue;
+    if (type === 'hidden' || type === 'submit' || type === 'button') continue;
+    if (type === 'checkbox' && !el.name) continue;
     const name = el.getAttribute('name') || el.id || '';
-    if (!name || seen.has(name)) continue;
+    if (/g-recaptcha-response|h-captcha-response/i.test(`${name} ${el.id || ''}`)) continue;
+    if (!name || genericSeen.has(name)) continue;
     if (type === 'radio') {
-      seen.add(name);
-      const group = [...document.querySelectorAll(`input[type="radio"][name="${CSS.escape(name)}"]`)];
+      genericSeen.add(name);
+      const group = [...doc.querySelectorAll(`input[type="radio"][name="${cssEscape(name)}"]`)];
       const options = group.map((radio) => {
         const id = radio.id;
-        const lab = id ? document.querySelector(`label[for="${CSS.escape(id)}"]`) : null;
-        return { value: radio.value || '', label: (lab && lab.innerText || radio.value || '').trim() };
+        const lab = id ? doc.querySelector(`label[for="${cssEscape(id)}"]`) : null;
+        return { value: radio.value || '', label: clean((lab && textOf(lab)) || radio.value || '') };
       }).filter((o) => o.label);
-      const label = labelFor(el) || name;
-      questions.push({ id: name, name, label, required: group.some((r) => r.required), type: 'select', options });
+      const label = clean(labelFor(el) || name);
+      if (!label) continue;
+      questions.push({
+        id: name,
+        name,
+        label,
+        required: group.some((r) => r.required),
+        type: 'select',
+        options,
+      });
       continue;
     }
-    seen.add(name);
-    const label = labelFor(el) || el.getAttribute('aria-label') || el.getAttribute('placeholder') || name;
+    genericSeen.add(name);
+    const label = clean(labelFor(el) || el.getAttribute('aria-label') || el.getAttribute('placeholder') || name);
+    if (!label) continue;
     const options = el.tagName === 'SELECT'
-      ? [...el.options].map((o) => ({ value: o.value, label: (o.label || o.textContent || '').trim() })).filter((o) => o.label)
+      ? [...el.options].map((o) => ({ value: o.value, label: clean(o.label || o.textContent || '') })).filter((o) => o.label)
       : [];
     questions.push({
       id: name,
       name,
-      label: label.trim(),
+      label,
       required: !!(el.required || el.getAttribute('aria-required') === 'true'),
       type: type === 'file' ? 'file' : el.tagName === 'TEXTAREA' ? 'textarea' : options.length ? 'select' : 'text',
       options,
     });
   }
-  function labelFor(el) {
-    if (el.id) {
-      const lab = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
-      if (lab) return lab.innerText || '';
-    }
-    const wrap = el.closest('label');
-    if (wrap) return wrap.innerText || '';
-    const prev = el.closest('div, li, p');
-    const lab = prev && prev.querySelector('label');
-    return lab ? lab.innerText || '' : '';
-  }
-  return questions.filter((q) => q.label);
+  return questions.filter((q) => q.label && !/g-recaptcha-response/i.test(q.name));
 }
 
-async function withPage(applyUrl, fn) {
-  const allowed = await urlAllowed(applyUrl);
-  if (!allowed) return { robotsBlocked: true };
+async function withPage(applyUrl, fn, ctx) {
+  const meta = {
+    applicationId: ctx && ctx.applicationId,
+    atsType: ctx && ctx.atsType,
+  };
+  let allowed = false;
+  try {
+    allowed = await urlAllowed(applyUrl);
+  } catch (err) {
+    logAts('error', { ...meta, stage: 'robots', result: 'error', error: err });
+    return {
+      robotsBlocked: true,
+      diagnostics: makeAtsDiagnostics({ stage: 'robots', reason: 'robots_blocked', error: err }),
+    };
+  }
+  logAts(allowed ? 'log' : 'error', { ...meta, stage: 'robots', result: allowed ? 'allowed' : 'blocked' });
+  if (!allowed) {
+    return {
+      robotsBlocked: true,
+      diagnostics: makeAtsDiagnostics({ stage: 'robots', reason: 'robots_blocked' }),
+    };
+  }
   const pw = loadPlaywright();
-  if (!pw) return { browserUnavailable: true };
+  if (!pw) {
+    logAts('error', { ...meta, stage: 'browser_launch', result: 'unavailable', error: 'playwright_missing' });
+    return {
+      browserUnavailable: true,
+      diagnostics: makeAtsDiagnostics({ stage: 'browser_launch', reason: 'browser_unavailable', error: 'playwright_missing' }),
+    };
+  }
   const browser = await launchChromium(pw);
-  if (!browser) return { browserUnavailable: true };
+  if (!browser) {
+    logAts('error', { ...meta, stage: 'browser_launch', result: 'failed', error: 'chromium_launch_failed' });
+    return {
+      browserUnavailable: true,
+      diagnostics: makeAtsDiagnostics({ stage: 'browser_launch', reason: 'browser_unavailable', error: 'chromium_launch_failed' }),
+    };
+  }
+  logAts('log', { ...meta, stage: 'browser_launch', result: 'ok' });
   try {
     const page = await browser.newPage({ userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36' });
-    await page.goto(applyUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
-    await new Promise((r) => setTimeout(r, 1200));
-    return await fn(page);
+    const plan = browserNavigationPlan(applyUrl);
+    let response = null;
+    try {
+      response = await page.goto(applyUrl, { waitUntil: plan.waitUntil, timeout: 20000 });
+    } catch (err) {
+      logAts('error', { ...meta, stage: 'navigation', result: 'error', error: err });
+      return {
+        unrecognized: true,
+        error: trimAtsError(err),
+        diagnostics: makeAtsDiagnostics({ stage: 'navigation', reason: 'navigation_failed', error: err }),
+      };
+    }
+    let status = 0;
+    try { status = response ? response.status() : 0; } catch { status = 0; }
+    logAts(status >= 400 ? 'error' : 'log', {
+      ...meta,
+      stage: 'navigation',
+      result: status ? String(status) : 'ok',
+      counts: { status },
+    });
+    if (status >= 400) {
+      return {
+        unrecognized: true,
+        error: `HTTP ${status}`,
+        diagnostics: makeAtsDiagnostics({
+          stage: 'navigation', reason: 'navigation_failed', counts: { status }, error: `HTTP ${status}`,
+        }),
+      };
+    }
+    try {
+      await page.waitForSelector(plan.selector, { timeout: plan.timeoutMs });
+    } catch (err) {
+      logAts('error', { ...meta, stage: 'navigation', result: 'form_timeout', error: err });
+      return {
+        unrecognized: true,
+        error: trimAtsError(err),
+        diagnostics: makeAtsDiagnostics({ stage: 'navigation', reason: 'form_timeout', error: err }),
+      };
+    }
+    return await fn(page, meta);
   } catch (err) {
-    return { unrecognized: true, error: err && err.message ? err.message : 'browser step failed' };
+    logAts('error', { ...meta, stage: 'browser', result: 'error', error: err });
+    return {
+      unrecognized: true,
+      error: trimAtsError(err),
+      diagnostics: makeAtsDiagnostics({ stage: 'browser', reason: 'browser_error', error: err }),
+    };
   } finally {
     await browser.close().catch(() => {});
   }
 }
 
-async function readFormQuestions(applyUrl) {
+async function readFormQuestions(applyUrl, ctx) {
   return enqueue(async () => {
-    const result = await withPage(applyUrl, async (page) => {
-      const questions = await page.evaluate(extractQuestionsInPage);
-      return { questions };
-    });
-    if (result && result.questions) return result.questions;
-    return null;
+    const result = await withPage(applyUrl, async (page, meta) => {
+      const blocked = await pageBlocked(page);
+      let questions = [];
+      try {
+        questions = await page.evaluate(extractFormQuestions);
+        if (!Array.isArray(questions)) questions = [];
+      } catch (err) {
+        logAts('error', { ...meta, stage: 'questions', result: 'error', counts: { questions: 0 }, error: err });
+        return {
+          questions: [],
+          captcha: !!(blocked && blocked.captcha),
+          loginWall: !!(blocked && blocked.loginWall),
+          unreadable: true,
+          diagnostics: makeAtsDiagnostics({
+            stage: 'questions', reason: 'extract_failed', counts: { questions: 0 }, error: err,
+          }),
+        };
+      }
+      const captcha = !!(blocked && blocked.captcha);
+      logAts(questions.length ? 'log' : 'error', {
+        ...meta,
+        stage: 'questions',
+        result: questions.length ? 'found' : 'none',
+        counts: { questions: questions.length },
+      });
+      if (captcha) {
+        logAts('error', { ...meta, stage: 'captcha', result: 'detected', counts: { questions: questions.length } });
+      }
+      const reason = captcha ? 'captcha' : (questions.length ? 'questions_found' : 'no_questions');
+      return {
+        questions,
+        captcha,
+        loginWall: !!(blocked && blocked.loginWall),
+        unreadable: !questions.length,
+        diagnostics: makeAtsDiagnostics({
+          stage: captcha ? 'captcha' : 'questions',
+          reason,
+          counts: { questions: questions.length },
+        }),
+      };
+    }, ctx);
+    return result;
   });
 }
 
 async function pageBlocked(page) {
-  const captcha = await page.locator('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="challenges.cloudflare.com"], iframe[src*="turnstile"], .g-recaptcha, .h-captcha').count();
+  // Detect only. Do not click, solve, or otherwise interact with the widget.
+  let captcha = await page.locator(CAPTCHA_SELECTOR).count();
+  if (!captcha) {
+    try {
+      await page.waitForSelector(CAPTCHA_SELECTOR, { timeout: 2000, state: 'attached' });
+      captcha = await page.locator(CAPTCHA_SELECTOR).count();
+    } catch {
+      captcha = 0;
+    }
+  }
   if (captcha) return { captcha: true };
   const passwords = await page.locator('input[type="password"]').count();
   const files = await page.locator('input[type="file"]').count();
@@ -143,8 +551,11 @@ async function fillAnswers(page, answers) {
   const missed = [];
   for (const answer of answers || []) {
     if (answer.filePath) {
-      const named = page.locator(`input[type="file"][name=${JSON.stringify(answer.name)}]`).first();
-      const target = (await named.count()) ? named : page.locator('input[type="file"]').first();
+      const named = answer.name
+        ? page.locator(`input[type="file"][name=${JSON.stringify(answer.name)}]`).first()
+        : page.locator('input[type="file"]').first();
+      const namedCount = answer.name ? await named.count() : 0;
+      const target = namedCount ? named : page.locator('input[type="file"]').first();
       if (await target.count()) {
         await target.setInputFiles(answer.filePath);
         continue;
@@ -153,55 +564,146 @@ async function fillAnswers(page, answers) {
       continue;
     }
     const filled = await page.evaluate((a) => {
-      const sel = a.name ? document.querySelector(`[name="${CSS.escape(a.name)}"]`) : null;
+      function norm(s) { return String(s || '').replace(/\s+/g, ' ').trim().toLowerCase(); }
+      function cssEscape(value) {
+        if (typeof CSS !== 'undefined' && CSS.escape) return CSS.escape(String(value));
+        return String(value).replace(/["\\]/g, '\\$&');
+      }
+      const want = norm(a.optionValue || a.value);
+      const label = norm(a.label);
+      function setText(el, value) {
+        if (!el) return false;
+        const tag = el.tagName;
+        if (tag === 'SELECT') {
+          const opt = [...el.options].find((o) => o.value === value || norm(o.label || o.textContent) === norm(value));
+          if (!opt) return false;
+          el.value = opt.value;
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          return true;
+        }
+        if ((el.getAttribute('type') || '').toLowerCase() === 'radio') {
+          const group = [...document.querySelectorAll(`input[type="radio"][name="${cssEscape(el.name)}"]`)];
+          const radio = group.find((r) => r.value === value || norm(r.value) === norm(value));
+          if (!radio) return false;
+          radio.click();
+          return true;
+        }
+        el.focus();
+        el.value = String(a.value || '');
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      }
+      const entries = [...document.querySelectorAll('.ashby-application-form-field-entry, [data-field-path]')];
+      const entry = entries.find((e) => {
+        const path = e.getAttribute('data-field-path') || '';
+        if (a.name && path === a.name) return true;
+        if (a.name && e.querySelector(`[name="${cssEscape(a.name)}"]`)) return true;
+        const title = e.querySelector('.ashby-application-form-question-title, legend');
+        const text = norm(title && title.textContent);
+        return label && text && (text === label || text.includes(label.slice(0, 48)));
+      });
+      if (entry) {
+        const yesno = entry.querySelector('.ashby-application-form-input-yesno');
+        if (yesno) {
+          const btn = [...yesno.querySelectorAll('button')].find((b) => norm(b.textContent) === want || norm(b.textContent) === norm(a.value));
+          if (!btn) return false;
+          btn.click();
+          return true;
+        }
+        const radios = [...entry.querySelectorAll('input[type="radio"]')];
+        if (radios.length) {
+          const radio = radios.find((r) => {
+            const wrap = r.closest('label');
+            const id = r.id;
+            const lab = id ? document.querySelector(`label[for="${cssEscape(id)}"]`) : null;
+            const text = norm((lab && lab.textContent) || (wrap && wrap.textContent) || r.value);
+            return r.value === String(a.optionValue || '') || norm(r.value) === want || text === want || text === norm(a.value);
+          });
+          if (!radio) return false;
+          radio.click();
+          return true;
+        }
+        const boxes = [...entry.querySelectorAll('input[type="checkbox"]')];
+        if (boxes.length) {
+          const box = boxes.find((r) => {
+            const wrap = r.closest('label');
+            const text = norm((wrap && wrap.textContent) || r.value);
+            return norm(r.value) === want || text === want || (want && text.includes(want));
+          });
+          if (!box) return false;
+          if (!box.checked) box.click();
+          return true;
+        }
+        const el = entry.querySelector('select, textarea, [role="combobox"], input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"])');
+        if (el) return setText(el, String(a.optionValue || a.value || ''));
+      }
+      const sel = a.name ? document.querySelector(`[name="${cssEscape(a.name)}"]`) : null;
       const el = sel || [...document.querySelectorAll('label')].map((lab) => {
-        if (!lab.innerText || !lab.innerText.toLowerCase().includes(String(a.label || '').toLowerCase().slice(0, 40))) return null;
+        if (!lab.textContent || !norm(lab.textContent).includes(label.slice(0, 40))) return null;
         const id = lab.getAttribute('for');
         return (id && document.getElementById(id)) || lab.querySelector('input, textarea, select');
       }).find(Boolean);
       if (!el) return false;
-      const tag = el.tagName;
-      const value = a.optionValue != null && a.optionValue !== '' ? String(a.optionValue) : String(a.value || '');
-      if (tag === 'SELECT') {
-        const opt = [...el.options].find((o) => o.value === value || (o.label || '').trim().toLowerCase() === String(a.value || '').trim().toLowerCase());
-        if (!opt) return false;
-        el.value = opt.value;
-        el.dispatchEvent(new Event('change', { bubbles: true }));
-        return true;
-      }
-      if ((el.getAttribute('type') || '').toLowerCase() === 'radio') {
-        const group = [...document.querySelectorAll(`input[type="radio"][name="${CSS.escape(el.name)}"]`)];
-        const radio = group.find((r) => r.value === value || r.value.toLowerCase() === value.toLowerCase());
-        if (!radio) return false;
-        radio.click();
-        return true;
-      }
-      el.focus();
-      el.value = String(a.value || '');
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      el.dispatchEvent(new Event('change', { bubbles: true }));
-      return true;
+      if (/g-recaptcha-response|h-captcha-response/i.test(`${el.getAttribute('name') || ''} ${el.id || ''}`)) return false;
+      return setText(el, String(a.optionValue || a.value || ''));
     }, { name: answer.name, label: answer.label, value: answer.value, optionValue: answer.optionValue || '' });
     if (!filled && answer.required) missed.push(answer.label);
   }
   return missed;
 }
 
-async function submitHostedForm({ applyUrl, answers, confirmationId }) {
-  return enqueue(() => withPage(applyUrl, async (page) => {
+async function submitHostedForm({ applyUrl, answers, confirmationId, applicationId, atsType }) {
+  return enqueue(() => withPage(applyUrl, async (page, meta) => {
     const blocked = await pageBlocked(page);
-    if (blocked) return blocked;
+    if (blocked && blocked.captcha) {
+      logAts('error', { ...meta, stage: 'captcha', result: 'detected' });
+      logAts('error', { ...meta, stage: 'submit', result: 'not_clicked', reason: 'captcha' });
+      return { captcha: true, diagnostics: makeAtsDiagnostics({ stage: 'captcha', reason: 'captcha' }) };
+    }
+    if (blocked && blocked.loginWall) {
+      logAts('error', { ...meta, stage: 'submit', result: 'not_clicked', reason: 'login_wall' });
+      return { loginWall: true, diagnostics: makeAtsDiagnostics({ stage: 'submit', reason: 'login_wall' }) };
+    }
     const missed = await fillAnswers(page, answers);
-    if (missed.length) return { unrecognized: true, unknownLabels: missed };
-    const button = page.locator('button[type="submit"], input[type="submit"], button:has-text("Submit application"), button:has-text("Submit Application"), button:has-text("Submit")').first();
-    if (!(await button.count())) return { unrecognized: true };
+    if (missed.length) {
+      logAts('error', {
+        ...meta, stage: 'mapping', result: 'unmapped_required', counts: { requiredUnmapped: missed.length },
+      });
+      logAts('error', { ...meta, stage: 'submit', result: 'not_clicked', reason: 'unmapped_required' });
+      return {
+        unrecognized: true,
+        unknownLabels: missed,
+        diagnostics: makeAtsDiagnostics({
+          stage: 'mapping', reason: 'unmapped_required', counts: { requiredUnmapped: missed.length },
+        }),
+      };
+    }
+    const button = page.locator('.ashby-application-form-submit-button, button[type="submit"], input[type="submit"], button:has-text("Submit application"), button:has-text("Submit Application"), button:has-text("Submit")').first();
+    if (!(await button.count())) {
+      logAts('error', { ...meta, stage: 'submit', result: 'not_clicked', reason: 'submit_button_missing' });
+      return {
+        unrecognized: true,
+        diagnostics: makeAtsDiagnostics({ stage: 'submit', reason: 'submit_button_missing' }),
+      };
+    }
+    logAts('log', { ...meta, stage: 'submit', result: 'click' });
     await button.click({ timeout: 8000 });
     try {
       await page.waitForFunction(() => /thank you|thanks for applying|application (has been |was )?received|successfully submitted|we (have )?received your application/i.test(document.body && document.body.innerText || ''), null, { timeout: 15000 });
     } catch {
       const after = await pageBlocked(page);
-      if (after) return after;
-      return { unrecognized: true };
+      if (after && after.captcha) {
+        logAts('error', { ...meta, stage: 'captcha', result: 'detected' });
+        logAts('error', { ...meta, stage: 'confirmation', result: 'none', reason: 'captcha' });
+        return { captcha: true, diagnostics: makeAtsDiagnostics({ stage: 'captcha', reason: 'captcha' }) };
+      }
+      if (after && after.loginWall) {
+        logAts('error', { ...meta, stage: 'confirmation', result: 'none', reason: 'login_wall' });
+        return { loginWall: true, diagnostics: makeAtsDiagnostics({ stage: 'submit', reason: 'login_wall' }) };
+      }
+      logAts('error', { ...meta, stage: 'confirmation', result: 'missing', reason: 'not_confirmed' });
+      return { unrecognized: true, diagnostics: makeAtsDiagnostics({ stage: 'confirmation', reason: 'not_confirmed' }) };
     }
     const text = await page.locator('body').innerText().catch(() => '');
     const line = (text || '').split('\n').map((s) => s.trim()).find((s) => /thank you|received|submitted|applying/i.test(s)) || 'Application submitted';
@@ -212,8 +714,25 @@ async function submitHostedForm({ applyUrl, answers, confirmationId }) {
       screenshotPath = path.join(dir, `${confirmationId || Date.now().toString(36)}.png`);
       await page.screenshot({ path: screenshotPath });
     } catch { screenshotPath = null; }
-    return { ok: true, confirmed: true, confirmationText: line.slice(0, 500), screenshotPath };
-  }));
+    logAts('log', { ...meta, stage: 'confirmation', result: 'confirmed' });
+    return {
+      ok: true,
+      confirmed: true,
+      confirmationText: line.slice(0, 500),
+      screenshotPath,
+      diagnostics: makeAtsDiagnostics({ stage: 'confirmation', reason: 'confirmed' }),
+    };
+  }, { applicationId, atsType }));
 }
 
-module.exports = { loadPlaywright, submitHostedForm, readFormQuestions, logMissing };
+module.exports = {
+  loadPlaywright,
+  submitHostedForm,
+  readFormQuestions,
+  logMissing,
+  extractFormQuestions,
+  browserNavigationPlan,
+  formWaitSelector,
+  FORM_WAIT_MS,
+  FORM_FIELD_SELECTOR,
+};

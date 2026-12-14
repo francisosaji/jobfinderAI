@@ -29,7 +29,8 @@ function standardKey(label) {
   if (/resume|\bcv\b/.test(s)) return 'resume';
   if (/cover letter/.test(s)) return 'cover_letter';
   if (/sponsor/.test(s)) return 'sponsorship';
-  if (/authori[sz]ed to work|legally authorized|eligible to work|work authorization|right to work/.test(s)) return 'work_authorization';
+  if (/authori[sz]ed to work|legally authorized|eligible to work|work authorization|right to work|eligib/.test(s)) return 'work_authorization';
+  if (/previously (been )?employed|prior employment|previously worked|former employee|have you (ever )?(worked|been employed) (at|for|here|with us)/.test(s)) return 'prior_employment';
   if (/veteran/.test(s)) return 'eeo_veteran';
   if (/disabilit/.test(s)) return 'eeo_disability';
   if (/gender/.test(s)) return 'eeo_gender';
@@ -42,8 +43,8 @@ function isEeoKey(key) {
 }
 
 function isLegalKey(key, label) {
-  if (key === 'work_authorization' || key === 'sponsorship') return true;
-  return /felony|criminal|conviction|citizen|permanent resident|visa|immigration/i.test(label || '');
+  if (key === 'work_authorization' || key === 'sponsorship' || key === 'prior_employment') return true;
+  return /felony|criminal|conviction|citizen|permanent resident|visa|immigration|eligib|previously (been )?employed|prior employment|previously worked|former employee/i.test(label || '');
 }
 
 function declineOption(options) {
@@ -78,12 +79,22 @@ function valueFor(key, ctx) {
   if (key === 'cover_letter') return ctx.coverLetter || '';
   if (key === 'work_authorization') return ctx.workAuthorization || '';
   if (key === 'sponsorship') return ctx.sponsorship || '';
+  if (key === 'prior_employment') return ctx.priorEmployment || '';
   if (isEeoKey(key)) return ctx.eeo && ctx.eeo[key] ? ctx.eeo[key] : '';
   return '';
 }
 
 function questionKey(q) {
   return standardKey(q.label) || `q:${slug(q.label) || q.id || q.name || 'question'}`;
+}
+
+function answerText(key, ctx) {
+  const direct = valueFor(key, ctx);
+  if (direct) return direct;
+  const bag = (ctx && ctx.savedAnswers) || {};
+  const extra = bag[key];
+  if (extra == null) return '';
+  return String(extra).trim();
 }
 
 /**
@@ -128,7 +139,7 @@ function mapFields(questions, ctx) {
       continue;
     }
     if (isLegalKey(key, label)) {
-      const saved = valueFor(key, ctx);
+      const saved = answerText(key, ctx);
       const chosen = options.length ? matchOption(options, saved) : null;
       if (options.length && chosen) {
         answers.push({ ...entry, value: chosen.label, optionValue: chosen.value });
@@ -137,12 +148,12 @@ function mapFields(questions, ctx) {
       } else if (required) {
         pushUnknown(unknownRequired, seenUnknown, {
           ...entry,
-          prompt: `I need your answer to “${label}”. I won’t guess on work authorization, sponsorship, or other eligibility questions.`,
+          prompt: `I need your answer to “${label}”. I won’t guess on work authorization, sponsorship, eligibility, or prior-employment questions.`,
         });
       }
       continue;
     }
-    const direct = valueFor(key, ctx);
+    const direct = answerText(key, ctx);
     if (direct) {
       if (options.length) {
         const chosen = matchOption(options, direct);
