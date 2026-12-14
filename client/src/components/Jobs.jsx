@@ -73,6 +73,11 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [confirming, setConfirming] = useState(false);
+  const confirmRef = useRef(null);
+  // Feedback for a tap on "Apply live with agent" that cannot open the
+  // confirmation (not enough credits).
+  // Shown inside that job's card so it is visible on a phone.
+  const [applyNotice, setApplyNotice] = useState(null);
   const [usingFallback, setUsingFallback] = useState(false);
   // Result of the last explicit scan (null until the user scans): total jobs
   // found and per-board status from the server, so the user can see the
@@ -260,6 +265,26 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
     else setSelected(new Set(visible.slice(0, MAX_BULK).map((j) => j.id)));
   };
 
+  // The confirmation card sits above the job list, so on a phone a tap on
+  // a job's "Apply live" button opened it off-screen and looked like
+  // nothing happened. Bring it into view once it has rendered.
+  useEffect(() => {
+    if (confirming && confirmRef.current) {
+      confirmRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [confirming, selected]);
+
+  const applyLive = (job) => {
+    setApplyNotice(null);
+    if (user && Number(user.credits ?? 0) < CREDITS_PER_APPLICATION) {
+      setConfirming(false);
+      setApplyNotice({ jobId: job.id, kind: 'credits' });
+      return;
+    }
+    setSelected(new Set([job.id]));
+    setConfirming(true);
+  };
+
   const doApply = async () => {
     const ids = [...selected];
     setNotice('');
@@ -411,7 +436,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
       </div>
 
       {confirming && (
-        <div className="card" style={{ marginBottom: 20 }}>
+        <div className="card" style={{ marginBottom: 20 }} ref={confirmRef}>
           <h3>Confirm bulk application</h3>
           <p>
             Apply to <strong>{selected.size} job{selected.size === 1 ? '' : 's'}</strong>
@@ -598,10 +623,16 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
                 <button
                   type="button"
                   className="btn btn-sm"
-                  onClick={() => { setSelected(new Set([job.id])); setConfirming(true); }}
+                  onClick={() => applyLive(job)}
                 >
                   <PlayIcon size={15} /> Apply live with agent · 5 credits
                 </button>
+                {applyNotice && applyNotice.jobId === job.id && (
+                  <div className="error" role="alert" style={{ margin: '4px 0 0', width: '100%' }}>
+                    You need {CREDITS_PER_APPLICATION} credits to apply live with the agent (balance: {user?.credits ?? 0}).{' '}
+                    <button type="button" className="btn-ghost btn-sm" onClick={() => onSelectTab?.('credits')}>Go to Credits</button>
+                  </div>
+                )}
                 {job.url && (
                   <a className="btn-ghost btn-sm job-view-link" href={job.url} target="_blank" rel="noreferrer">
                     View posting <ExternalIcon size={14} />
