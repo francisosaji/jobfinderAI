@@ -24,6 +24,7 @@ export default function Header({ user, onLogout }) {
 
         <nav className="header-nav" aria-label="Primary">
           <Link to="/how-it-works">How it works</Link>
+          <Link to="/pricing">Pricing</Link>
           {user ? (
             <>
               <Link to="/dashboard">Dashboard</Link>
@@ -50,6 +51,7 @@ export default function Header({ user, onLogout }) {
 
       <nav className={`mobile-menu ${menuOpen ? 'open' : ''}`} aria-label="Mobile">
         <Link to="/how-it-works" onClick={close}>How it works</Link>
+        <Link to="/pricing" onClick={close}>Pricing</Link>
         {user ? (
           <>
             <Link to="/dashboard" onClick={close}>Dashboard</Link>

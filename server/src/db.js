@@ -267,6 +267,30 @@ const MIGRATIONS = [
     );
     CREATE INDEX IF NOT EXISTS idx_board_logins_user ON board_logins(user_id);
   `],
+  // 0014 jobs the applicant saved from the Jobs tab.
+  [`0014_saved_jobs`, `
+    CREATE TABLE IF NOT EXISTS saved_jobs (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (user_id, job_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_saved_jobs_user ON saved_jobs(user_id);
+  `],
+  // 0015 per-user email notification preferences. Missing row = all on.
+  [`0015_user_preferences`, `
+    CREATE TABLE IF NOT EXISTS user_preferences (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      email_login INTEGER NOT NULL DEFAULT 1,
+      email_applications INTEGER NOT NULL DEFAULT 1,
+      email_credits INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `],
+  [`0016_resume_label`, `ALTER TABLE resumes ADD COLUMN tailored_label TEXT;`],
+  [`0017_bulk_run_phase`, `ALTER TABLE bulk_runs ADD COLUMN phase TEXT;`],
+  [`0018_jobs_dedupe_key`, `ALTER TABLE jobs ADD COLUMN dedupe_key TEXT;`],
+  [`0019_jobs_dedupe_index`, `CREATE INDEX IF NOT EXISTS idx_jobs_dedupe ON jobs(dedupe_key);`],
 ];
 
 function getDb() {
@@ -285,9 +309,10 @@ function initDb() {
     try {
       d.exec(sql);
     } catch (err) {
-      // 0011 is an idempotent ALTER — on a DB that already has the column
-      // it throws "duplicate column name"; record it applied and continue.
-      if (id !== '0011_application_stage') throw err;
+      // Idempotent ALTERs throw "duplicate column name" on a DB that
+      // already has the column; record them applied and continue.
+      const alterOk = new Set(['0011_application_stage', '0016_resume_label', '0017_bulk_run_phase', '0018_jobs_dedupe_key']);
+      if (!alterOk.has(id)) throw err;
     }
     d.prepare('INSERT INTO migrations (id) VALUES (?)').run(id);
   }

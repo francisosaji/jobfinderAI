@@ -22,7 +22,7 @@ initDb();
 (async () => {
   const assert = require('assert');
   const auth = require('../src/auth');
-  const { scanJobs, scoreJob } = require('../src/jobs');
+  const { scanJobs, scoreJob, isJunkJob, dedupeJobs } = require('../src/jobs');
   const { prepareApplication, submitApplication, listJobHistory } = require('../src/apply');
   const { getBalance } = require('../src/credits');
   const automation = require('../src/automation');
@@ -95,10 +95,81 @@ initDb();
   assert.ok(guarded, 'super admin suspension blocked');
   console.log('11. super admin protections OK');
 
-  // 12. Migrations applied.
-  const migs = getDb().prepare('SELECT COUNT(*) c FROM migrations').get();
-  assert.strictEqual(migs.c, 11, '11 migrations');
-  console.log('12. migrations (11) OK');
+  // 12. Migrations include the QA-round tables.
+  for (const id of ['0014_saved_jobs', '0015_user_preferences', '0016_resume_label', '0017_bulk_run_phase', '0018_jobs_dedupe_key']) {
+    assert.ok(getDb().prepare('SELECT id FROM migrations WHERE id=?').get(id), id);
+  }
+  console.log('12. migrations OK');
+
+  // 13. Role + location outrank an unrelated remote listing. Junk cards drop.
+  const nurse = scoreJob(
+    { title: 'Registered Nurse — Med/Surg', company: 'OhioHealth', location: 'Columbus, OH', workType: 'onsite', description: 'RN license required' },
+    { roleTitle: 'Registered Nurse', location: 'Columbus, OH' },
+  );
+  const remoteIt = scoreJob(
+    { title: 'Remote Data Engineer', company: 'SAIC', location: 'Remote', workType: 'remote', description: 'AWS and Python' },
+    { roleTitle: 'Registered Nurse', location: 'Columbus, OH' },
+  );
+  assert.ok(nurse.score > remoteIt.score, `nurse ${nurse.score} should beat remote IT ${remoteIt.score}`);
+  assert.ok(nurse.score >= 70, 'strong nurse match');
+  assert.ok(remoteIt.score < 70, 'unrelated role stays under 70');
+  assert.strictEqual(isJunkJob({ title: 'Healthcare Business Analyst', company: '()', location: '' }), true);
+  const duped = dedupeJobs([
+    { title: 'Analyst', company: 'SAIC', location: 'Remote', url: 'https://example.com/a', description: '' },
+    { title: 'Analyst', company: 'SAIC', location: 'Remote', url: 'https://example.com/b', description: 'full description here' },
+  ]);
+  assert.strictEqual(duped.length, 1);
+  assert.strictEqual(duped[0].url, 'https://example.com/b');
+  console.log('13. ranking, junk, and dedupe OK');
+
+  // 14. Free text is not one scripted reply, and it updates the profile.
+  const { chatTurn } = require('../src/agent');
+  const advice = await chatTurn({ userId: user.id, message: 'What should I do next?' });
+  assert.ok(!/I found \d+ matching jobs/i.test(advice.reply), advice.reply);
+  assert.strictEqual(advice.intent, 'next_steps');
+  const search = await chatTurn({ userId: user.id, message: 'find remote IT support jobs' });
+  assert.strictEqual(search.intent, 'search');
+  assert.strictEqual(search.profile.roleTitle, 'IT Support');
+  assert.strictEqual(search.profile.workType, 'remote');
+  assert.ok(/IT Support/i.test(search.reply), search.reply);
+  assert.notStrictEqual(advice.reply, search.reply);
+  console.log('14. chat understands free text OK');
+
+  // 15. LinkedIn/Indeed passwords are refused.
+  const boardLogins = require('../src/boardLogins');
+  let refused = false;
+  try { boardLogins.saveBoardLogin(user.id, 'linkedin', 'person@example.com', 'secret'); } catch (e) { refused = e.status === 403; }
+  assert.ok(refused, 'linkedin password refused');
+  console.log('15. board passwords refused OK');
+
+  // 16. Tailoring uses the role the user typed, not an unrelated first hit.
+  const { tailorResume } = require('../src/resume');
+  const resumeId = require('../src/db').uid('res_');
+  getDb().prepare(`INSERT INTO resumes (id, user_id, original_name, text_content) VALUES (?,?,?,?)`)
+    .run(resumeId, user.id, 'resume.pdf', 'IT support specialist\nHelp desk and Windows troubleshooting');
+  const mismatch = getDb().prepare(`SELECT id FROM jobs WHERE title LIKE '%Help Desk%' OR title LIKE '%Analyst%' LIMIT 1`).get();
+  const tailored = tailorResume(user.id, resumeId, { role: 'IT Support Specialist', jobId: mismatch && mismatch.id, emphasis: 'Windows' });
+  assert.strictEqual(tailored.tailored_label, 'IT Support Specialist');
+  assert.ok(/Tailored for: IT Support Specialist/i.test(tailored.tailored_text));
+  assert.ok(!/Help Desk Analyst at Exo/i.test(tailored.tailored_label || ''));
+  console.log('16. resume tailor uses the typed role OK');
+
+  // 17. Job listings require a signed-in session.
+  const app = require('../src/index');
+  const server = app.listen(0);
+  const port = server.address().port;
+  const openJobs = await fetch(`http://127.0.0.1:${port}/api/jobs?limit=500`);
+  assert.strictEqual(openJobs.status, 401);
+  const authedJobs = await fetch(`http://127.0.0.1:${port}/api/jobs?limit=500`, { headers: { Authorization: `Bearer ${token}` } });
+  assert.strictEqual(authedJobs.status, 200);
+  const robots = await fetch(`http://127.0.0.1:${port}/robots.txt`);
+  const robotsText = await robots.text();
+  assert.ok(robotsText.includes('Sitemap:'));
+  const sitemap = await fetch(`http://127.0.0.1:${port}/sitemap.xml`);
+  const sitemapText = await sitemap.text();
+  assert.ok(sitemapText.includes('/pricing'));
+  server.close();
+  console.log('17. jobs require auth; robots and sitemap OK');
 
   console.log(`\nSMOKE OK — temp data dir: ${tmp}`);
   process.exit(0);

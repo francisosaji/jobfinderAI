@@ -8,6 +8,9 @@ import Applications from '../components/Applications.jsx';
 import Credits from '../components/Credits.jsx';
 import Automation from '../components/Automation.jsx';
 import Settings from '../components/Settings.jsx';
+import SavedJobs from '../components/SavedJobs.jsx';
+import Notifications from '../components/Notifications.jsx';
+import NotFound from './NotFound.jsx';
 import { AuthContext } from '../App.jsx';
 import { api } from '../lib/api.js';
 
@@ -22,6 +25,9 @@ const TABS = {
   automation: Automation,
   credits: Credits,
   settings: Settings,
+  saved: SavedJobs,
+  notifications: Notifications,
+  admin: Settings,
 };
 
 const PATH_TAB = {
@@ -34,6 +40,9 @@ const PATH_TAB = {
   automation: 'automation',
   credits: 'credits',
   settings: 'settings',
+  saved: 'saved',
+  notifications: 'notifications',
+  admin: 'admin',
 };
 
 export default function Dashboard({ user }) {
@@ -41,7 +50,8 @@ export default function Dashboard({ user }) {
   const navigate = useNavigate();
   const [tab, setTab] = useState(() => {
     const seg = location.pathname.replace(/^\/dashboard\/?/, '').split('/')[0];
-    return PATH_TAB[seg] || 'agent';
+    if (!seg) return 'agent';
+    return PATH_TAB[seg] || 'missing';
   });
   const [liveUser, setLiveUser] = useState(user);
   const [counts, setCounts] = useState({});
@@ -51,8 +61,8 @@ export default function Dashboard({ user }) {
   // Deep-link support: /dashboard/credits, /dashboard/settings, …
   useEffect(() => {
     const seg = location.pathname.replace(/^\/dashboard\/?/, '').split('/')[0];
-    const next = PATH_TAB[seg];
-    if (next) setTab(next);
+    if (!seg) { setTab('agent'); return; }
+    setTab(PATH_TAB[seg] || 'missing');
   }, [location.pathname]);
 
   const refreshUser = async () => {
@@ -77,7 +87,7 @@ export default function Dashboard({ user }) {
       try {
         const h = await api.getHistory();
         const apps = h.applications || h.history || h || [];
-        next.history = apps.filter((a) => a.status === 'submitted' || a.origin === 'scheduled' || a.scheduled).length;
+        next.history = apps.filter((a) => a.status === 'submitted').length;
       } catch { /* leave count off */ }
       try {
         const a = await api.getAutomation();
@@ -138,14 +148,17 @@ export default function Dashboard({ user }) {
             </div>
           </div>
         ))}
+        {tab === 'missing' ? <NotFound /> : (
         <TabComponent
           user={liveUser}
           onApplied={refreshUser}
           refreshUser={refreshUser}
           onLogout={handleLogout}
           onSelectTab={selectTab}
+          mode={tab === 'admin' ? 'admin' : 'account'}
           guestQuery={location.state?.guestQuery}
         />
+        )}
       </div>
       {/* Mobile bottom tab bar — replaces the sidebar below lg. */}
       <nav className="mobile-tabs" aria-label="Dashboard">

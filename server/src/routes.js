@@ -9,12 +9,13 @@ const { getDb, uid, nowIso } = require('./db');
 const auth = require('./auth');
 const { asyncHandler } = require('./middleware');
 const { chatTurn, startChat, publicProfile, getProfileFor } = require('./agent');
-const { BOARDS, scanJobs, listJobs, serializeJob, getLastScanStatus } = require('./jobs');
+const { BOARDS, scanJobs, listJobs, serializeJob, getLastScanStatus, rankStoredJobs } = require('./jobs');
 const { prepareApplication, submitApplication, listJobHistory } = require('./apply');
-const { startBulkRun, getRun } = require('./bulkApply');
+const { startBulkRun, getRun, approveBulkRun, cancelBulkRun } = require('./bulkApply');
 const boardLogins = require('./boardLogins');
 const { getBalance, listTransactions } = require('./credits');
 const stripeMod = require('./stripe');
+const { emailDeliveryStatus } = require('./email');
 const { saveResume, tailorResume, downloadResume } = require('./resume');
 const admin = require('./admin');
 const automation = require('./automation');
@@ -106,30 +107,80 @@ router.put('/profile', auth.requireAuth, asyncHandler(async (req, res) => {
   if (req.body?.dealbreakers !== undefined) { fields.push('dealbreakers=?'); args.push(JSON.stringify(req.body.dealbreakers)); }
   if (req.body?.skills !== undefined) { fields.push('skills=?'); args.push(JSON.stringify(req.body.skills)); }
   if (fields.length) { fields.push('updated_at=?'); args.push(nowIso()); d.prepare(`UPDATE profiles SET ${fields.join(', ')} WHERE id=?`).run(...args, p.id); }
-  res.json({ profile: publicProfile(d.prepare('SELECT * FROM profiles WHERE id=?').get(p.id)) });
+  if (typeof req.body?.name === 'string') {
+    d.prepare('UPDATE users SET name=?, updated_at=? WHERE id=?').run(req.body.name.trim(), nowIso(), req.user.id);
+  }
+  const userRow = d.prepare('SELECT * FROM users WHERE id=?').get(req.user.id);
+  res.json({ profile: publicProfile(d.prepare('SELECT * FROM profiles WHERE id=?').get(p.id)), user: auth.publicUser(userRow) });
 }));
 
-// ---- Jobs ----
-router.get('/jobs', asyncHandler(async (req, res) => {
-  const { q, location, workType, minMatch } = req.query;
-  if (q || location || workType) {
-    let userId = null;
-    const h = req.headers.authorization || '';
-    if (h.startsWith('Bearer ')) userId = auth.verifyToken(h.slice(7));
-    let profile = {};
-    if (userId) {
-      const p = getProfileFor(userId, null);
-      profile = { roleTitle: p.role_title, location: p.location, workType: p.work_type, dealbreakers: JSON.parse(p.dealbreakers || '[]'), mustHaves: JSON.parse(p.must_haves || '[]'), salaryMin: p.salary_min, salaryMax: p.salary_max };
-    }
-    const jobs = await scanJobs({ query: q || '', location: location || '', workType: workType || 'any', minMatch: minMatch ? Number(minMatch) : 0 }, profile);
+function scoringProfileFor(userId) {
+  const p = getProfileFor(userId, null);
+  return {
+    roleTitle: p.role_title, location: p.location, workType: p.work_type,
+    dealbreakers: JSON.parse(p.dealbreakers || '[]'), mustHaves: JSON.parse(p.must_haves || '[]'),
+    salaryMin: p.salary_min, salaryMax: p.salary_max,
+  };
+}
+
+// ---- Jobs (signed-in only — listings are not a public dump) ----
+router.get('/jobs', auth.requireAuth, asyncHandler(async (req, res) => {
+  const profile = scoringProfileFor(req.user.id);
+  const { q, location, workType, minMatch, board } = req.query;
+  const limit = Math.min(Number(req.query.limit) || 50, 100);
+  if (q || location || workType || board) {
+    const jobs = await scanJobs({
+      query: q || '', location: location || '', workType: workType || 'any',
+      minMatch: minMatch ? Number(minMatch) : 0, board: board || undefined,
+    }, profile);
     return res.json({ jobs, scanned: true, boardStatus: getLastScanStatus() });
   }
-  res.json({ jobs: listJobs({ source: req.query.source, minMatch: req.query.minMatch ? Number(req.query.minMatch) : undefined, limit: Number(req.query.limit) || 50 }) });
+  const stored = listJobs({ source: req.query.source, minMatch: minMatch ? Number(minMatch) : undefined, limit });
+  res.json({ jobs: rankStoredJobs(stored, profile), boardStatus: getLastScanStatus() });
 }));
-router.get('/jobs/:id', (req, res) => {
+router.get('/jobs/:id', auth.requireAuth, (req, res) => {
   const row = getDb().prepare('SELECT * FROM jobs WHERE id=?').get(req.params.id);
   if (!row) return res.status(404).json({ error: 'job not found' });
   res.json({ job: serializeJob(row) });
+});
+
+router.get('/saved-jobs', auth.requireAuth, (req, res) => {
+  const rows = getDb().prepare(
+    `SELECT j.* FROM saved_jobs s JOIN jobs j ON j.id = s.job_id WHERE s.user_id=? ORDER BY s.created_at DESC`).all(req.user.id);
+  res.json({ jobs: rows.map(serializeJob) });
+});
+router.post('/saved-jobs/:jobId', auth.requireAuth, (req, res) => {
+  const job = getDb().prepare('SELECT id FROM jobs WHERE id=?').get(req.params.jobId);
+  if (!job) return res.status(404).json({ error: 'job not found' });
+  getDb().prepare('INSERT INTO saved_jobs (user_id, job_id) VALUES (?,?) ON CONFLICT(user_id, job_id) DO NOTHING').run(req.user.id, req.params.jobId);
+  res.json({ ok: true, jobId: req.params.jobId });
+});
+router.delete('/saved-jobs/:jobId', auth.requireAuth, (req, res) => {
+  getDb().prepare('DELETE FROM saved_jobs WHERE user_id=? AND job_id=?').run(req.user.id, req.params.jobId);
+  res.json({ ok: true });
+});
+
+router.get('/preferences', auth.requireAuth, (req, res) => {
+  const row = getDb().prepare('SELECT * FROM user_preferences WHERE user_id=?').get(req.user.id);
+  res.json({
+    preferences: {
+      emailLogin: !row || row.email_login !== 0,
+      emailApplications: !row || row.email_applications !== 0,
+      emailCredits: !row || row.email_credits !== 0,
+    },
+  });
+});
+router.put('/preferences', auth.requireAuth, (req, res) => {
+  const body = req.body || {};
+  const current = getDb().prepare('SELECT * FROM user_preferences WHERE user_id=?').get(req.user.id);
+  const emailLogin = body.emailLogin != null ? (body.emailLogin ? 1 : 0) : (current ? current.email_login : 1);
+  const emailApplications = body.emailApplications != null ? (body.emailApplications ? 1 : 0) : (current ? current.email_applications : 1);
+  const emailCredits = body.emailCredits != null ? (body.emailCredits ? 1 : 0) : (current ? current.email_credits : 1);
+  getDb().prepare(`INSERT INTO user_preferences (user_id, email_login, email_applications, email_credits, updated_at)
+    VALUES (?,?,?,?,?)
+    ON CONFLICT(user_id) DO UPDATE SET email_login=excluded.email_login, email_applications=excluded.email_applications, email_credits=excluded.email_credits, updated_at=excluded.updated_at`)
+    .run(req.user.id, emailLogin, emailApplications, emailCredits, nowIso());
+  res.json({ preferences: { emailLogin: !!emailLogin, emailApplications: !!emailApplications, emailCredits: !!emailCredits } });
 });
 
 // ---- Applications ----
@@ -155,6 +206,12 @@ router.get('/applications/bulk/:runId', auth.requireAuth, (req, res) => {
   const found = getRun(req.user.id, req.params.runId);
   if (!found) return res.status(404).json({ error: 'application run not found' });
   res.json(found);
+});
+router.post('/applications/bulk/:runId/approve', auth.requireAuth, asyncHandler(async (req, res) => {
+  res.json(await approveBulkRun(req.user.id, req.params.runId));
+}));
+router.post('/applications/bulk/:runId/cancel', auth.requireAuth, (req, res) => {
+  res.json(cancelBulkRun(req.user.id, req.params.runId));
 });
 // Retry a needs-account job after saving a board login: starts a fresh
 // single-job live run so the user watches the retry in real time.
@@ -205,8 +262,8 @@ router.post('/resumes/upload', upload.single('resume'), asyncHandler(async (req,
   res.status(201).json({ resume: { id: row.id, originalName: row.original_name, sizeBytes: row.size_bytes, textLength: (row.text_content || '').length } });
 }));
 router.post('/resumes/:id/tailor', auth.requireAuth, asyncHandler(async (req, res) => {
-  const out = tailorResume(req.user.id, req.params.id, req.body?.jobId);
-  res.json({ resume: { id: out.id, tailoredForJobId: out.tailored_for_job_id, tailoredText: out.tailored_text } });
+  const out = tailorResume(req.user.id, req.params.id, { jobId: req.body?.jobId, role: req.body?.role, emphasis: req.body?.emphasis });
+  res.json({ resume: { id: out.id, tailoredForJobId: out.tailored_for_job_id, tailoredText: out.tailored_text, label: out.tailored_label, originalName: out.original_name } });
 }));
 router.get('/resumes/:id/download', auth.requireAuth, asyncHandler(async (req, res) => {
   const format = req.query.format === 'docx' ? 'docx' : 'pdf';
@@ -216,13 +273,13 @@ router.get('/resumes/:id/download', auth.requireAuth, asyncHandler(async (req, r
   res.send(buffer);
 }));
 router.get('/resumes', auth.requireAuth, (req, res) => {
-  const rows = getDb().prepare('SELECT id, original_name, mime_type, size_bytes, tailored_for_job_id, created_at FROM resumes WHERE user_id=? ORDER BY created_at DESC').all(req.user.id);
+  const rows = getDb().prepare('SELECT id, original_name, mime_type, size_bytes, tailored_for_job_id, tailored_label, tailored_text, created_at FROM resumes WHERE user_id=? ORDER BY created_at DESC').all(req.user.id);
   res.json({ resumes: rows });
 });
 
 // ---- Credits & Stripe ----
 router.get('/credits', auth.requireAuth, (req, res) => {
-  res.json({ balance: getBalance(req.user.id), transactions: listTransactions(req.user.id) });
+  res.json({ balance: getBalance(req.user.id), transactions: listTransactions(req.user.id), stripeMode: stripeMod.stripeMode() });
 });
 router.get('/credits/packs', (_req, res) => {
   res.json({ packs: Object.entries(stripeMod.PACKS).map(([id, p]) => ({ id, name: p.name, credits: p.credits, amountCents: p.amountCents })) });
@@ -240,8 +297,8 @@ router.get('/payments', auth.requireAuth, (req, res) => {
 
 // Account emails — the outbox record for this user (queued/sent/failed).
 router.get('/emails', auth.requireAuth, (req, res) => {
-  const rows = getDb().prepare('SELECT id, to_email, subject, kind, status, created_at, sent_at FROM emails WHERE user_id=? ORDER BY created_at DESC LIMIT 50').all(req.user.id);
-  res.json({ emails: rows });
+  const rows = getDb().prepare('SELECT id, to_email, subject, kind, status, error, created_at, sent_at FROM emails WHERE user_id=? ORDER BY created_at DESC LIMIT 50').all(req.user.id);
+  res.json({ emails: rows, delivery: emailDeliveryStatus() });
 });
 
 // ---- Notifications ----

@@ -65,9 +65,21 @@ function normalizeBoard(board) {
   return BOARDS.find((x) => x.replace(/[\s_-]/g, '') === b) || null;
 }
 
+const PASSWORD_BOARDS_BANNED = new Set(['linkedin', 'indeed']);
+
+function passwordsAllowed() {
+  return process.env.ALLOW_BOARD_PASSWORDS === '1';
+}
+
 function saveBoardLogin(userId, board, username, password) {
   const b = normalizeBoard(board);
   if (!b) throw Object.assign(new Error('unknown job board'), { status: 400 });
+  if (PASSWORD_BOARDS_BANNED.has(b)) {
+    throw Object.assign(new Error('LinkedIn and Indeed do not allow automated applications. Jobfinda will not store that password. The agent prepares your packet and you submit it yourself.'), { status: 403 });
+  }
+  if (!passwordsAllowed()) {
+    throw Object.assign(new Error('Saving job-board passwords is turned off. Jobfinda prepares your application packet and waits for your approval before anything is submitted.'), { status: 403 });
+  }
   if (!username || !String(username).trim()) throw Object.assign(new Error('board email / username is required'), { status: 400 });
   if (!password) throw Object.assign(new Error('board password is required'), { status: 400 });
   const d = getDb();

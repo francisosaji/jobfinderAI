@@ -24,6 +24,7 @@ const { errorHandler } = require('./middleware');
 const routes = require('./routes');
 const stripeMod = require('./stripe');
 const { runDueAutomations } = require('./automation');
+const { emailDeliveryStatus } = require('./email');
 
 initDb();
 
@@ -56,6 +57,20 @@ app.post('/api/auth/reset-password', authLimiter);
 
 app.use('/api', routes);
 
+function publicBase() {
+  return (process.env.PUBLIC_URL || process.env.APP_URL || 'https://jobfinda.app').replace(/\/$/, '');
+}
+app.get('/robots.txt', (_req, res) => {
+  const base = publicBase();
+  res.type('text/plain').send(`User-agent: *\nAllow: /\nDisallow: /dashboard\nDisallow: /api/\n\nSitemap: ${base}/sitemap.xml\n`);
+});
+app.get('/sitemap.xml', (_req, res) => {
+  const base = publicBase();
+  const paths = ['/', '/how-it-works', '/pricing', '/about', '/demo', '/privacy', '/terms', '/login', '/signup'];
+  const urls = paths.map((p) => `  <url><loc>${base}${p}</loc></url>`).join('\n');
+  res.type('application/xml').send(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`);
+});
+
 // Serve the client build in production (client/dist or client/build).
 const CLIENT_DIR = process.env.CLIENT_DIR
   || path.join(__dirname, '..', '..', 'client', 'dist');
@@ -76,7 +91,8 @@ const HOST = process.env.HOST || '0.0.0.0';
 if (require.main === module) {
   app.listen(PORT, HOST, () => {
     console.log(`Jobfinda AI server listening on http://${HOST}:${PORT}`);
-    console.log(`Stripe configured: ${!!process.env.STRIPE_SECRET_KEY}; SMTP configured: ${!!process.env.SMTP_HOST}`);
+    const mail = emailDeliveryStatus();
+    console.log(`Stripe: ${process.env.STRIPE_SECRET_KEY && process.env.STRIPE_SECRET_KEY.startsWith('sk_') ? 'configured' : 'not configured'}; Email: ${mail.configured ? 'smtp' : 'not configured (messages stay queued)'}`);
   });
   // 15-minute automation checker.
   setInterval(() => {
