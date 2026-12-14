@@ -277,7 +277,7 @@ router.get('/applications/bulk/:runId', auth.requireAuth, (req, res) => {
   res.json(found);
 });
 router.post('/applications/bulk/:runId/approve', auth.requireAuth, asyncHandler(async (req, res) => {
-  res.json(await approveBulkRun(req.user.id, req.params.runId));
+  res.json(await approveBulkRun(req.user.id, req.params.runId, { reviewFirst: req.body?.reviewFirst === true }));
 }));
 router.post('/applications/bulk/:runId/cancel', auth.requireAuth, (req, res) => {
   res.json(cancelBulkRun(req.user.id, req.params.runId));

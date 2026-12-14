@@ -27,6 +27,7 @@ jobs:
           set -eu
           docker build -f deploy/Dockerfile -t jobfinda-check .
           docker run --rm --entrypoint node jobfinda-check -e 'const pw=require("/app/server/node_modules/playwright"); pw.chromium.launch().then(b=>b.close())'
+          docker run --rm --network none --entrypoint node jobfinda-check --test server/test/browser-review.test.js
           docker run -d --name jf-test -e EMAIL_MODE=test -e JOB_PROVIDER=demo -p 127.0.0.1:33001:3000 jobfinda-check
           trap 'docker rm -fv jf-test' EXIT
           curl --retry 10 --retry-connrefused --retry-all-errors --retry-delay 2 -fsS http://127.0.0.1:33001/api/health | grep -q jobfinda-ai

@@ -432,7 +432,7 @@ async function withPage(applyUrl, fn, ctx) {
   logAts('log', { ...meta, stage: 'browser_launch', result: 'ok' });
   let keepOpen = false;
   try {
-    const page = await browser.newPage({ userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36' });
+    const page = await browser.newPage({ ...(ctx?.liveHandoff ? { viewport: { width: 412, height: 780 } } : {}), userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36' });
     const plan = browserNavigationPlan(applyUrl);
     let response = null;
     try {
@@ -682,6 +682,13 @@ async function captchaTarget(page) {
 
 async function revealLiveTarget(page, kind) {
   try {
+    if (kind === 'unmapped' || kind === 'applicant') {
+      const missing = page.locator('form :invalid, form [aria-invalid="true"], form [aria-required="true"]:placeholder-shown').filter({visible: true}).first();
+      if (await missing.count()) {
+        await missing.scrollIntoViewIfNeeded({timeout: 2000});
+        return;
+      }
+    }
     const target = kind === 'captcha' ? await captchaTarget(page)
       : page.locator(SUBMIT_BUTTON_SELECTOR).filter({ visible: true }).first();
     if (target && await target.count()) await target.scrollIntoViewIfNeeded({ timeout: 2000 });
@@ -763,13 +770,18 @@ async function clickSubmitAndConfirm(page, meta) {
   };
 }
 
-async function submitHostedForm({ applyUrl, answers, confirmationId, applicationId, atsType, userId, jobId }) {
+async function submitHostedForm({ reviewFirst = false, applyUrl, answers, confirmationId, applicationId, atsType, userId, jobId }) {
   return enqueue(() => withPage(applyUrl, async (page, meta, browser) => {
     if (await isLoginWall(page)) {
       logAts('error', { ...meta, stage: 'submit', result: 'not_clicked', reason: 'login_wall' });
       return { loginWall: true, diagnostics: makeAtsDiagnostics({ stage: 'submit', reason: 'login_wall' }) };
     }
     const missed = await fillAnswers(page, answers);
+    // Explicit applicant review must never fall through to the automatic click.
+    if (reviewFirst) {
+      const held = await maybeHoldLive(page, browser, { liveHandoff: true, userId, applicationId, jobId, atsType }, meta, 'applicant');
+      return held || { browserUnavailable: true, liveUnavailable: 'cap' };
+    }
     const showCaptcha = await captchaTarget(page);
     if (missed.length) {
       logAts('error', {

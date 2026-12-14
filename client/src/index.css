@@ -669,3 +669,15 @@ th { color: var(--navy); font-size: 0.88rem; text-transform: uppercase; letter-s
   .mobile-tabs { box-shadow:0 -6px 18px #1832620c; overflow-x:auto; }
   .mobile-tabs button { min-width:54px; }
 }
+
+.live-handoff.browser-expanded {
+  max-width:none; margin:0; position:fixed; inset:0; z-index:1000; overflow:auto; background:#f6f8fc;
+  padding:20px max(14px,calc((100vw - 920px)/2)) calc(32px + env(safe-area-inset-bottom));
+}
+.browser-controls textarea { width:100%; padding:10px; font-size:16px; border:1px solid var(--border); border-radius:10px; }
+.live-handoff .needs-login-actions { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0; }
+.live-handoff .needs-login-actions button { min-height:42px; }
+@media(min-width:900px) {
+  .browser-expanded .live-screen { float:left; margin-right:24px; }
+  .browser-expanded .browser-controls { overflow:hidden; }
+}

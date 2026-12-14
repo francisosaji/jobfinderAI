@@ -223,16 +223,16 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
     }
   };
 
-  const approveRun = async () => {
+  const approveRun = async (reviewFirst = false) => {
     if (!run) return;
     setApproving(true);
     setRunError('');
     try {
-      const data = await api.approveBulkRun(run.id);
+      const data = await api.approveBulkRun(run.id, reviewFirst);
       setRun(data.run);
       setRunItems(data.items || []);
     } catch (err) {
-      setRunError(err.message || 'Could not submit. Nothing was sent.');
+      setRunError(err.message || 'Check Job History before trying again.');
     } finally {
       setApproving(false);
     }
@@ -615,8 +615,12 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
           {runError && <div className="error" ref={runErrorRef} role="alert">{runError}</div>}
           {run.phase === 'awaiting_approval' && run.status !== 'done' && (
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 12 }}>
-              <button type="button" className="btn btn-sm" disabled={approving || runItems.some(i => dirty[i.applicationId])} onClick={approveRun}>{approving ? 'Submitting…' : 'Approve and submit'}</button>
-              <button type="button" className="btn btn-outline btn-sm" onClick={cancelRun}>Cancel — don’t submit</button>
+              {runItems.length === 1 && runItems[0].browserAvailable && <>
+                <p className="small" style={{flexBasis:'100%'}}>Open the employer form with your details filled in. You can finish missing answers before handing control back. The employer may save entries as you type.</p>
+                <button type="button" className="btn btn-outline btn-sm" disabled={approving || dirty[runItems[0].applicationId]} onClick={() => approveRun(true)}>Review in browser</button>
+              </>}
+              <button type="button" className="btn btn-sm" disabled={approving || runItems.some(i => dirty[i.applicationId])} onClick={() => approveRun(false)}>{approving ? 'Working…' : 'Approve and submit'}</button>
+              <button type="button" className="btn btn-outline btn-sm" disabled={approving} onClick={cancelRun}>Cancel — don’t submit</button>
             </div>
           )}
           {run.status === 'done' && (

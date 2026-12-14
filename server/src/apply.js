@@ -209,20 +209,20 @@ async function confirmSubmitted(user, job, existing, origin, applicationId) {
  * Company/ATS/email -> status 'submitted', 5 credits, exactly one email.
  * Unverified accounts are rejected before anything is submitted.
  */
-async function submitApplication(userId, jobId) {
+async function submitApplication(userId, jobId, { reviewFirst = false } = {}) {
   const db = getDb();
   // Serialize outbound work across workers. A crashed sender needs manual
   // reconciliation before retry, since the employer may have received it.
   const claim = db.prepare('INSERT OR IGNORE INTO submission_claims VALUES (?,?,?)').run(userId, jobId, nowIso());
   if (!claim.changes) throw Object.assign(new Error('Another submission is pending verification.'), { status: 409 });
   try {
-    return await sendApplication(userId, jobId);
+    return await sendApplication(userId, jobId, reviewFirst);
   } finally {
     db.prepare('DELETE FROM submission_claims WHERE user_id=? AND job_id=?').run(userId, jobId);
   }
 }
 
-async function sendApplication(userId, jobId) {
+async function sendApplication(userId, jobId, reviewFirst) {
   const d = getDb();
   const job = d.prepare('SELECT * FROM jobs WHERE id=?').get(jobId);
   if (!job) throw Object.assign(new Error('job not found'), { status: 404 });
@@ -238,12 +238,13 @@ async function sendApplication(userId, jobId) {
   let raw = {};
   try { raw = JSON.parse(job.raw_json || '{}'); } catch { /* ignore */ }
 
+  if (reviewFirst && !isAtsJob(job)) throw Object.assign(new Error('Browser review unavailable for this posting.'), { status: 409 });
   let atsConfirmation = null;
   let atsPacket = null;
   let applicationId = existing ? existing.id : null;
   if (isAtsJob(job)) {
     if (!applicationId) applicationId = uid('app_');
-    const outcome = await resolveAtsSubmission({ userId, user, job, existing, applicationId });
+    const outcome = await resolveAtsSubmission({ userId, user, job, existing, applicationId, reviewFirst });
     if (outcome && outcome.action === 'blocked') {
       throw Object.assign(new Error(outcome.reason), { status: 402 });
     }

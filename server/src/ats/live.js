@@ -18,7 +18,7 @@ const VIEWPORT = { width: 412, height: 780 };
 const TOMBSTONE_MS = 2 * 60 * 1000;
 const ANSWERS_NOTE = "Your answers are below; the company site can't receive them automatically.";
 
-const KEYS = new Set(['Enter', 'Backspace', 'Tab', 'Escape', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space']);
+const KEYS = new Set(['Shift+Tab', 'Enter', 'Backspace', 'Tab', 'Escape', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space']);
 
 const sessions = new Map();
 const tombstones = new Map();
@@ -290,9 +290,9 @@ async function finishSession(session, { manual }) {
       return;
     }
     if (result && result.captcha) {
-      session.notice = 'The captcha is still on the form. Complete it here, then tap Done, continue.';
+      session.notice = 'The captcha is still on the form. Complete it here, then choose Continue to submit.';
     } else {
-      session.notice = 'The company site has not confirmed the application yet. Keep going on the form, then tap Done, continue.';
+      session.notice = 'The company site has not confirmed the application yet. Check for a receipt before retrying to avoid a duplicate.';
     }
     session.finishPromise = null;
     logAts('error', { ...metaOf(session), stage: 'confirmation', result: 'missing', reason: 'not_confirmed' });
@@ -406,6 +406,20 @@ async function applyInput(userId, applicationId, body) {
       const point = scalePoint(body, session.viewport);
       await session.page.mouse.click(point.x, point.y);
       logAts('log', { ...metaOf(session), stage: 'live_input', result: 'click' });
+      return;
+    }
+    if (type === 'insert') {
+      const text = body.text;
+      if (typeof text !== 'string' || !text || text.length > 10000) {
+        throw Object.assign(new Error('Enter up to 10,000 characters.'), { status: 400 });
+      }
+      const focused = await session.page.evaluate(() => {
+        const el = document.activeElement;
+        return !!el && !el.disabled && !el.readOnly && (el.isContentEditable ||
+          el.matches('textarea, input:is([type="text"], [type="email"], [type="tel"], [type="number"], [type="url"], [type="search"], :not([type]))'));
+      });
+      if (!focused) throw Object.assign(new Error('Select an editable text field first.'), {status: 409});
+      await session.page.keyboard.insertText(text);
       return;
     }
     if (type === 'keys' || type === 'type') {
