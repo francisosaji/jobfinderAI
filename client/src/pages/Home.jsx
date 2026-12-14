@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import { ArrowRightIcon, PlayIcon, SparkleIcon } from '../lib/icons.jsx';
 import { Link, useNavigate } from 'react-router-dom';
 import { saveGuestState } from '../lib/api.js';
-import BrandLogo from '../lib/logo.jsx';
 import SampleDemo from '../components/SampleDemo.jsx';
 
 // Homepage (Muse v34): hero + the full sample demo inline. There is NO
@@ -25,7 +24,6 @@ export default function Home() {
     <div>
       <section className="hero">
         <div className="container">
-          <BrandLogo size={64} showWordmark={false} />
           <p className="hero-badge"><SparkleIcon size={15} /> AI agent for job seekers · free to start</p>
           <h1>
             Your next job,<br />
