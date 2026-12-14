@@ -576,3 +576,41 @@ th { color: var(--navy); font-size: 0.88rem; text-transform: uppercase; letter-s
 .draft-banner { background: #fff7e6; border: 1px solid #f0d48a; color: #7a4d00; border-radius: 10px; padding: 12px 14px; margin-bottom: 16px; }
 .resume-preview { white-space: pre-wrap; background: var(--section); border-radius: 10px; padding: 12px; max-height: 280px; overflow: auto; font-size: 0.9rem; margin-top: 8px; }
 .footer-inner { flex-wrap: wrap; }
+
+/* Terms and Privacy: readable column, anchored contents, section headings. */
+.container.legal-page { max-width: 800px; padding-top: 40px; padding-bottom: 64px; }
+.legal-updated { color: var(--muted); font-size: 0.95rem; margin-top: 0; }
+.legal-toc { margin: 8px 0 20px; }
+.legal-toc-label {
+  font-weight: 700; color: var(--navy); margin: 0 0 8px;
+  font-family: 'Plus Jakarta Sans', 'Public Sans', sans-serif;
+}
+.legal-toc ol { margin: 0; padding-left: 0; list-style: none; counter-reset: legal-toc; }
+.legal-toc li {
+  margin: 0.15em 0; break-inside: avoid;
+  display: flex; align-items: baseline; gap: 0.45em;
+}
+.legal-toc li::before {
+  counter-increment: legal-toc;
+  content: counter(legal-toc) ".";
+  flex: 0 0 1.75em;
+  color: var(--muted);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.legal-toc a { display: inline-block; padding: 3px 0; }
+@media (min-width: 700px) {
+  .legal-toc ol { columns: 2; column-gap: 28px; }
+}
+.legal-body h2 { font-size: 1.28rem; margin-top: 0; scroll-margin-top: 84px; }
+.legal-body h3 { font-size: 1.05rem; margin-top: 1.1em; scroll-margin-top: 84px; }
+.legal-body section + section { border-top: 1px solid var(--border); margin-top: 22px; padding-top: 18px; }
+.legal-body p, .legal-body li { line-height: 1.65; }
+.legal-body ul, .legal-body ol { margin: 0 0 1em; padding-left: 1.25rem; }
+.legal-body li { margin: 0.35em 0; }
+.legal-body li strong { color: var(--navy); }
+.signup-consent {
+  margin: 12px 0 0; text-align: center; font-size: 0.85rem;
+  line-height: 1.45; color: var(--muted);
+}
+.signup-consent a { white-space: nowrap; }
