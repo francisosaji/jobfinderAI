@@ -301,13 +301,21 @@ function jobMatchesFilters(job, filters = {}) {
     const loc = String(job.location || '');
     const kind = String(job.workType || job.work_type || '');
     const remote = kind === 'remote' || /remote/i.test(loc);
-    if (workType === 'remote' && !remote) return false;
-    if (workType === 'hybrid' && kind !== 'hybrid') return false;
-    if (workType === 'onsite' && (remote || kind === 'hybrid' || kind === 'remote')) return false;
+    const hybrid = kind === 'hybrid' || /hybrid/i.test(loc);
+    if (workType === 'remote' && !remote) {
+      if (!(filters.allowHybrid && hybrid)) return false;
+    }
+    if (workType === 'hybrid' && !hybrid) return false;
+    if (workType === 'onsite' && (remote || hybrid)) return false;
   }
   if (filters.salaryMin) {
-    const top = job.salaryMax || job.salary_max || job.salaryMin || job.salary_min || null;
-    if (top == null || Number(top) < Number(filters.salaryMin)) return false;
+    const max = job.salaryMax ?? job.salary_max;
+    const min = job.salaryMin ?? job.salary_min;
+    const top = max != null && Number(max) > 0 ? Number(max) : (min != null && Number(min) > 0 ? Number(min) : null);
+    // Unknown pay is kept unless a caller asks for a strict salary pass.
+    if (top == null) {
+      if (filters.strictSalary) return false;
+    } else if (top < Number(filters.salaryMin)) return false;
   }
   return true;
 }
