@@ -1,0 +1,76 @@
+'use strict';
+// Run with node --test test/browser-review.test.js after installing Playwright Chromium.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const fs = require('node:fs');
+process.env.DATA_DIR = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'jf-review-'));
+process.env.DATABASE_PATH = process.env.DATA_DIR + '/review.db';
+process.env.EMAIL_MODE = 'test';
+process.env.JWT_SECRET = 'test-review';
+process.env.BULK_STEP_DELAY_MS = '1';
+process.env.ATS_AUTOSUBMIT = 'true';
+const { getDb, initDb } = require('../src/db');
+initDb();
+const live = require('../src/ats/live');
+const { startBulkRun, getRun, approveBulkRun } = require('../src/bulkApply');
+const { getBalance } = require('../src/credits');
+
+test('applicant reviews an incomplete form in Chromium before handing it back', async t => {
+  let received = [];
+  const fixture = http.createServer((req, res) => {
+    if (req.url === '/robots.txt') return res.end('User-agent: *\nAllow: /');
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    if (req.method === 'POST') {
+      let data = '';
+      req.on('data', b => data += b);
+      req.on('end', () => {
+        received.push(new URLSearchParams(data));
+        res.end('<p>Thank you for applying</p>');
+      });
+      return;
+    }
+    res.end('<form method="post"><textarea name="example" required style="width:300px;height:120px"></textarea><select name="choice"><option>A</option><option>B</option></select><button type="submit">Submit</button></form>');
+  });
+  await new Promise(resolve => fixture.listen(0,'127.0.0.1',resolve));
+  t.after(() => { live.resetForTests(); fixture.close(); });
+  const url = 'http://127.0.0.1:' + fixture.address().port + '/form';
+  const user = await require('../src/auth').signup({email:'review@example.test',password:'Test-review-321',name:'Test User'});
+  getDb().prepare('UPDATE users SET email_verified_at=? WHERE id=?').run(new Date().toISOString(), user.id);
+  const raw = {atsType:'greenhouse', applyUrl:url, canAutoSubmit:true, atsQuestions:[
+    {id:'example', label:'Describe a specific project you enjoyed', type:'text', required:true}
+  ]};
+  getDb().prepare('INSERT INTO jobs (id,external_id,source,title,company,url,apply_type,raw_json) VALUES (?,?,?,?,?,?,?,?)')
+    .run('local','local','greenhouse','Analyst','Fixture',url,'ats',JSON.stringify(raw));
+  const { run } = startBulkRun(user.id,['local']);
+  const wait = async phase => {
+    for (let i=0;i<300;i++) {
+      const data = getRun(user.id,run.id);
+      if (data.run.phase === phase) return data.items[0];
+      if (data.run.status === 'done') throw Error(data.items[0].reason);
+      await new Promise(resolve => setTimeout(resolve,50));
+    }
+    throw Error('Timed out waiting for ' + phase);
+  };
+  await wait('awaiting_approval');
+  const result = approveBulkRun(user.id,run.id,{reviewFirst:true});
+  await assert.rejects(approveBulkRun(user.id,run.id), {status:409});
+  const { applicationId } = await wait('needs_live');
+  const input = body => live.applyInput(user.id,applicationId,body);
+  assert.equal((await live.frameFor(user.id,applicationId)).kind,'applicant');
+  assert.equal(getBalance(user.id),15);
+  await assert.rejects(input({type:'insert',text:'wrong focus'}), {status:409});
+  await input({type:'click',x:35,y:35,width:412,height:780});
+  const answer = 'Résumé ' + 'a'.repeat(700);
+  await input({type:'insert',text:answer});
+  await input({type:'key',key:'Tab'});
+  await input({type:'key',key:'ArrowDown'});
+  assert.equal(received.length,0);
+  await live.continueSession(user.id,applicationId);
+  assert.equal((await result).run.phase,'running');
+  assert.equal((await wait('done')).status,'submitted');
+  assert.equal(received.length,1);
+  assert.equal(received[0].get('example'), answer);
+  assert.equal(received[0].get('choice'),'B');
+  assert.equal(getBalance(user.id),10);
+});

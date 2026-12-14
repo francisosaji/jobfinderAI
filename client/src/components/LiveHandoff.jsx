@@ -128,23 +128,30 @@ export default function LiveForm({ applicationId, kind, onDone }) {
   const dragRef = useRef(null);
   const urlRef = useRef('');
   const chainRef = useRef(Promise.resolve());
-  const draftRef = useRef('');
+  const [pending, setPending] = useState(0);
+  const [inputError, setInputError] = useState('');
+  const [offline, setOffline] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const sendInput = (body) => {
+    if (busy || offline || !frameUrl) return;
+    setPending(n => n + 1);
+    chainRef.current = chainRef.current.then(async () => {
+      try {
+        await api.liveInput(applicationId, body);
+        if (body.type === 'insert') setDraft('');
+      } catch (err) {
+        setInputError(err.message || 'Input failed. Check the form before continuing.');
+      } finally { setPending(n => n - 1); }
+    });
+  };
+  const sendRef = useRef(sendInput);
+  sendRef.current = sendInput;
   const onDoneRef = useRef(onDone);
   useEffect(() => { onDoneRef.current = onDone; }, [onDone]);
 
   useEffect(() => {
-    draftRef.current = draft;
-  }, [draft]);
-
-  useEffect(() => {
     if (!applicationId) return undefined;
     let stopped = false;
-    const send = (body) => {
-      chainRef.current = chainRef.current
-        .then(() => api.liveInput(applicationId, body))
-        .catch(() => {});
-      return chainRef.current;
-    };
     const tick = async () => {
       if (stopped) return;
       try {
@@ -160,11 +167,13 @@ export default function LiveForm({ applicationId, kind, onDone }) {
           const next = URL.createObjectURL(frame.blob);
           if (urlRef.current) URL.revokeObjectURL(urlRef.current);
           urlRef.current = next;
+          setOffline(false);
           setFrameUrl(next);
           setStatusText('');
           if (frame.notice) setNotice(frame.notice);
         }
       } catch (err) {
+        if (!stopped) setOffline(true);
         if (!stopped && err && err.status === 404) {
           if (onDoneRef.current) onDoneRef.current({ status: 'needs_click' });
           return;
@@ -176,7 +185,7 @@ export default function LiveForm({ applicationId, kind, onDone }) {
     const node = screenRef.current;
     const onWheel = (event) => {
       event.preventDefault();
-      send({ type: 'scroll', deltaX: event.deltaX, deltaY: event.deltaY });
+      sendRef.current({ type: 'scroll', deltaX: event.deltaX, deltaY: event.deltaY });
     };
     if (node) node.addEventListener('wheel', onWheel, { passive: false });
     return () => {
@@ -185,10 +194,6 @@ export default function LiveForm({ applicationId, kind, onDone }) {
       if (urlRef.current) URL.revokeObjectURL(urlRef.current);
     };
   }, [applicationId]);
-
-  const sendInput = (body) => {
-    chainRef.current = chainRef.current.then(() => api.liveInput(applicationId, body)).catch(() => {});
-  };
 
   const onPointerDown = (event) => {
     dragRef.current = { x: event.clientX, y: event.clientY, moved: false };
@@ -211,7 +216,9 @@ export default function LiveForm({ applicationId, kind, onDone }) {
       sendInput({ type: 'scroll', deltaX: -dx, deltaY: -dy });
       return;
     }
-    const rect = screenRef.current.getBoundingClientRect();
+    const image = screenRef.current.querySelector('img');
+    if (!image) return;
+    const rect = image.getBoundingClientRect();
     sendInput({
       type: 'click',
       x: event.clientX - rect.left,
@@ -221,18 +228,8 @@ export default function LiveForm({ applicationId, kind, onDone }) {
     });
   };
 
-  const onDraft = (event) => {
-    const next = event.target.value;
-    const prev = draftRef.current;
-    let shared = 0;
-    while (shared < prev.length && shared < next.length && prev[shared] === next[shared]) shared += 1;
-    const backspaces = prev.length - shared;
-    const text = next.slice(shared);
-    setDraft(next);
-    if (backspaces || text) sendInput({ type: 'keys', backspaces, text });
-  };
-
   const finish = async (path) => {
+    if (path !== 'cancel' && (pending || draft || inputError || offline || !frameUrl)) return;
     setBusy(true);
     try {
       const data = path === 'cancel' ? await api.liveCancel(applicationId) : await api.liveContinue(applicationId);
@@ -248,12 +245,14 @@ export default function LiveForm({ applicationId, kind, onDone }) {
     }
   };
 
-  const title = kind === 'captcha' ? 'Complete the employer’s CAPTCHA' : 'Finish this application';
+  const disabled = busy || offline || !frameUrl;
+  const title = kind === 'captcha' ? 'Complete the employer’s CAPTCHA' : 'You control the application browser';
   return (
-    <div className="live-handoff">
+    <div className={expanded ? "live-handoff browser-expanded" : "live-handoff"}>
       <h4 style={{ margin: '10px 0 6px' }}>{title}</h4>
       <p className="small muted" style={{ marginTop: 0 }}>A “protected by reCAPTCHA” badge is informational. Scroll to the application, review required fields and complete any visible verification yourself. Never enter passwords here. Continue can send the application.</p>
       <div className="needs-login-actions">
+        <button type="button" className="btn btn-outline btn-sm" onClick={() => setExpanded(!expanded)}>{expanded ? 'Back to dashboard' : 'Expand browser'}</button>
         <button type="button" className="btn btn-outline btn-sm" disabled={busy || !frameUrl} onClick={() => sendInput({ type: 'scroll', deltaX: 0, deltaY: -480 })}>Scroll up</button>
         <button type="button" className="btn btn-outline btn-sm" disabled={busy || !frameUrl} onClick={() => sendInput({ type: 'scroll', deltaX: 0, deltaY: 480 })}>Scroll down</button>
       </div>
@@ -265,6 +264,7 @@ export default function LiveForm({ applicationId, kind, onDone }) {
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
+        onPointerCancel={() => { dragRef.current = null; }}
         onContextMenu={(event) => event.preventDefault()}
       >
         {frameUrl ? (
@@ -273,25 +273,26 @@ export default function LiveForm({ applicationId, kind, onDone }) {
           <div className="live-screen-placeholder" />
         )}
       </div>
-      <label className="small" htmlFor={`live-type-${applicationId}`}>Type into the form</label>
-      <input
-        id={`live-type-${applicationId}`}
-        className="live-type"
-        value={draft}
-        onChange={onDraft}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter') {
-            event.preventDefault();
-            sendInput({ type: 'key', key: 'Enter' });
-          }
-        }}
-        autoComplete="off"
-        autoCorrect="off"
-        enterKeyHint="send"
-      />
+      <div className="browser-controls">
+        {offline && <p role="alert">Connection interrupted. Waiting for a fresh view…</p>}
+        <div className="needs-login-actions">
+          {Object.entries({ 'Shift+Tab': 'Previous field', Tab: 'Next field', ArrowUp: '↑ Option', ArrowDown: '↓ Option', Space: 'Toggle', Escape: 'Esc', Backspace: 'Backspace' }).map(([key, label]) =>
+            <button type="button" className="btn btn-outline btn-sm" key={key} disabled={disabled} onClick={() => sendInput({ type: 'key', key })}>{label}</button>)}
+        </div>
+        <label className="small" htmlFor={'live-type-' + applicationId}>Select a field above, then enter your answer here</label>
+        <textarea id={'live-type-' + applicationId} rows={3} maxLength={10000} disabled={busy || pending > 0}
+          value={draft} onChange={event => setDraft(event.target.value)} autoComplete="off" />
+        <div className="needs-login-actions">
+          <button type="button" className="btn btn-outline btn-sm" disabled={disabled || !!pending || !draft}
+            onClick={() => sendInput({type:'insert', text:draft})}>Insert answer</button>
+          <button type="button" className="btn-ghost btn-sm" disabled={!!pending || !draft} onClick={() => setDraft('')}>Clear draft</button>
+        </div>
+        <p role="status" className="small">{pending ? 'Sending input…' : draft ? 'Insert or clear your answer before continuing.' : 'Check your answers in the form. Use Continue below to hand it back to Jobfinda for submission.'}</p>
+        {inputError && <div role="alert">{inputError} <button type="button" onClick={() => setInputError('')}>I checked the form</button></div>}
+      </div>
       {notice && <p className="small needs-login-text">{notice}</p>}
       <div className="needs-login-actions">
-        <button type="button" className="btn btn-sm" disabled={busy} onClick={() => finish('continue')}>{busy ? 'Checking…' : 'Continue to submit'}</button>
+        <button type="button" className="btn btn-sm" disabled={disabled || !!pending || !!draft || !!inputError} onClick={() => finish('continue')}>{busy ? 'Checking…' : 'Continue to submit'}</button>
         <button type="button" className="btn btn-outline btn-sm" disabled={busy} onClick={() => finish('cancel')}>Cancel</button>
       </div>
     </div>

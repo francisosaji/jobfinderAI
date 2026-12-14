@@ -21,13 +21,14 @@ function needsClick(reason) {
 }
 
 function liveHoldReason(kind) {
+  if (kind === 'applicant') return 'You control the browser. Check the employer form and complete missing fields. Choose Continue to submit only when ready.';
   if (kind === 'captcha') {
-    return 'The form is filled and open below. Complete the captcha here and JobFinda will submit it. Nothing is sent, and no credits are charged, until the site confirms.';
+    return 'The form is filled and open below. Complete the captcha here and JobFinda will submit it. Credits are charged only after confirmation.';
   }
   if (kind === 'unmapped') {
-    return 'The form is filled and open below. Finish the fields the agent could not complete, then tap Done, continue. Nothing is sent, and no credits are charged, until the site confirms.';
+    return 'The form is filled and open below. Finish the fields the agent could not complete, then choose Continue to submit. Credits are charged only after confirmation.';
   }
-  return 'The form is filled and open below. Finish the remaining step here, then tap Done, continue. Nothing is sent, and no credits are charged, until the site confirms.';
+  return 'The form is filled and open below. Finish the remaining step here, then choose Continue to submit. Credits are charged only after confirmation.';
 }
 
 let browserSubmitter = null;
@@ -341,7 +342,7 @@ async function attachAtsToPacket(userId, prepared) {
   return { packet: plan.packet, unknownQuestions: plan.mapped.unknownRequired, atsType: plan.ats.atsType };
 }
 
-async function resolveAtsSubmission({ userId, user, job, existing, applicationId }) {
+async function resolveAtsSubmission({ userId, user, job, existing, applicationId, reviewFirst = false }) {
   let packet = null;
   if (existing && existing.packet_json) {
     try { packet = JSON.parse(existing.packet_json); } catch { packet = null; }
@@ -349,7 +350,8 @@ async function resolveAtsSubmission({ userId, user, job, existing, applicationId
   const appId = applicationId || (existing && existing.id) || null;
   const plan = await planApplication(userId, job, packet, { applicationId: appId });
   if (!plan) return null;
-  if (plan.outcome.action !== 'ready_to_submit') {
+  const manualQuestions = reviewFirst && plan.outcome.action === 'ask' && plan.ats.canAutoSubmit && autoSubmitEnabled();
+  if (!manualQuestions && plan.outcome.action !== 'ready_to_submit') {
     return { ...plan.outcome, packet: plan.packet };
   }
   if (!user || user.credits < 5) {
@@ -363,6 +365,7 @@ async function resolveAtsSubmission({ userId, user, job, existing, applicationId
   let browserResult;
   try {
     browserResult = await submitter({
+      reviewFirst,
       applyUrl: plan.ats.applyUrl,
       answers: await Promise.all(plan.mapped.answers.map(async answer => {
         if (!answer.filePath || !plan.packet.resumeTailored?.trim()) return answer;

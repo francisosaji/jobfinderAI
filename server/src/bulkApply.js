@@ -82,6 +82,7 @@ function serializeItem(row) {
     step: row.step, stepIndex: row.step_index,
     status: row.status, reason: row.reason,
     creditsCharged: row.credits_charged,
+    browserAvailable: !!packet.job?.canAutoSubmit && require('./ats/submit').autoSubmitEnabled(),
     coverLetter: row.cover_letter || null,
     questions: questionsForItem(row),
     fields: packet.fields || null,
@@ -149,7 +150,7 @@ function startBulkRun(userId, jobIds) {
 
 const WAITING = 'Waiting for your approval before anything is submitted.';
 
-async function processBulkRun(runId, userId, { submit = false } = {}) {
+async function processBulkRun(runId, userId, { submit = false, reviewFirst = false } = {}) {
   const d = getDb();
   const items = d.prepare('SELECT * FROM bulk_run_items WHERE run_id=? ORDER BY position ASC').all(runId);
   for (const item of items) {
@@ -198,9 +199,10 @@ async function processBulkRun(runId, userId, { submit = false } = {}) {
       if (item.reason !== WAITING && item.step !== 'Review your application packet') {
         await prepareApplicationAsync(userId, item.job_id, 'bulk');
       }
-      updateItem(item.id, { step: 'Submitting application', step_index: STEPS.length, status: 'working', reason: '' });
+      updateItem(item.id, { step: reviewFirst ? 'Opening browser for review' : 'Submitting application', step_index: STEPS.length, status: 'working', reason: '' });
       await sleep(STEP_DELAY_MS);
-      const result = await submitApplication(userId, item.job_id);
+      if (d.prepare('SELECT phase FROM bulk_runs WHERE id=?').get(runId)?.phase === 'cancelled') return;
+      const result = await submitApplication(userId, item.job_id, { reviewFirst });
       await finishLiveIfHeld(userId, item, job, result);
       const runRow = d.prepare('SELECT status, phase FROM bulk_runs WHERE id=?').get(runId);
       if (runRow && runRow.phase === 'cancelled') return;
@@ -223,12 +225,26 @@ async function processBulkRun(runId, userId, { submit = false } = {}) {
   d.prepare(`UPDATE bulk_runs SET status='done', phase='done', credits_charged=?, updated_at=? WHERE id=?`).run(charged, nowIso(), runId);
 }
 
-async function approveBulkRun(userId, runId) {
+async function approveBulkRun(userId, runId, { reviewFirst = false } = {}) {
   const found = getRun(userId, runId);
   if (!found) throw Object.assign(new Error('application run not found'), { status: 404 });
   if (found.run.status === 'done') return found;
   assertEmailVerified(userId, 'apply');
-  await processBulkRun(runId, userId, { submit: true });
+  if (reviewFirst && (found.items.length !== 1 || !found.items[0].browserAvailable)) {
+    throw Object.assign(new Error('Choose one supported employer form for browser review.'), { status: 409 });
+  }
+  const claim = getDb().prepare("UPDATE bulk_runs SET phase='running' WHERE id=? AND user_id=? AND phase='awaiting_approval' AND status='running'").run(runId, userId);
+  if (!claim.changes) throw Object.assign(new Error('This run is no longer waiting for approval.'), { status: 409 });
+  const processing = processBulkRun(runId, userId, { submit: true, reviewFirst });
+  // Review sessions may outlast the HTTP proxy timeout. The dashboard polls getRun.
+  if (reviewFirst) {
+    processing.catch(() => {
+      const db = getDb();
+      db.prepare("UPDATE bulk_run_items SET status='failed', reason=? WHERE run_id=? AND status IN ('working','queued')").run('Browser session interrupted. Check Job History before retrying.', runId);
+      bumpRun(runId);
+      markRunDone(runId);
+    });
+  } else await processing;
   return getRun(userId, runId);
 }
 
