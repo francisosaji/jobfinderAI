@@ -30,9 +30,7 @@ function handoffReason(code) {
   if (code === 'idle_timeout') {
     return `Ready — needs your click. The live step expired after 10 minutes with no activity, so nothing was submitted and no credits were charged. ${tail}`;
   }
-  if (code === 'rejected') {
-    return `Ready — needs your click. The company site did not accept the application after the captcha, so nothing was submitted and no credits were charged. ${tail}`;
-  }
+
   if (code === 'cancelled') {
     return `Ready — needs your click. The live step was closed, so nothing was submitted and no credits were charged. ${tail}`;
   }
@@ -116,6 +114,7 @@ function tryAdopt(opts) {
     atsType: options.atsType || null,
     kind: options.kind || 'review',
     page: options.page,
+    checkOnly: options.checkOnly,
     browser: options.browser || null,
     confirm: typeof options.confirm === 'function' ? options.confirm : async () => ({ unrecognized: true }),
     viewport: { ...VIEWPORT },
@@ -125,7 +124,7 @@ function tryAdopt(opts) {
     status: 'open',
     frame: null,
     frameAt: 0,
-    notice: '',
+    notice: options.notice || '',
     sawChallenge: false,
     autoTried: false,
     cancelRequested: false,
@@ -157,6 +156,9 @@ function closeWith(session, result) {
   if (session.closePromise) return session.closePromise;
   session.status = 'closing';
   session.closePromise = (async () => {
+    if (session.checkOnly?.() && !result?.confirmed) {
+      result = { ...result, reason: 'Submission unconfirmed. Check the employer portal or receipt email before retrying. No credits charged.' };
+    }
     let finalResult = {
       confirmed: !!(result && result.confirmed),
       reason: result && result.reason,
@@ -209,7 +211,7 @@ async function readCaptchaState(page) {
         }
         return false;
       }
-      const token = filled('g-recaptcha-response') || filled('h-captcha-response');
+      const token = filled('g-recaptcha-response') || filled('h-captcha-response') || filled('cf-turnstile-response');
       const frames = [...document.querySelectorAll('iframe')];
       const challenge = frames.some((frame) => {
         if (!frame.getClientRects().length || frame.closest('.grecaptcha-badge, [hidden]') || getComputedStyle(frame).visibility !== 'visible') return false;
@@ -228,11 +230,11 @@ async function readCaptchaState(page) {
 
 function noteCaptcha(session, state) {
   if (!state) return false;
-  const saw = session.sawChallenge;
   if (state.challenge) session.sawChallenge = true;
-  if (state.token) return true;
-  if (saw && !state.challenge) return true;
-  return false;
+  if (session.sawChallenge && !state.challenge && !state.token) {
+    session.notice = 'I could not verify the CAPTCHA yet. Check the employer form, then choose Continue when ready.';
+  }
+  return state.token && !state.challenge;
 }
 
 async function capture(session) {
@@ -284,12 +286,10 @@ async function finishSession(session, { manual }) {
       });
       return;
     }
-    if (!manual) {
-      logAts('error', { ...metaOf(session), stage: 'confirmation', result: 'missing', reason: result && result.captcha ? 'captcha' : 'not_confirmed' });
-      await closeWith(session, { confirmed: false, reason: handoffReason('rejected'), code: 'rejected' });
-      return;
-    }
-    if (result && result.captcha) {
+    session.autoTried = true;
+    if (result && result.notice) {
+      session.notice = result.notice;
+    } else if (result && result.captcha) {
       session.notice = 'The captcha is still on the form. Complete it here, then choose Continue to submit.';
     } else {
       session.notice = 'The company site has not confirmed the application yet. Check for a receipt before retrying to avoid a duplicate.';
@@ -468,7 +468,7 @@ async function cancelSession(userId, applicationId) {
   session.cancelRequested = true;
   logAts('error', { ...metaOf(session), stage: 'live_session', result: 'cancelled', reason: 'cancelled' });
   await closeWith(session, { confirmed: false, reason: handoffReason('cancelled'), code: 'cancelled' });
-  return { status: 'needs_click', reason: handoffReason('cancelled'), kind: session.kind };
+  return tombView(freshTomb(userId, applicationId) || { reason: handoffReason('cancelled'), kind: session.kind });
 }
 
 function cancelForUser(userId) {
