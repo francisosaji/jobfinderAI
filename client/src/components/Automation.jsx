@@ -22,11 +22,12 @@ export default function Automation({ user }) {
     maxCreditsPerDay: 5,
     minMatch: 60,
   });
+  const [enabled, setEnabled] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const load = () => {
     api.getAutomation()
-      .then((data) => setSchedules(data.automations || data.schedules || data || []))
+      .then((data) => { setEnabled(!!data.autoSubmitEnabled); setSchedules(data.automations || []); })
       .catch((err) => setError(err.message || 'Could not load automation schedules.'))
       .finally(() => setLoading(false));
   };
@@ -84,7 +85,7 @@ export default function Automation({ user }) {
     return (
       <div>
         <h1>Automation / Schedule</h1>
-        <p className="muted">Schedule daily job applications and let Jobfinda work for you.</p>
+        <p className="muted">Choose when Jobfinda searches for jobs and prepares drafts.</p>
         <div className="card">
           <p>Create a free account to set up automation — you get 15 free credits on signup.</p>
           <a className="btn" href="/signup">Create free account</a>
@@ -100,7 +101,7 @@ export default function Automation({ user }) {
     <div>
       <h1>Automation / Schedule</h1>
       <p className="muted" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-        Schedule daily job applications and let Jobfinda work for you.
+        Choose when Jobfinda searches for jobs and prepares drafts.
         <span className={`pill ${statusLabel === 'Active' ? 'pill-green' : 'pill-grey'}`}>{statusLabel}</span>
       </p>
 
@@ -161,8 +162,8 @@ export default function Automation({ user }) {
             <legend>Application mode</legend>
             <label><input type="radio" name="mode" checked={form.mode === 'review'} onChange={() => set('mode','review')} /> Prepare drafts for my review</label>
             <p className="small muted">Review each packet in Job History. No automatic submissions.</p>
-            <label><input type="radio" name="mode" checked={form.mode === 'auto'} onChange={() => set('mode','auto')} /> Auto-apply on my behalf</label>
-            <p className="small muted">Send my resume, cover letter and saved answers to matching employers on supported forms or approved email addresses. Each confirmed form or mail server acceptance costs 5 credits. Unanswered questions and verification steps wait in Job History.</p>
+            <label><input type="radio" name="mode" disabled={!enabled} checked={form.mode === 'auto'} onChange={() => set('mode','auto')} /> Auto-apply on my behalf</label>
+            {!enabled ? <p className="small muted">Automatic submission is off. Schedule a search to prepare drafts in Job History.</p> : <p className="small muted">Send my resume, cover letter and saved answers to matching employers on supported forms or approved email addresses. Each confirmed form or mail server acceptance costs 5 credits. Unanswered questions and verification steps wait in Job History.</p>}
             <p className="small">Once per local day per schedule, including Run now. Each schedule has its own limit. Pausing stops new submissions.</p>
             {form.mode === 'auto' && <label><input type="checkbox" key={JSON.stringify(form)} required /> I authorize up to {Math.min(form.applicationsPerDay, Math.floor(form.maxCreditsPerDay / 5))} applications per day under these settings.</label>}
           </fieldset>
@@ -187,7 +188,7 @@ export default function Automation({ user }) {
                   {s.applicationsPerDay} applications/day · max {s.maxCreditsPerDay} credits/day ·
                   min {s.minMatch}% match {s.savedSearch?.query ? `· “${s.savedSearch.query}”` : ''}
                 </p>
-                <span className={`pill ${s.status === 'paused' ? 'pill-amber' : 'pill-green'}`}>{s.status || 'Active'}</span>
+                <span className={`pill ${s.status === 'active' ? 'pill-green' : 'pill-amber'}`}>{s.status || 'Active'}</span>
               </div>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <button type="button" className="btn btn-outline btn-sm" disabled={s.status !== 'active'} onClick={() => act(s.id, 'run-now')}>Run now</button>

@@ -93,7 +93,7 @@ export default function Dashboard({ user }) {
         const h = await api.getHistory();
         const apps = h.applications || h.history || h || [];
         next.attention = apps.filter(a => ['needs_captcha','needs_live','needs_click','needs_account','in_review'].includes(a.status)).length;
-        next.history = apps.filter((a) => a.status === 'submitted').length;
+        next.history = apps.length;
       } catch { /* leave count off */ }
       try {
         const a = await api.getAutomation();
@@ -206,7 +206,7 @@ export default function Dashboard({ user }) {
       </div>
       {/* Mobile bottom tab bar — replaces the sidebar below lg. */}
       <nav className="mobile-tabs" aria-label="Dashboard">
-        {DASH_TABS.map((t) => (
+        {DASH_TABS.concat(['admin','super_admin'].includes(liveUser?.role) ? [{ id: 'admin', short: 'Admin' }] : []).map((t) => (
           <button
             key={t.id}
             type="button"

@@ -27,16 +27,6 @@ const FORM_FIELD_SELECTOR = [
   'form select',
   '.application-question input',
 ].join(', ');
-const CAPTCHA_SELECTOR = [
-  'iframe[src*="recaptcha"]',
-  'iframe[src*="hcaptcha"]',
-  'iframe[src*="challenges.cloudflare.com"]',
-  'iframe[src*="turnstile"]',
-  '.g-recaptcha',
-  '.h-captcha',
-  'textarea[name="g-recaptcha-response"]',
-  'textarea[name="h-captcha-response"]',
-].join(', ');
 const VISIBLE_CAPTCHA_SELECTOR = [
   'iframe[src*="recaptcha"]',
   'iframe[src*="hcaptcha"]',
@@ -551,16 +541,7 @@ async function readFormQuestions(applyUrl, ctx) {
 
 async function pageBlocked(page) {
   // Detect only. Do not click, solve, or otherwise interact with the widget.
-  let captcha = await page.locator(CAPTCHA_SELECTOR).count();
-  if (!captcha) {
-    try {
-      await page.waitForSelector(CAPTCHA_SELECTOR, { timeout: 2000, state: 'attached' });
-      captcha = await page.locator(CAPTCHA_SELECTOR).count();
-    } catch {
-      captcha = 0;
-    }
-  }
-  if (captcha) return { captcha: true };
+  if (await captchaTarget(page)) return { captcha: true };
   const passwords = await page.locator('input[type="password"]').count();
   const files = await page.locator('input[type="file"]').count();
   const text = await page.locator('body').innerText().catch(() => '');
@@ -681,19 +662,29 @@ async function isLoginWall(page) {
   return !!(passwords && !files && /sign in|log in|create account/i.test(text));
 }
 
-async function visibleCaptcha(page) {
-  try {
-    return (await page.locator(VISIBLE_CAPTCHA_SELECTOR).count()) > 0;
-  } catch {
-    return false;
+// A passive badge can stay visible for the entire job description.
+function actionableWidget(el) {
+  if (el.closest('.grecaptcha-badge, [hidden], [aria-hidden="true"]')) return false;
+  if (el.matches('[data-size="invisible"], iframe[src*="size=invisible"]')) return false;
+  if (el.tagName !== 'IFRAME' && el.querySelector('iframe, .grecaptcha-badge')) return false;
+  const box = el.getBoundingClientRect();
+  const style = el.ownerDocument.defaultView.getComputedStyle(el);
+  return box.width > 1 && box.height > 1 && style.visibility === 'visible' && style.opacity !== '0';
+}
+
+async function captchaTarget(page) {
+  const widgets = page.locator(VISIBLE_CAPTCHA_SELECTOR);
+  for (const widget of await widgets.all()) {
+    if (await widget.isVisible() && await widget.evaluate(actionableWidget)) return widget;
   }
+  return null;
 }
 
 async function revealLiveTarget(page, kind) {
-  const selector = kind === 'captcha' ? VISIBLE_CAPTCHA_SELECTOR : SUBMIT_BUTTON_SELECTOR;
   try {
-    const target = page.locator(selector).first();
-    if (await target.count()) await target.scrollIntoViewIfNeeded({ timeout: 2000 });
+    const target = kind === 'captcha' ? await captchaTarget(page)
+      : page.locator(SUBMIT_BUTTON_SELECTOR).filter({ visible: true }).first();
+    if (target && await target.count()) await target.scrollIntoViewIfNeeded({ timeout: 2000 });
   } catch { /* the applicant can still scroll the live view */ }
 }
 
@@ -722,7 +713,7 @@ async function maybeHoldLive(page, browser, ctx, meta, kind) {
 }
 
 async function clickSubmitAndConfirm(page, meta) {
-  const button = page.locator(SUBMIT_BUTTON_SELECTOR).first();
+  const button = page.locator(SUBMIT_BUTTON_SELECTOR).filter({ visible: true }).first();
   if (!(await button.count())) {
     logAts('error', { ...meta, stage: 'submit', result: 'not_clicked', reason: 'submit_button_missing' });
     return {
@@ -779,13 +770,12 @@ async function submitHostedForm({ applyUrl, answers, confirmationId, application
       return { loginWall: true, diagnostics: makeAtsDiagnostics({ stage: 'submit', reason: 'login_wall' }) };
     }
     const missed = await fillAnswers(page, answers);
-    const showCaptcha = await visibleCaptcha(page);
+    const showCaptcha = await captchaTarget(page);
     if (missed.length) {
       logAts('error', {
         ...meta, stage: 'mapping', result: 'unmapped_required', counts: { requiredUnmapped: missed.length },
       });
       const held = await maybeHoldLive(page, browser, { liveHandoff: true, userId, applicationId, jobId, atsType, confirmationId }, meta, 'unmapped');
-      if (held && showCaptcha) await revealLiveTarget(page, 'captcha');
       if (held) return held;
       logAts('error', { ...meta, stage: 'submit', result: 'not_clicked', reason: 'unmapped_required' });
       return {
@@ -822,6 +812,7 @@ async function submitHostedForm({ applyUrl, answers, confirmationId, application
 }
 
 module.exports = {
+  actionableWidget,
   loadPlaywright,
   submitHostedForm,
   readFormQuestions,

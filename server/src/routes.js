@@ -137,6 +137,14 @@ router.get('/profile/application-answers', auth.requireAuth, (req, res) => {
 router.put('/profile/application-answers', auth.requireAuth, (req, res) => {
   const body = req.body || {};
   const entries = body.answers && typeof body.answers === 'object' ? body.answers : body;
+  if (body.clearEmpty === true) {
+    if (/^remote$/i.test(String(entries.location || "").trim())) return res.status(400).json({ error: "Use a city or leave the location blank." });
+    for (const key of ["location", "phone", "linkedin", "website"]) {
+      if (typeof entries[key] === "string" && !entries[key].trim()) {
+        getDb().prepare("DELETE FROM application_answers WHERE user_id=? AND question_key=?").run(req.user.id, key);
+      }
+    }
+  }
   res.json({ applicationAnswers: saveAnswers(req.user.id, entries), saved: listAnswers(req.user.id) });
 });
 
@@ -216,6 +224,18 @@ router.post('/applications/:jobId/prepare', auth.requireAuth, asyncHandler(async
 router.post('/applications/:jobId/submit', auth.requireAuth, asyncHandler(async (req, res) => {
   res.json(await submitApplication(req.user.id, req.params.jobId));
 }));
+router.put('/applications/:id/letter', auth.requireAuth, (req, res) => {
+  const letter = typeof req.body?.letter === 'string' ? req.body.letter.trim() : '';
+  if (!letter || letter.length > 10000) return res.status(400).json({ error: 'Enter a letter of up to 10,000 characters.' });
+  const db = getDb();
+  const result = db.prepare(`UPDATE applications SET cover_letter=?,
+    packet_json=json_set(COALESCE(packet_json,'{}'),'$.coverLetter',?,'$.coverLetterEdited',1)
+    WHERE id=? AND user_id=? AND status IN ('in_review','needs_click','needs_account')
+    AND NOT EXISTS (SELECT 1 FROM submission_claims c WHERE c.user_id=applications.user_id AND c.job_id=applications.job_id)`)
+    .run(letter, letter, req.params.id, req.user.id);
+  if (!result.changes) return res.status(409).json({ error: 'This draft is unavailable for editing. Refresh Job History.' });
+  res.json({ letter });
+});
 router.post('/applications/:id/answers', auth.requireAuth, asyncHandler(async (req, res) => {
   res.json(await resumeFromAnswers(req.user.id, req.params.id, (req.body || {}).answers));
 }));
@@ -302,6 +322,10 @@ router.put('/applications/:id/stage', auth.requireAuth, (req, res) => {
 });
 
 // ---- Resumes ----
+router.post('/resumes/text', auth.requireAuth, asyncHandler(async (req, res) => {
+  const row = await require('./resume').saveTextResume(req.user.id, req.body?.text);
+  res.status(201).json({ resume: { id: row.id, originalName: row.original_name } });
+}));
 router.post('/resumes/upload', upload.single('resume'), asyncHandler(async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'resume file is required (PDF or Word)' });
   let userId = null;
@@ -322,7 +346,7 @@ router.get('/resumes/:id/download', auth.requireAuth, asyncHandler(async (req, r
   res.send(buffer);
 }));
 router.get('/resumes', auth.requireAuth, (req, res) => {
-  const rows = getDb().prepare('SELECT id, original_name, mime_type, size_bytes, tailored_for_job_id, tailored_label, tailored_text, created_at FROM resumes WHERE user_id=? ORDER BY created_at DESC').all(req.user.id);
+  const rows = getDb().prepare('SELECT id, original_name, mime_type, size_bytes, tailored_for_job_id, tailored_label, tailored_text, created_at FROM resumes WHERE user_id=? ORDER BY created_at DESC, rowid DESC').all(req.user.id);
   res.json({ resumes: rows });
 });
 
@@ -361,8 +385,11 @@ router.post('/notifications/:id/read', auth.requireAuth, (req, res) => {
 });
 
 // ---- Automation ----
-router.get('/automations', auth.requireAuth, (req, res) => res.json({ automations: automation.listAutomations(req.user.id) }));
+router.get('/automations', auth.requireAuth, (req, res) => res.json({ autoSubmitEnabled: require('./ats/submit').autoSubmitEnabled(), automations: automation.listAutomations(req.user.id) }));
 router.post('/automations', auth.requireAuth, asyncHandler(async (req, res) => {
+  if (req.body?.mode === 'auto' && !require('./ats/submit').autoSubmitEnabled()) {
+    return res.status(409).json({ error: 'Automatic board submission is off. Choose review mode.' });
+  }
   res.status(201).json({ automation: automation.createAutomation(req.user.id, req.body || {}) });
 }));
 router.put('/automations/:id', auth.requireAuth, asyncHandler(async (req, res) => {

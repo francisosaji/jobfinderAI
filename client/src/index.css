@@ -644,3 +644,28 @@ th { color: var(--navy); font-size: 0.88rem; text-transform: uppercase; letter-s
   .mobile-tabs button {min-width:52px;}
   .dash-main input:not([type=checkbox]):not([type=radio]), .dash-main textarea {font-size:16px;min-width:0;}
 }
+
+/* Keep the letter and matching answers together, including on small screens. */
+.letter-editor { margin:16px 0; min-width:0; }
+.letter-editor label { display:block; font-size:.92rem; font-weight:650; margin-bottom:8px; }
+.letter-editor textarea { display:block; padding:16px; width:100%; resize:vertical; min-height:12rem; background:white; color:var(--navy); border:1px solid #c7d4e5; font-family:inherit; font-weight:400; font-size:1rem; line-height:1.55; border-radius:12px; }
+.letter-editor > div { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-top:10px; }
+.dash-main :focus-visible { outline:3px solid #3765cd; outline-offset:3px; }
+.dash-main .card, .live-job, .answer-copy > div { min-width:0; overflow-wrap:anywhere; }
+.dash-main .answer-copies { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr)); max-width:none; margin:14px 0; }
+.answer-copy { align-items:center; padding:12px; }
+.answer-copy-value { max-height:10rem; overflow:auto; }
+.dash-main .answer-copies > p { grid-column:1/-1; }
+.dash-main .answer-copy strong { color:var(--muted); }
+.dash-main .job-row:has(input:checked) { background:var(--blue-soft); border-radius:12px; padding-inline:10px; }
+.agent-overview button { background:linear-gradient(120deg,#fff,#f2f6ff); box-shadow:0 3px 10px #1e397509; }
+.agent-overview button:first-child { background:linear-gradient(115deg,#173467,#244ea4); color:white; }
+.agent-overview button:first-child strong { color:white; }
+.dash-main details summary { cursor:pointer; color:var(--blue-dark); padding:10px 0; }
+@media(max-width:760px) {
+  .dash-main { padding-bottom:calc(96px + env(safe-area-inset-bottom)); }
+  .dash-main .btn, .dash-main .btn-outline, .dash-main .btn-ghost { min-height:44px; white-space:normal; }
+  .dash-main input, .dash-main select, .dash-main textarea { font-size:16px; min-width:0; max-width:100%; }
+  .mobile-tabs { box-shadow:0 -6px 18px #1832620c; overflow-x:auto; }
+  .mobile-tabs button { min-width:54px; }
+}

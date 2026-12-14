@@ -49,11 +49,29 @@ async function saveResume({ userId = null, guestId = null, file }) {
     throw Object.assign(new Error('resume must be PDF or Word (.doc/.docx)'), { status: 400 });
   }
   const text = await parseResumeBuffer(file.buffer, file.mimetype, file.originalname);
+  return storeResume(userId, guestId, file, ext, text);
+}
+
+async function saveTextResume(userId, input) {
+  const text = typeof input === 'string' ? input.trim() : '';
+  if (text.length < 30 || text.length > 50000) {
+    throw Object.assign(new Error('Enter between 30 and 50,000 characters.'), { status: 400 });
+  }
+  const buffer = await resumeToPdfBuffer(text);
+  return storeResume(userId, null, { buffer, size: buffer.length, originalname: 'Resume.pdf', mimetype: 'application/pdf' }, '.pdf', text);
+}
+
+function storeResume(userId, guestId, file, ext, text) {
   const id = uid('res_');
   const storagePath = path.join(UPLOAD_DIR, id + ext);
-  fs.writeFileSync(storagePath, file.buffer);
+  fs.writeFileSync(storagePath, file.buffer, { mode: 0o600 });
+  try {
   getDb().prepare(`INSERT INTO resumes (id, user_id, guest_id, original_name, mime_type, size_bytes, storage_path, text_content)
                    VALUES (?,?,?,?,?,?,?,?)`).run(id, userId, guestId, file.originalname, file.mimetype, file.size, storagePath, text);
+  } catch (error) {
+    fs.rmSync(storagePath, { force: true });
+    throw error;
+  }
   return getDb().prepare('SELECT * FROM resumes WHERE id=?').get(id);
 }
 
@@ -150,4 +168,4 @@ async function downloadResume(userId, resumeId, format) {
   return { buffer: await resumeToDocxBuffer(text, user?.name), mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', filename: 'resume.docx' };
 }
 
-module.exports = { saveResume, parseResumeBuffer, tailorResume, tailorResumeText, downloadResume, resumeToPdfBuffer, resumeToDocxBuffer, UPLOAD_DIR, ALLOWED_MIME };
+module.exports = { saveTextResume, saveResume, parseResumeBuffer, tailorResume, tailorResumeText, downloadResume, resumeToPdfBuffer, resumeToDocxBuffer, UPLOAD_DIR, ALLOWED_MIME };

@@ -697,6 +697,7 @@ function serializeJob(row) {
     applyUrl: raw.applyUrl || null,
     atsJobId: raw.atsJobId || null,
     boardToken: raw.boardToken || null,
+    autoSubmitEnabled: require('./ats/submit').autoSubmitEnabled(),
     canAutoSubmit: raw.canAutoSubmit === true || (
       ['greenhouse', 'lever', 'ashby'].includes(raw.atsType || row.source) && raw.canAutoSubmit !== false && raw.atsType !== 'workday'
     ),

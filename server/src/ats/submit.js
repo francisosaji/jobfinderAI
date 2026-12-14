@@ -65,7 +65,7 @@ function isAtsJob(job) {
 function applicantContext(userId, job, packet) {
   const user = getDb().prepare('SELECT * FROM users WHERE id=?').get(userId);
   const profile = userId ? getDb().prepare('SELECT * FROM profiles WHERE user_id=? ORDER BY updated_at DESC LIMIT 1').get(userId) : null;
-  const resume = userId ? getDb().prepare('SELECT * FROM resumes WHERE user_id=? AND storage_path IS NOT NULL ORDER BY created_at DESC LIMIT 1').get(userId) : null;
+  const resume = userId ? getDb().prepare('SELECT * FROM resumes WHERE user_id=? AND storage_path IS NOT NULL AND tailored_label IS NULL AND (? IS NULL OR id=?) ORDER BY created_at DESC, rowid DESC LIMIT 1').get(userId, packet?.resumeId || null, packet?.resumeId || null) : null;
   const saved = userId ? answersMap(userId, job?.id) : {};
   let resumeTailored = (packet && packet.resumeTailored) || '';
   if (resume && job) {
@@ -81,7 +81,7 @@ function applicantContext(userId, job, packet) {
       name: (user && user.name) || (packet && packet.applicant && packet.applicant.name) || '',
       email: (user && user.email) || '',
       phone: saved.phone || '',
-      location: saved.location || (/^remote$/i.test(profile?.location || '') ? '' : profile?.location || ''),
+      location: saved.location || '',
       linkedin: saved.linkedin || '',
       website: saved.website || '',
       coverLetter,
