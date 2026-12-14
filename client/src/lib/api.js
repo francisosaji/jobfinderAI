@@ -120,6 +120,7 @@ export const api = {
   getBulkRun: (runId) => request(`/applications/bulk/${encodeURIComponent(runId)}`),
   retryApplication: (jobId) => request(`/applications/${encodeURIComponent(jobId)}/retry`, { method: 'POST' }),
   approveBulkRun: (runId) => request(`/applications/bulk/${encodeURIComponent(runId)}/approve`, { method: 'POST' }),
+  answerApplication: (id, answers) => request(`/applications/${encodeURIComponent(id)}/answers`, { method: 'POST', body: { answers } }),
   cancelBulkRun: (runId) => request(`/applications/bulk/${encodeURIComponent(runId)}/cancel`, { method: 'POST' }),
   getSavedJobs: () => request('/saved-jobs'),
   saveJob: (jobId) => request(`/saved-jobs/${encodeURIComponent(jobId)}`, { method: 'POST' }),

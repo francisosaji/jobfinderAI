@@ -151,6 +151,33 @@ function saveState(profileId, state) {
   getDb().prepare('UPDATE profiles SET chat_state=?, updated_at=? WHERE id=?').run(JSON.stringify(state), nowIso(), profileId);
 }
 
+function pendingQuestions(state) {
+  const pending = state && state.pendingAts;
+  return pending && Array.isArray(pending.questions) ? pending.questions : [];
+}
+
+/** Remember questions a Jobs-page run could not answer, so chat can take them too. */
+function setPendingAts(userId, questions) {
+  if (!userId) return;
+  const profile = getProfileFor(userId, null);
+  const state = JSON.parse(profile.chat_state || '{}');
+  const incoming = (Array.isArray(questions) ? questions : []).filter((q) => q && q.key);
+  const jobIds = new Set(incoming.map((q) => q.jobId).filter(Boolean));
+  const rest = pendingQuestions(state).filter((q) => !(q.jobId && jobIds.has(q.jobId)));
+  const merged = [...rest, ...incoming];
+  state.pendingAts = merged.length ? { questions: merged, index: 0 } : null;
+  saveState(profile.id, state);
+}
+
+function clearPendingAts(userId, jobId) {
+  if (!userId) return;
+  const profile = getProfileFor(userId, null);
+  const state = JSON.parse(profile.chat_state || '{}');
+  const merged = jobId ? pendingQuestions(state).filter((q) => q.jobId !== jobId) : [];
+  state.pendingAts = merged.length ? { questions: merged, index: 0 } : null;
+  saveState(profile.id, state);
+}
+
 function threadOf(state) {
   if (!state.thread || typeof state.thread !== 'object') {
     state.thread = {
@@ -1092,4 +1119,5 @@ function extractSlots(message) {
 module.exports = {
   QUESTIONS, chatTurn, startChat, getProfileFor, publicProfile, profileForScoring,
   isVagueRole, interpretLocally, extractSlots, extractSearch, PAGE_SIZE,
+  setPendingAts, clearPendingAts,
 };

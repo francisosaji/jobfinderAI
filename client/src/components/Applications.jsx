@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { api } from '../lib/api.js';
 import { sourceLabel } from '../lib/jobLabels.js';
 import { ChevronDownIcon, ChevronUpIcon, ExternalIcon } from '../lib/icons.jsx';
+import ApplicationQuestions, { answerableQuestions } from './ApplicationQuestions.jsx';
 
 // Job History (Muse v34) — summary pills, desktop table (Job / Date
 // submitted / Status / Credits used), empty state, then the Application
@@ -29,13 +30,12 @@ export default function Applications() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [openCover, setOpenCover] = useState({});
+  const [answering, setAnswering] = useState('');
 
-  const load = () => {
-    api.getHistory()
-      .then((data) => setHistory(data.applications || data.history || data || []))
-      .catch((err) => setError(err.message || 'Could not load Job History.'))
-      .finally(() => setLoading(false));
-  };
+  const load = () => api.getHistory()
+    .then((data) => setHistory(data.applications || data.history || data || []))
+    .catch((err) => setError(err.message || 'Could not load Job History.'))
+    .finally(() => setLoading(false));
 
   useEffect(() => { load(); }, []);
 
@@ -43,6 +43,33 @@ export default function Applications() {
   const interviewing = history.filter((h) => stageOf(h) === 'Interviewing').length;
   const offers = history.filter((h) => stageOf(h) === 'Offer').length;
   const totalCredits = history.reduce((sum, h) => sum + (h.creditsCharged ?? h.creditsUsed ?? h.credits ?? 0), 0);
+
+  const waitForRun = async (runId) => {
+    for (let i = 0; i < 120; i++) {
+      const data = await api.getBulkRun(runId);
+      if (!data.run || data.run.status === 'done') return data;
+      await new Promise((resolve) => setTimeout(resolve, 900));
+    }
+    throw new Error('The application is still running. Check Job History in a moment.');
+  };
+
+  const submitAnswers = async (app, answers) => {
+    setAnswering(app.id);
+    setError('');
+    try {
+      const data = await api.answerApplication(app.id, answers);
+      if (data.run && data.run.status !== 'done') {
+        const final = await waitForRun(data.run.id);
+        const failed = (final.items || []).find((item) => item.jobId === app.jobId && item.status === 'failed');
+        if (failed && failed.reason) setError(failed.reason);
+      }
+      await load();
+    } catch (err) {
+      setError(err.message || 'Could not save those answers.');
+    } finally {
+      setAnswering('');
+    }
+  };
 
   const setStage = async (app, stage) => {
     setHistory((prev) => prev.map((h) => (h.id === app.id ? { ...h, stage } : h)));
@@ -116,7 +143,9 @@ export default function Applications() {
           <p style={{ marginBottom: 0 }}>Nothing in tracking. Prepared packets that are not submitted yet show up here.</p>
         </div>
       ) : (
-        history.filter((a) => a.status !== 'submitted').map((a) => (
+        history.filter((a) => a.status !== 'submitted').map((a) => {
+          const questions = answerableQuestions(a);
+          return (
           <div key={a.id || `${a.jobId}-${a.createdAt}`} className="card" style={{ marginBottom: 12 }}>
             <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-start' }}>
               <div style={{ flex: '1 1 240px' }}>
@@ -130,6 +159,15 @@ export default function Applications() {
                   {' · '}{a.creditsCharged ?? a.creditsUsed ?? a.credits ?? 0} credits used
                 </p>
                 {a.status === 'needs_click' && a.failureReason && <p className="small" style={{ margin: '8px 0 0' }}>{a.failureReason}</p>}
+                {questions.length > 0 && a.failureReason && <p className="small" style={{ margin: '8px 0 0' }}>{a.failureReason}</p>}
+                {questions.length > 0 && (
+                  <ApplicationQuestions
+                    questions={questions}
+                    idPrefix={`hist-${a.id}`}
+                    disabled={answering === a.id}
+                    onSubmit={(answers) => submitAnswers(a, answers)}
+                  />
+                )}
                 {a.packet?.confirmation?.text && <p className="small" style={{ margin: '8px 0 0' }}>Confirmation: {a.packet.confirmation.text}</p>}
               </div>
               <div className="field" style={{ marginBottom: 0 }}>
@@ -158,7 +196,8 @@ export default function Applications() {
               </p>
             )}
           </div>
-        ))
+        );
+        })
       )}
     </div>
   );

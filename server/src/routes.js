@@ -12,7 +12,7 @@ const { chatTurn, startChat, publicProfile, getProfileFor } = require('./agent')
 const { BOARDS, scanJobs, listJobs, serializeJob, getLastScanStatus, rankStoredJobs } = require('./jobs');
 const { prepareApplicationAsync, submitApplication, listJobHistory } = require('./apply');
 const { listAnswers, saveAnswers } = require('./ats/answers');
-const { startBulkRun, getRun, approveBulkRun, cancelBulkRun } = require('./bulkApply');
+const { startBulkRun, getRun, approveBulkRun, cancelBulkRun, resumeFromAnswers } = require('./bulkApply');
 const boardLogins = require('./boardLogins');
 const { getBalance, listTransactions } = require('./credits');
 const stripeMod = require('./stripe');
@@ -214,6 +214,9 @@ router.post('/applications/:jobId/prepare', auth.requireAuth, asyncHandler(async
 }));
 router.post('/applications/:jobId/submit', auth.requireAuth, asyncHandler(async (req, res) => {
   res.json(await submitApplication(req.user.id, req.params.jobId));
+}));
+router.post('/applications/:id/answers', auth.requireAuth, asyncHandler(async (req, res) => {
+  res.json(await resumeFromAnswers(req.user.id, req.params.id, (req.body || {}).answers));
 }));
 router.post('/applications/bulk', auth.requireAuth, asyncHandler(async (req, res) => {
   const jobIds = req.body?.jobIds || [];
