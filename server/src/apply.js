@@ -77,13 +77,15 @@ function getApplication(userId, jobId) {
 
 function serializeApplication(row) {
   if (!row) return null;
+  const packet = row.packet_json ? JSON.parse(row.packet_json) : null;
   return {
     id: row.id, userId: row.user_id, jobId: row.job_id, status: row.status,
     stage: row.stage || null,
     origin: row.origin, creditsCharged: row.credits_charged,
     coverLetter: row.cover_letter, submittedAt: row.submitted_at,
     failureReason: row.failure_reason, createdAt: row.created_at,
-    packet: row.packet_json ? JSON.parse(row.packet_json) : null,
+    resumeId: (packet && packet.resumeId) || row.tailored_resume_id || null,
+    packet,
   };
 }
 
@@ -252,11 +254,18 @@ async function submitApplication(userId, jobId) {
   return result;
 }
 
+function holdStatus(outcome) {
+  if (outcome && outcome.action === 'ask') return 'in_review';
+  if (outcome && outcome.action === 'needs_live') return outcome.liveKind === 'captcha' ? 'needs_captcha' : 'needs_live';
+  return 'needs_click';
+}
+
 function holdAtsApplication(userId, job, existing, outcome, applicationId) {
   const d = getDb();
-  const status = outcome.action === 'ask' ? 'in_review' : 'needs_click';
+  const status = holdStatus(outcome);
   const reason = outcome.reason || 'Ready — needs your click. Nothing was submitted and no credits were charged.';
-  const packet = outcome.packet || null;
+  const packet = outcome.packet ? { ...outcome.packet } : null;
+  if (packet && outcome.action === 'needs_live') packet.liveKind = outcome.liveKind || 'review';
   const appId = (existing && existing.id) || applicationId || uid('app_');
   if (existing) {
     d.prepare(`UPDATE applications SET status=?, failure_reason=?, packet_json=COALESCE(?, packet_json), credits_charged=0 WHERE id=?`)
@@ -270,10 +279,44 @@ function holdAtsApplication(userId, job, existing, outcome, applicationId) {
     application: serializeApplication(d.prepare('SELECT * FROM applications WHERE id=?').get(appId)),
     needsAccount: false,
     needsClick: status === 'needs_click',
+    needsLive: status === 'needs_captcha' || status === 'needs_live',
+    needsCaptcha: status === 'needs_captcha',
     needsAnswers: outcome.action === 'ask',
     explanation: reason,
     questions: outcome.questions || [],
   };
+}
+
+async function settleLiveSession(session, result) {
+  const d = getDb();
+  const row = d.prepare('SELECT * FROM applications WHERE id=? AND user_id=?').get(session.applicationId, session.userId);
+  if (!row) return { confirmed: false, reason: result && result.reason };
+  if (row.status === 'submitted') return { confirmed: true, confirmationText: result && result.confirmationText };
+  if (result && result.confirmed) {
+    const user = d.prepare('SELECT * FROM users WHERE id=?').get(session.userId);
+    const job = d.prepare('SELECT * FROM jobs WHERE id=?').get(session.jobId || row.job_id);
+    try {
+      await confirmSubmitted(user, job, row, row.origin || 'manual', row.id);
+    } catch (err) {
+      const now = d.prepare('SELECT status FROM applications WHERE id=?').get(row.id);
+      if (now && now.status === 'submitted') return { confirmed: true, confirmationText: result.confirmationText };
+      const reason = `Ready — needs your click. ${err && err.message ? err.message : 'The application could not be recorded.'} Your answers are below; the company site can't receive them automatically.`;
+      d.prepare(`UPDATE applications SET status='needs_click', failure_reason=? WHERE id=? AND status!='submitted'`).run(reason, row.id);
+      return { confirmed: false, reason };
+    }
+    let stored = {};
+    try { stored = JSON.parse((d.prepare('SELECT packet_json FROM applications WHERE id=?').get(row.id) || {}).packet_json || '{}'); } catch { stored = {}; }
+    stored.confirmation = {
+      text: result.confirmationText || 'Application submitted',
+      screenshotPath: result.screenshotPath || null,
+      at: nowIso(),
+    };
+    d.prepare('UPDATE applications SET packet_json=? WHERE id=?').run(JSON.stringify(stored), row.id);
+    return { confirmed: true, confirmationText: result.confirmationText };
+  }
+  const reason = (result && result.reason) || 'Ready — needs your click. Nothing was submitted and no credits were charged. Your answers are below; the company site can\'t receive them automatically.';
+  d.prepare(`UPDATE applications SET status='needs_click', failure_reason=? WHERE id=? AND status IN ('needs_captcha','needs_live','in_review','needs_click')`).run(reason, row.id);
+  return { confirmed: false, reason };
 }
 
 /** Channel adapter stub-point: replace with a real ATS API / email sender. */
@@ -356,4 +399,7 @@ function listJobHistory(userId, { limit = 50, offset = 0 } = {}) {
   return rows.map((r) => ({ ...serializeApplication(r), job: { title: r.job_title, company: r.job_company, source: r.job_source, url: r.job_url } }));
 }
 
-module.exports = { STEPS, buildCoverLetter, buildPacket, prepareApplication, prepareApplicationAsync, submitApplication, submitWithBoardLogin, submitViaBoardLogin, getApplication, listJobHistory, serializeApplication, submitViaChannel };
+const liveSessions = require('./ats/live');
+liveSessions.setSettleHook(settleLiveSession);
+
+module.exports = { STEPS, buildCoverLetter, buildPacket, prepareApplication, prepareApplicationAsync, submitApplication, submitWithBoardLogin, submitViaBoardLogin, getApplication, listJobHistory, serializeApplication, submitViaChannel, settleLiveSession };

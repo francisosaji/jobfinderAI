@@ -359,6 +359,48 @@ const MIGRATIONS = [
       PRIMARY KEY (user_id, question_key)
     );
   `],
+  // 0030 live in-browser handoff. needs_captcha and needs_live keep the filled
+  // company form open. SQLite cannot alter a CHECK, so both tables are rebuilt.
+  [`0030_application_needs_captcha`, `
+    CREATE TABLE applications_live (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      job_id TEXT NOT NULL REFERENCES jobs(id),
+      status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','in_review','submitted','needs_account','needs_click','needs_captcha','needs_live','failed','cancelled')),
+      origin TEXT NOT NULL DEFAULT 'manual' CHECK (origin IN ('manual','scheduled','bulk')),
+      credits_charged INTEGER NOT NULL DEFAULT 0,
+      packet_json TEXT, cover_letter TEXT, tailored_resume_id TEXT,
+      submitted_at TEXT, failure_reason TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      stage TEXT
+    );
+    INSERT INTO applications_live (id, user_id, job_id, status, origin, credits_charged, packet_json, cover_letter, tailored_resume_id, submitted_at, failure_reason, created_at, stage)
+      SELECT id, user_id, job_id, status, origin, credits_charged, packet_json, cover_letter, tailored_resume_id, submitted_at, failure_reason, created_at, stage FROM applications;
+    DROP TABLE applications;
+    ALTER TABLE applications_live RENAME TO applications;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_apps_user_job ON applications(user_id, job_id);
+    CREATE INDEX IF NOT EXISTS idx_apps_user ON applications(user_id);
+
+    CREATE TABLE bulk_run_items_live (
+      id TEXT PRIMARY KEY,
+      run_id TEXT NOT NULL REFERENCES bulk_runs(id) ON DELETE CASCADE,
+      job_id TEXT NOT NULL,
+      position INTEGER NOT NULL DEFAULT 0,
+      step TEXT NOT NULL DEFAULT '',
+      step_index INTEGER NOT NULL DEFAULT -1,
+      status TEXT NOT NULL DEFAULT 'queued'
+        CHECK (status IN ('queued','working','submitted','needs_account','needs_captcha','needs_live','failed','skipped')),
+      reason TEXT,
+      credits_charged INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    INSERT INTO bulk_run_items_live (id, run_id, job_id, position, step, step_index, status, reason, credits_charged, created_at, updated_at)
+      SELECT id, run_id, job_id, position, step, step_index, status, reason, credits_charged, created_at, updated_at FROM bulk_run_items;
+    DROP TABLE bulk_run_items;
+    ALTER TABLE bulk_run_items_live RENAME TO bulk_run_items;
+    CREATE INDEX IF NOT EXISTS idx_bulk_items_run ON bulk_run_items(run_id);
+  `],
 ];
 
 function getDb() {

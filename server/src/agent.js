@@ -692,13 +692,15 @@ function runStatus(ctx) {
   const rows = getDb().prepare('SELECT status FROM applications WHERE user_id=?').all(ctx.userId);
   const submitted = rows.filter((r) => r.status === 'submitted').length;
   const needsClick = rows.filter((r) => r.status === 'needs_click').length;
+  const needsLive = rows.filter((r) => r.status === 'needs_captcha' || r.status === 'needs_live').length;
   const tracking = rows.length - submitted;
   let reply = pick(String(submitted) + tracking, [
     `You have ${submitted} submitted application${submitted === 1 ? '' : 's'} and ${tracking} still in tracking. Submitted means it was actually sent. Open Job History to review them.`,
     `${submitted} sent, ${tracking} still in tracking. I only count a job as submitted after you approve it, and I won’t send the same one twice.`,
   ]);
+  if (needsLive) reply += ` ${needsLive} ${needsLive === 1 ? 'form is' : 'forms are'} open in JobFinda waiting for you to finish. Nothing is submitted until the company site confirms.`;
   if (needsClick) reply += ` ${needsClick} ${needsClick === 1 ? 'is' : 'are'} ready and need your click — the packet and apply link are in Job History, and no credits were charged.`;
-  return { reply, intent: 'applications', done: true, tool: { submitted, tracking, needsClick } };
+  return { reply, intent: 'applications', done: true, tool: { submitted, tracking, needsClick, needsLive } };
 }
 
 function runTailor(ctx, slots) {

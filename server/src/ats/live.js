@@ -1,0 +1,525 @@
+'use strict';
+/**
+ * In-memory live browser sessions for a Greenhouse, Lever, or Ashby form
+ * the agent could not finish. The filled Playwright page stays open and
+ * the applicant clicks, types, and scrolls it from their phone.
+ *
+ * Captchas are never solved here. Nothing in this file calls a solving
+ * service or executes the widget. A person acts on the page; this module
+ * only forwards those actions and watches for a token the site itself wrote.
+ * Credits are not charged here. The settle hook records a submit only after
+ * the company site confirms.
+ */
+const { logAts } = require('./diagnostics');
+
+const MAX_LIVE = Math.max(1, Number(process.env.ATS_LIVE_MAX || 2) || 2);
+const IDLE_MS = 10 * 60 * 1000;
+const VIEWPORT = { width: 412, height: 780 };
+const TOMBSTONE_MS = 2 * 60 * 1000;
+const ANSWERS_NOTE = "Your answers are below; the company site can't receive them automatically.";
+
+const KEYS = new Set(['Enter', 'Backspace', 'Tab', 'Escape', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space']);
+
+const sessions = new Map();
+const tombstones = new Map();
+let settleHook = null;
+let sweeper = null;
+
+function handoffReason(code) {
+  const tail = ANSWERS_NOTE;
+  if (code === 'idle_timeout') {
+    return `Ready — needs your click. The live step expired after 10 minutes with no activity, so nothing was submitted and no credits were charged. ${tail}`;
+  }
+  if (code === 'rejected') {
+    return `Ready — needs your click. The company site did not accept the application after the captcha, so nothing was submitted and no credits were charged. ${tail}`;
+  }
+  if (code === 'cancelled') {
+    return `Ready — needs your click. The live step was closed, so nothing was submitted and no credits were charged. ${tail}`;
+  }
+  if (code === 'cap') {
+    return `Ready — needs your click. The live step could not be opened, so nothing was submitted and no credits were charged. ${tail}`;
+  }
+  return `Ready — needs your click. The live step is no longer open, so nothing was submitted and no credits were charged. ${tail}`;
+}
+
+function setSettleHook(fn) {
+  settleHook = typeof fn === 'function' ? fn : null;
+}
+
+function ensureSweeper() {
+  if (sweeper) return;
+  sweeper = setInterval(() => {
+    sweep().catch(() => {});
+  }, 30 * 1000);
+  if (sweeper.unref) sweeper.unref();
+}
+
+function activeSessions() {
+  return [...sessions.values()].filter((session) => session.status === 'open');
+}
+
+function scalePoint(body, viewport) {
+  const width = Number(body && body.width);
+  const height = Number(body && body.height);
+  const x = Number(body && body.x);
+  const y = Number(body && body.y);
+  const view = viewport || VIEWPORT;
+  if (![width, height, x, y].every(Number.isFinite) || width <= 0 || height <= 0) {
+    throw Object.assign(new Error('click coordinates are required'), { status: 400 });
+  }
+  return {
+    x: Math.max(0, Math.min(view.width - 1, Math.round((x * view.width) / width))),
+    y: Math.max(0, Math.min(view.height - 1, Math.round((y * view.height) / height))),
+  };
+}
+
+function clamp(n, min, max) {
+  const value = Number(n);
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(min, Math.min(max, value));
+}
+
+function enqueueSession(session, fn) {
+  const run = session.chain.then(() => fn(), () => fn());
+  session.chain = run.then(() => {}, () => {});
+  return run;
+}
+
+function metaOf(session) {
+  return { applicationId: session.applicationId, atsType: session.atsType };
+}
+
+function tryAdopt(opts) {
+  const options = opts || {};
+  if (!options.page || !options.applicationId || !options.userId) return null;
+  ensureSweeper();
+  const existing = sessions.get(options.applicationId);
+  if (existing && existing.status === 'open') {
+    existing.status = 'closed';
+    sessions.delete(options.applicationId);
+    closeBrowser(existing).catch(() => {});
+  }
+  if (activeSessions().length >= MAX_LIVE) {
+    logAts('error', {
+      applicationId: options.applicationId,
+      atsType: options.atsType,
+      stage: 'live_session',
+      result: 'not_started',
+      reason: 'session_cap',
+    });
+    return null;
+  }
+  const session = {
+    applicationId: options.applicationId,
+    userId: options.userId,
+    jobId: options.jobId || null,
+    atsType: options.atsType || null,
+    kind: options.kind || 'review',
+    page: options.page,
+    browser: options.browser || null,
+    confirm: typeof options.confirm === 'function' ? options.confirm : async () => ({ unrecognized: true }),
+    viewport: { ...VIEWPORT },
+    idleMs: options.idleMs || IDLE_MS,
+    createdAt: Date.now(),
+    lastActivity: Date.now(),
+    status: 'open',
+    frame: null,
+    frameAt: 0,
+    notice: '',
+    sawChallenge: false,
+    autoTried: false,
+    cancelRequested: false,
+    chain: Promise.resolve(),
+    waiters: [],
+    closePromise: null,
+    finishPromise: null,
+  };
+  sessions.set(session.applicationId, session);
+  logAts('log', { ...metaOf(session), stage: 'live_session', result: 'started', reason: session.kind });
+  enqueueSession(session, async () => {
+    try {
+      if (session.page.setViewportSize) await session.page.setViewportSize(session.viewport);
+    } catch { /* keep the default viewport for coordinate scaling */ }
+  }).catch(() => {});
+  return session;
+}
+
+async function closeBrowser(session) {
+  try {
+    if (session.page && session.page.close) await session.page.close();
+  } catch { /* already closed */ }
+  try {
+    if (session.browser && session.browser.close) await session.browser.close();
+  } catch { /* already closed */ }
+}
+
+function closeWith(session, result) {
+  if (session.closePromise) return session.closePromise;
+  session.status = 'closing';
+  session.closePromise = (async () => {
+    let finalResult = {
+      confirmed: !!(result && result.confirmed),
+      reason: result && result.reason,
+      confirmationText: result && result.confirmationText,
+      screenshotPath: result && result.screenshotPath,
+      code: result && result.code,
+      kind: session.kind,
+    };
+    try {
+      if (settleHook) {
+        const hooked = await settleHook(session, finalResult);
+        if (hooked && typeof hooked === 'object') {
+          if (finalResult.confirmed && hooked.confirmed === false) finalResult = { ...finalResult, ...hooked, confirmed: false };
+          else finalResult = { ...finalResult, ...hooked, confirmed: hooked.confirmed != null ? !!hooked.confirmed : finalResult.confirmed };
+        }
+      }
+    } catch (err) {
+      logAts('error', { ...metaOf(session), stage: 'live_session', result: 'error', reason: 'settle_failed', error: err });
+      if (finalResult.confirmed) {
+        finalResult = { confirmed: false, reason: handoffReason('lost'), kind: session.kind, code: 'lost' };
+      }
+    }
+    session.status = 'closed';
+    session.settled = finalResult;
+    tombstones.set(session.applicationId, { ...finalResult, userId: session.userId, at: Date.now() });
+    await closeBrowser(session);
+    sessions.delete(session.applicationId);
+    const waiters = session.waiters.splice(0);
+    for (const waiter of waiters) {
+      try { waiter(finalResult); } catch { /* a waiter must not keep the browser */ }
+    }
+    logAts(finalResult.confirmed ? 'log' : 'error', {
+      ...metaOf(session),
+      stage: 'live_session',
+      result: finalResult.confirmed ? 'submitted' : 'handoff',
+      reason: finalResult.confirmed ? 'confirmed' : (result && result.code) || 'handoff',
+    });
+    return finalResult;
+  })();
+  return session.closePromise;
+}
+
+async function readCaptchaState(page) {
+  try {
+    return await page.evaluate(() => {
+      function filled(name) {
+        const nodes = document.querySelectorAll(`textarea[name="${name}"], input[name="${name}"]`);
+        for (const el of nodes) {
+          if (el && String(el.value || '').trim()) return true;
+        }
+        return false;
+      }
+      const token = filled('g-recaptcha-response') || filled('h-captcha-response');
+      const frames = [...document.querySelectorAll('iframe')];
+      const challenge = frames.some((frame) => {
+        const src = frame.getAttribute('src') || '';
+        const title = frame.getAttribute('title') || '';
+        if (/bframe|challenge/i.test(src) && /recaptcha|hcaptcha/i.test(src)) return true;
+        if (/recaptcha challenge/i.test(title)) return true;
+        return false;
+      });
+      return { token, challenge };
+    });
+  } catch {
+    return null;
+  }
+}
+
+function noteCaptcha(session, state) {
+  if (!state) return false;
+  const saw = session.sawChallenge;
+  if (state.challenge) session.sawChallenge = true;
+  if (state.token) return true;
+  if (saw && !state.challenge) return true;
+  return false;
+}
+
+async function capture(session) {
+  let arm = false;
+  await enqueueSession(session, async () => {
+    const shot = await session.page.screenshot({ type: 'jpeg', quality: 60 });
+    session.frame = Buffer.from(shot);
+    session.frameAt = Date.now();
+    if (session.kind === 'captcha' && !session.autoTried && !session.finishPromise && !session.cancelRequested) {
+      const state = await readCaptchaState(session.page);
+      if (noteCaptcha(session, state)) arm = true;
+    } else if (session.kind === 'captcha') {
+      const state = await readCaptchaState(session.page);
+      noteCaptcha(session, state);
+    }
+  });
+  if (arm) {
+    session.autoTried = true;
+    session.sawSolved = true;
+    logAts('log', { ...metaOf(session), stage: 'captcha', result: 'token_present', reason: 'captcha' });
+    finishSession(session, { manual: false }).catch(() => {});
+  }
+  return session.frame;
+}
+
+async function finishSession(session, { manual }) {
+  if (session.cancelRequested || session.status !== 'open') return session.closePromise || session.settled;
+  if (session.finishPromise) return session.finishPromise;
+  session.finishPromise = enqueueSession(session, async () => {
+    if (session.cancelRequested) {
+      await closeWith(session, { confirmed: false, reason: handoffReason('cancelled'), code: 'cancelled' });
+      return;
+    }
+    logAts('log', { ...metaOf(session), stage: 'submit', result: 'click' });
+    let result;
+    try {
+      result = await session.confirm();
+    } catch (err) {
+      logAts('error', { ...metaOf(session), stage: 'submit', result: 'error', error: err });
+      result = { unrecognized: true };
+    }
+    if (result && result.confirmed) {
+      logAts('log', { ...metaOf(session), stage: 'confirmation', result: 'confirmed' });
+      await closeWith(session, {
+        confirmed: true,
+        confirmationText: result.confirmationText,
+        screenshotPath: result.screenshotPath,
+        code: 'confirmed',
+      });
+      return;
+    }
+    if (!manual) {
+      logAts('error', { ...metaOf(session), stage: 'confirmation', result: 'missing', reason: result && result.captcha ? 'captcha' : 'not_confirmed' });
+      await closeWith(session, { confirmed: false, reason: handoffReason('rejected'), code: 'rejected' });
+      return;
+    }
+    if (result && result.captcha) {
+      session.notice = 'The captcha is still on the form. Complete it here, then tap Done, continue.';
+    } else {
+      session.notice = 'The company site has not confirmed the application yet. Keep going on the form, then tap Done, continue.';
+    }
+    session.finishPromise = null;
+    logAts('error', { ...metaOf(session), stage: 'confirmation', result: 'missing', reason: 'not_confirmed' });
+  });
+  return session.finishPromise;
+}
+
+function ownedOpen(userId, applicationId) {
+  const session = sessions.get(applicationId);
+  if (session && session.userId !== userId) {
+    throw Object.assign(new Error('application not found'), { status: 404 });
+  }
+  if (!session || session.status !== 'open') return null;
+  return session;
+}
+
+function freshTomb(userId, applicationId) {
+  const tomb = tombstones.get(applicationId);
+  if (!tomb) return null;
+  if (tomb.userId !== userId) throw Object.assign(new Error('application not found'), { status: 404 });
+  if (Date.now() - tomb.at > TOMBSTONE_MS) {
+    tombstones.delete(applicationId);
+    return null;
+  }
+  return tomb;
+}
+
+function tombView(tomb) {
+  return {
+    status: tomb.confirmed ? 'submitted' : 'needs_click',
+    kind: tomb.kind || null,
+    reason: tomb.reason || '',
+    notice: '',
+    viewport: { ...VIEWPORT },
+  };
+}
+
+function openView(session) {
+  return {
+    status: 'open',
+    kind: session.kind,
+    notice: session.notice || '',
+    reason: '',
+    viewport: { ...session.viewport },
+  };
+}
+
+function releaseOrphan(userId, applicationId) {
+  let row = null;
+  try {
+    const { getDb } = require('../db');
+    row = getDb().prepare('SELECT id, user_id, status FROM applications WHERE id=?').get(applicationId);
+  } catch {
+    return null;
+  }
+  if (!row || row.user_id !== userId) {
+    if (row) throw Object.assign(new Error('application not found'), { status: 404 });
+    return null;
+  }
+  if (row.status !== 'needs_captcha' && row.status !== 'needs_live') return null;
+  const reason = handoffReason('lost');
+  try {
+    const { getDb } = require('../db');
+    getDb().prepare(`UPDATE applications SET status='needs_click', failure_reason=? WHERE id=? AND user_id=? AND status IN ('needs_captcha','needs_live')`)
+      .run(reason, applicationId, userId);
+  } catch { /* the next read still tells the client the session is gone */ }
+  logAts('error', { applicationId, stage: 'live_session', result: 'handoff', reason: 'session_lost' });
+  return { status: 'needs_click', kind: row.status === 'needs_captcha' ? 'captcha' : 'review', reason, notice: '', viewport: { ...VIEWPORT } };
+}
+
+function publicStatus(userId, applicationId) {
+  const session = ownedOpen(userId, applicationId);
+  if (session) {
+    session.lastActivity = Date.now();
+    return openView(session);
+  }
+  const tomb = freshTomb(userId, applicationId);
+  if (tomb) return tombView(tomb);
+  const orphan = releaseOrphan(userId, applicationId);
+  if (orphan) return orphan;
+  throw Object.assign(new Error('live session not found'), { status: 404 });
+}
+
+async function frameFor(userId, applicationId) {
+  const session = ownedOpen(userId, applicationId);
+  if (!session) {
+    const tomb = freshTomb(userId, applicationId);
+    if (tomb) return { done: true, ...tombView(tomb) };
+    const orphan = releaseOrphan(userId, applicationId);
+    if (orphan) return { done: true, ...orphan };
+    return null;
+  }
+  session.lastActivity = Date.now();
+  let frame = session.frame;
+  try {
+    frame = await capture(session);
+  } catch (err) {
+    logAts('error', { ...metaOf(session), stage: 'live_session', result: 'frame_error', error: err });
+    if (!frame) throw Object.assign(new Error('live frame unavailable'), { status: 503 });
+  }
+  return { done: false, frame, ...openView(session) };
+}
+
+async function applyInput(userId, applicationId, body) {
+  const session = ownedOpen(userId, applicationId);
+  if (!session) throw Object.assign(new Error('live session not found'), { status: 404 });
+  session.lastActivity = Date.now();
+  const type = body && body.type;
+  await enqueueSession(session, async () => {
+    if (type === 'click') {
+      const point = scalePoint(body, session.viewport);
+      await session.page.mouse.click(point.x, point.y);
+      logAts('log', { ...metaOf(session), stage: 'live_input', result: 'click' });
+      return;
+    }
+    if (type === 'keys' || type === 'type') {
+      const backs = clamp(body.backspaces, 0, 40);
+      for (let i = 0; i < backs; i += 1) await session.page.keyboard.press('Backspace');
+      const text = String(body.text || '').slice(0, 500);
+      if (text && session.page.keyboard && session.page.keyboard.type) await session.page.keyboard.type(text);
+      logAts('log', { ...metaOf(session), stage: 'live_input', result: 'type' });
+      return;
+    }
+    if (type === 'key') {
+      const key = String(body.key || '');
+      if (!KEYS.has(key)) throw Object.assign(new Error('unsupported key'), { status: 400 });
+      await session.page.keyboard.press(key);
+      logAts('log', { ...metaOf(session), stage: 'live_input', result: 'key' });
+      return;
+    }
+    if (type === 'scroll') {
+      const dx = clamp(body.deltaX, -2000, 2000);
+      const dy = clamp(body.deltaY, -2000, 2000);
+      await session.page.mouse.wheel(dx, dy);
+      logAts('log', { ...metaOf(session), stage: 'live_input', result: 'scroll' });
+      return;
+    }
+    throw Object.assign(new Error('unsupported input'), { status: 400 });
+  });
+  return openView(session);
+}
+
+async function continueSession(userId, applicationId) {
+  const session = ownedOpen(userId, applicationId);
+  if (!session) {
+    const tomb = freshTomb(userId, applicationId);
+    if (tomb) return tombView(tomb);
+    throw Object.assign(new Error('live session not found'), { status: 404 });
+  }
+  session.lastActivity = Date.now();
+  logAts('log', { ...metaOf(session), stage: 'live_session', result: 'continue' });
+  await finishSession(session, { manual: true });
+  return publicStatus(userId, applicationId);
+}
+
+async function cancelSession(userId, applicationId) {
+  const session = ownedOpen(userId, applicationId);
+  if (!session) throw Object.assign(new Error('live session not found'), { status: 404 });
+  session.cancelRequested = true;
+  logAts('error', { ...metaOf(session), stage: 'live_session', result: 'cancelled', reason: 'cancelled' });
+  await closeWith(session, { confirmed: false, reason: handoffReason('cancelled'), code: 'cancelled' });
+  return { status: 'needs_click', reason: handoffReason('cancelled'), kind: session.kind };
+}
+
+function cancelForUser(userId) {
+  const open = [...sessions.values()].filter((session) => session.userId === userId && session.status === 'open');
+  return Promise.all(open.map((session) => {
+    session.cancelRequested = true;
+    logAts('error', { ...metaOf(session), stage: 'live_session', result: 'cancelled', reason: 'cancelled' });
+    return closeWith(session, { confirmed: false, reason: handoffReason('cancelled'), code: 'cancelled' });
+  }));
+}
+
+function waitFor(applicationId) {
+  const session = sessions.get(applicationId);
+  if (!session) {
+    const tomb = tombstones.get(applicationId);
+    if (tomb) return Promise.resolve(tomb);
+    try {
+      const { getDb } = require('../db');
+      const row = getDb().prepare('SELECT status, failure_reason FROM applications WHERE id=?').get(applicationId);
+      if (row && row.status === 'submitted') return Promise.resolve({ confirmed: true, code: 'confirmed' });
+      if (row && row.status === 'needs_click') {
+        return Promise.resolve({ confirmed: false, reason: row.failure_reason || handoffReason('lost'), code: 'lost' });
+      }
+    } catch { /* no database in a unit test */ }
+    return Promise.resolve({ confirmed: false, reason: handoffReason('lost'), code: 'lost' });
+  }
+  if (session.settled) return Promise.resolve(session.settled);
+  return new Promise((resolve) => {
+    session.waiters.push(resolve);
+  });
+}
+
+async function sweep(now = Date.now()) {
+  const due = [...sessions.values()].filter((session) => session.status === 'open' && now - session.lastActivity >= session.idleMs);
+  for (const session of due) {
+    logAts('error', { ...metaOf(session), stage: 'live_session', result: 'idle_timeout', reason: 'idle_timeout' });
+    await closeWith(session, { confirmed: false, reason: handoffReason('idle_timeout'), code: 'idle_timeout' });
+  }
+}
+
+function resetForTests() {
+  if (sweeper) clearInterval(sweeper);
+  sweeper = null;
+  sessions.clear();
+  tombstones.clear();
+  settleHook = null;
+}
+
+module.exports = {
+  MAX_LIVE,
+  IDLE_MS,
+  VIEWPORT,
+  ANSWERS_NOTE,
+  handoffReason,
+  setSettleHook,
+  tryAdopt,
+  scalePoint,
+  applyInput,
+  frameFor,
+  continueSession,
+  cancelSession,
+  cancelForUser,
+  publicStatus,
+  waitFor,
+  sweep,
+  capture,
+  resetForTests,
+  activeCount: () => activeSessions().length,
+};

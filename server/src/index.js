@@ -24,6 +24,7 @@ const { errorHandler } = require('./middleware');
 const routes = require('./routes');
 const stripeMod = require('./stripe');
 const { runDueAutomations } = require('./automation');
+const { recoverInterruptedRuns } = require('./bulkApply');
 const { emailDeliveryStatus } = require('./email');
 const { rateLimitKey } = require('./auth');
 
@@ -45,7 +46,26 @@ app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), (req,
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true }));
 
-const limiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 300, legacyHeaders: false, keyGenerator: (req) => rateLimitKey(req) });
+function isLiveSessionRequest(req) {
+  return /\/applications\/[^/]+\/live(\/|$|\?)/.test(req.originalUrl || req.url || '');
+}
+const limiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 300,
+  legacyHeaders: false,
+  keyGenerator: (req) => rateLimitKey(req),
+  skip: (req) => isLiveSessionRequest(req),
+});
+const liveLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 2000,
+  legacyHeaders: false,
+  keyGenerator: (req) => rateLimitKey(req),
+});
+app.use('/api/', (req, res, next) => {
+  if (isLiveSessionRequest(req)) return liveLimiter(req, res, next);
+  return next();
+});
 app.use('/api/', limiter);
 const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 30, legacyHeaders: false, keyGenerator: (req) => rateLimitKey(req) });
 // Rate-limit only the sensitive auth actions (login / signup / password
@@ -93,6 +113,7 @@ app.use(errorHandler);
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
 if (require.main === module) {
+  recoverInterruptedRuns();
   app.listen(PORT, HOST, () => {
     console.log(`Jobfinda AI server listening on http://${HOST}:${PORT}`);
     const mail = emailDeliveryStatus();

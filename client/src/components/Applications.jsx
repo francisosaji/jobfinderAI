@@ -3,6 +3,7 @@ import { api } from '../lib/api.js';
 import { sourceLabel } from '../lib/jobLabels.js';
 import { ChevronDownIcon, ChevronUpIcon, ExternalIcon } from '../lib/icons.jsx';
 import ApplicationQuestions, { answerableQuestions } from './ApplicationQuestions.jsx';
+import LiveForm, { AnswerCopies } from './LiveHandoff.jsx';
 
 // Job History (Muse v34) — summary pills, desktop table (Job / Date
 // submitted / Status / Credits used), empty state, then the Application
@@ -15,6 +16,8 @@ function statusLabel(a) {
   if (a.status === 'submitted') return 'Applied';
   if (a.status === 'needs_account') return 'Needs your account';
   if (a.status === 'needs_click') return 'Ready — needs your click';
+  if (a.status === 'needs_captcha') return 'Solve the captcha';
+  if (a.status === 'needs_live') return 'Finish in JobFinda';
   if (a.status === 'in_review') return 'Ready';
   if (a.status === 'failed') return 'Failed';
   if (a.status === 'cancelled') return 'Cancelled';
@@ -48,6 +51,8 @@ export default function Applications() {
     for (let i = 0; i < 120; i++) {
       const data = await api.getBulkRun(runId);
       if (!data.run || data.run.status === 'done') return data;
+      const live = (data.items || []).some((item) => item.status === 'needs_captcha' || item.status === 'needs_live');
+      if (live) return data;
       await new Promise((resolve) => setTimeout(resolve, 900));
     }
     throw new Error('The application is still running. Check Job History in a moment.');
@@ -158,7 +163,17 @@ export default function Applications() {
                   {a.submittedAt ? `Submitted ${new Date(a.submittedAt).toLocaleDateString()}` : `Updated ${a.createdAt ? new Date(a.createdAt).toLocaleDateString() : '—'}`}
                   {' · '}{a.creditsCharged ?? a.creditsUsed ?? a.credits ?? 0} credits used
                 </p>
-                {a.status === 'needs_click' && a.failureReason && <p className="small" style={{ margin: '8px 0 0' }}>{a.failureReason}</p>}
+                {(a.status === 'needs_click' || a.status === 'needs_captcha' || a.status === 'needs_live') && a.failureReason && <p className="small" style={{ margin: '8px 0 0' }}>{a.failureReason}</p>}
+                {(a.status === 'needs_captcha' || a.status === 'needs_live') && (
+                  <LiveForm
+                    applicationId={a.id}
+                    kind={a.status === 'needs_captcha' ? 'captcha' : (a.packet?.liveKind || 'review')}
+                    onDone={() => load()}
+                  />
+                )}
+                {a.status === 'needs_click' && (
+                  <AnswerCopies fields={a.packet?.fields} coverLetter={a.coverLetter} resumeId={a.resumeId || a.packet?.resumeId} reason={a.failureReason} />
+                )}
                 {questions.length > 0 && a.failureReason && <p className="small" style={{ margin: '8px 0 0' }}>{a.failureReason}</p>}
                 {questions.length > 0 && (
                   <ApplicationQuestions
@@ -190,7 +205,7 @@ export default function Applications() {
                 {openCover[a.id] && <p className="small" style={{ whiteSpace: 'pre-wrap', marginTop: 8 }}>{a.coverLetter}</p>}
               </div>
             )}
-            {(a.packet?.applyUrl || a.job?.url) && (
+            {(a.packet?.applyUrl || a.job?.url) && a.status !== 'needs_captcha' && a.status !== 'needs_live' && (
               <p className="small" style={{ margin: '10px 0 0' }}>
                 <a href={a.packet?.applyUrl || a.job.url} target="_blank" rel="noreferrer">{a.status === 'needs_click' ? 'Open application form' : 'Reopen posting'} <ExternalIcon size={14} /></a>
               </p>
