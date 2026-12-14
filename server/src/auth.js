@@ -9,7 +9,9 @@
  *   revokes sessions, and emails passwordChanged.
  * - Email verification: link + 6-digit code, 24 hours, hashed. Welcome
  *   email is sent after verification, not at signup.
- * - Login email only when the browser/IP fingerprint has not been seen.
+ * - Login email only when the browser family, OS family, or network prefix
+ *   (IPv4 /24, IPv6 /64) has not been seen. The email and the session
+ *   row show the full visitor IP, not that prefix.
  * - Close account: password check, then status='closed' + sessions revoked
  *   + an account-closed email.
  * - Guest progress: a guest_id's profile/resumes are adopted on signup/login.
@@ -19,6 +21,7 @@
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
+const net = require('net');
 const { getDb, uid, nowIso, withTransaction } = require('./db');
 const { WELCOME_CREDITS, addCredits } = require('./credits');
 const { sendEmail, notify, TEMPLATES, publicBase, formatWhen, describeClient } = require('./email');
@@ -81,23 +84,129 @@ function sixDigitCode() {
   return String(crypto.randomInt(100000, 1000000));
 }
 
-/** Browser + IP, hashed. The raw values are not stored on this row. */
+/**
+ * Visitor address for sessions, sign-in alerts, fingerprints, and rate limits.
+ *
+ * Production is nginx on loopback, and nginx is behind Cloudflare. With
+ * `trust proxy` 1, req.ip is often a Cloudflare edge address (172.68.x,
+ * 104.22.x, 104.23.x). That address changes between requests, so a
+ * fingerprint of req.ip alerted on almost every login and the email
+ * showed the edge address instead of the visitor.
+ *
+ * CF-Connecting-IP is the visitor address Cloudflare sets. It is trusted
+ * only when the TCP peer is the local reverse proxy (loopback). A client
+ * that connects to Node directly cannot spoof it. Otherwise the first
+ * X-Forwarded-For hop is used, then req.ip.
+ */
+function headerValue(headers, name) {
+  if (!headers) return '';
+  const key = Object.keys(headers).find((k) => k.toLowerCase() === name);
+  if (!key) return '';
+  const value = headers[key];
+  if (Array.isArray(value)) return value[0] == null ? '' : String(value[0]);
+  return value == null ? '' : String(value);
+}
+
+function parseIpToken(token) {
+  let s = String(token || '').trim().replace(/^"|"$/g, '');
+  if (!s) return '';
+  const bracket = s.match(/^\[([^\]]+)\](?::\d+)?$/);
+  if (bracket) s = bracket[1];
+  const v4port = s.match(/^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/);
+  if (v4port) s = v4port[1];
+  const zone = s.indexOf('%');
+  if (zone !== -1) s = s.slice(0, zone);
+  if (!net.isIP(s)) return '';
+  const mapped = s.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i);
+  if (mapped && net.isIP(mapped[1]) === 4) return mapped[1];
+  return s;
+}
+
+function directPeer(req) {
+  const sock = (req && (req.socket || req.connection)) || null;
+  return parseIpToken(sock && sock.remoteAddress) || '';
+}
+
+function isLocalReverseProxy(req) {
+  const peer = directPeer(req);
+  if (peer === '::1') return true;
+  return net.isIP(peer) === 4 && peer.startsWith('127.');
+}
+
+function clientIp(req) {
+  if (!req) return '';
+  const headers = req.headers || {};
+  if (isLocalReverseProxy(req)) {
+    const cf = parseIpToken(headerValue(headers, 'cf-connecting-ip').split(',')[0]);
+    if (cf) return cf;
+  }
+  const forwarded = parseIpToken(headerValue(headers, 'x-forwarded-for').split(',')[0]);
+  if (forwarded) return forwarded;
+  if (typeof req.ip === 'string') return parseIpToken(req.ip);
+  return '';
+}
+
+/** Full visitor IP for rate-limit buckets. Not the /24 fingerprint prefix. */
+function rateLimitKey(req) {
+  const ip = clientIp(req);
+  if (ip && net.isIP(ip)) return ip;
+  if (req && typeof req.ip === 'string' && net.isIP(req.ip)) return req.ip;
+  return 'unknown';
+}
+
+/**
+ * IPv4 /24 or IPv6 /64. The host portion is what a home router, carrier
+ * NAT, or IPv6 privacy address rotates. A /24 is the IPv4 choice; IPv6
+ * has no /24 equivalent, and /64 is the prefix a network is routed as.
+ */
+function networkKey(ip) {
+  if (!ip) return '';
+  if (net.isIP(ip) === 4) {
+    const parts = ip.split('.');
+    return `${parts[0]}.${parts[1]}.${parts[2]}.0`;
+  }
+  if (net.isIP(ip) !== 6) return '';
+  const halves = ip.toLowerCase().split('::');
+  if (halves.length > 2) return '';
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  if (halves.length === 1) {
+    if (left.length !== 8) return '';
+    return left.slice(0, 4).map((g) => g.padStart(4, '0')).join(':');
+  }
+  const missing = 8 - left.length - right.length;
+  if (missing < 0) return '';
+  const groups = [...left, ...Array(missing).fill('0'), ...right];
+  if (groups.length !== 8) return '';
+  return groups.slice(0, 4).map((g) => g.padStart(4, '0')).join(':');
+}
+
+/**
+ * Browser family + OS family + network prefix, hashed.
+ *
+ * The raw User-Agent and the full IP are not part of the hash. A Chrome
+ * update, or the last IPv4 octet changing, is the same device and does
+ * not send another sign-in alert. A different browser, OS, or prefix
+ * still does. The full visitor IP is returned for the session row and
+ * the alert email; only the hash is stored on login_fingerprints.
+ */
 function clientFingerprint(req) {
   const ua = String((req && req.headers && req.headers['user-agent']) || '').trim().slice(0, 500);
-  let ip = '';
-  if (req && typeof req.ip === 'string') ip = req.ip.trim();
-  else if (req && req.headers && req.headers['x-forwarded-for']) {
-    ip = String(req.headers['x-forwarded-for']).split(',')[0].trim();
-  }
+  const ip = clientIp(req);
+  const { browser, os } = describeClient(ua);
+  const network = networkKey(ip);
   return {
-    hash: hashToken(`ua:${ua}\nip:${ip}`),
+    hash: hashToken(`browser:${browser}\nos:${os}\nnet:${network}`),
     ua,
     ip: ip || 'Unknown',
+    browser,
+    os,
+    network,
   };
 }
 
 /**
- * Remember this browser/IP for the user.
+ * Remember this browser family, OS family, and network prefix.
  * Returns { isNew: true } the first time that fingerprint is seen.
  */
 function touchDevice(userId, req) {
@@ -170,7 +279,7 @@ function createSession(userId, req) {
              VALUES (?,?,?,?,?,?)`).run(
     uid('ss_'), userId, hashToken(token), expires,
     (req && req.headers && req.headers['user-agent']) || null,
-    (req && req.ip) || null);
+    clientIp(req) || null);
   return token;
 }
 
@@ -438,5 +547,5 @@ module.exports = {
   verifyEmail, resendVerification, assertEmailVerified,
   VERIFY_APPLY_MESSAGE, VERIFY_BUY_MESSAGE,
   requireAuth, revokeSession, revokeAllSessions, createSession, verifyToken,
-  maybeRotateToken, touchDevice,
+  maybeRotateToken, touchDevice, clientIp, clientFingerprint, rateLimitKey,
 };
