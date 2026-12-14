@@ -117,13 +117,10 @@ Submitting uses the hosted form in headless Chromium, and only when `ATS_AUTOSUB
 
 Required questions that are not on the profile are asked in chat, or filled from the per-user application answers (`GET`/`PUT /api/profile/application-answers`). Work authorization, sponsorship, and other eligibility questions are never invented. EEO questions default to “decline to self-identify” when that choice exists and the user has not set one.
 
-Playwright is optional. The server boots and deploys without it. The first time a direct submit needs Chromium and it is missing or cannot launch, the server logs that once and uses the needs-click packet.
-
-Install Chromium as the service user (no sudo):
+Playwright is a dependency and is installed by `npm install`. Chromium is not. Install the browser once as the service user (no sudo):
 
 ```bash
 cd /opt/jobfinda/server
-npm install playwright
 npx playwright install chromium
 ```
 
@@ -135,6 +132,8 @@ sudo apt-get install -y libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2
 ```
 
 On Ubuntu 22.04 the ALSA package is `libasound2` instead of `libasound2t64`. Do not rely on `npx playwright install --with-deps`; that asks for sudo.
+
+`server/src/ats/browser.js` still treats Playwright as optional. If the package cannot be loaded, or Chromium cannot launch, the server logs that once and saves the packet as ready — needs your click.
 
 Lever’s postings API asks for a 1 second crawl delay, and that delay is honored. Greenhouse, Lever, and Ashby job JSON is cached. Hosted form pages are checked against robots.txt before a browser opens them. Ashby’s `/api/` path is disallowed and is not requested.
 
