@@ -731,10 +731,13 @@ async function clickSubmitAndConfirm(page, meta) {
       diagnostics: makeAtsDiagnostics({ stage: 'submit', reason: 'submit_button_missing' }),
     };
   }
+  const receipt = /thank(?:s| you) for (?:applying|submitting your application|your application)|application (?:has been |was )?(?:successfully )?(?:received|submitted)|we (?:have )?received your application/i;
+  const before = await page.locator('body').innerText();
+  if (receipt.test(before)) return { unrecognized: true };
   logAts('log', { ...meta, stage: 'submit', result: 'click' });
   await button.click({ timeout: 8000 });
   try {
-    await page.waitForFunction(() => /thank you|thanks for applying|application (has been |was )?received|successfully submitted|we (have )?received your application/i.test(document.body && document.body.innerText || ''), null, { timeout: 15000 });
+    await page.waitForFunction(pattern => new RegExp(pattern, 'i').test(document.body?.innerText || ''), receipt.source, { timeout: 15000 });
   } catch {
     const after = await pageBlocked(page);
     if (after && after.captcha) {
@@ -750,7 +753,8 @@ async function clickSubmitAndConfirm(page, meta) {
     return { unrecognized: true, diagnostics: makeAtsDiagnostics({ stage: 'confirmation', reason: 'not_confirmed' }) };
   }
   const text = await page.locator('body').innerText().catch(() => '');
-  const line = (text || '').split('\n').map((s) => s.trim()).find((s) => /thank you|received|submitted|applying/i.test(s)) || 'Application submitted';
+  const line = (text || '').split('\n').map((s) => s.trim()).find((s) => receipt.test(s));
+  if (!line) return { unrecognized: true };
   let screenshotPath = null;
   try {
     const dir = path.join(DATA_DIR, 'ats-confirmations');

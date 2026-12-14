@@ -16,6 +16,7 @@ export default function Automation({ user }) {
     days: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
     time: '09:00',
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/New_York',
+    mode: 'review',
     applicationsPerDay: 1,
     savedSearch: '',
     maxCreditsPerDay: 5,
@@ -48,6 +49,7 @@ export default function Automation({ user }) {
     setNotice('');
     try {
       await api.saveAutomation({
+        mode: form.mode,
         days: form.days,
         timeOfDay: form.time,
         timezone: form.timezone,
@@ -56,7 +58,8 @@ export default function Automation({ user }) {
         minMatch: form.minMatch,
         savedSearch: form.savedSearch ? { query: form.savedSearch } : {},
       });
-      setNotice('Automation schedule saved. Jobfinda will prepare applications on your schedule, within your caps — and never applies to the same job twice.');
+      setNotice(form.mode === 'auto' ? 'Auto-apply enabled for this schedule. You can pause future submissions below.' : 'Review mode saved. Drafts will wait for your approval.');
+      set('mode', 'review');
       load();
     } catch (err) {
       setError(err.message || 'Could not save the schedule.');
@@ -69,8 +72,8 @@ export default function Automation({ user }) {
     setError('');
     const pastTense = { 'run-now': 'ran now', pause: 'paused', resume: 'resumed', cancel: 'cancelled' }[action] || `${action}d`;
     try {
-      await api.automationAction(id, action);
-      setNotice(`Schedule ${pastTense}.`);
+      const result = await api.automationAction(id, action);
+      setNotice(result.skippedReason || `Schedule ${pastTense}.`);
       load();
     } catch (err) {
       setError(err.message || `Could not ${action} the schedule.`);
@@ -111,7 +114,7 @@ export default function Automation({ user }) {
       </div>
 
       <div className="card" style={{ marginBottom: 20 }}>
-        <h3>{schedules.length ? 'Update schedule' : 'New schedule'}</h3>
+        <h3>New schedule</h3>
         <form onSubmit={save}>
           <div className="field">
             <label>Days</label>
@@ -139,11 +142,11 @@ export default function Automation({ user }) {
             </div>
             <div className="field">
               <label htmlFor="auto-per-day">Applications per day</label>
-              <input id="auto-per-day" type="number" min={1} max={10} value={form.applicationsPerDay} onChange={(e) => set('applicationsPerDay', Number(e.target.value))} required />
+              <input id="auto-per-day" type="number" min={1} max={20} value={form.applicationsPerDay} onChange={(e) => set('applicationsPerDay', Number(e.target.value))} required />
             </div>
             <div className="field">
               <label htmlFor="auto-max-credits">Max credits per day</label>
-              <input id="auto-max-credits" type="number" min={5} step={5} value={form.maxCreditsPerDay} onChange={(e) => set('maxCreditsPerDay', Number(e.target.value))} required />
+              <input id="auto-max-credits" type="number" min={5} max={100} step={5} value={form.maxCreditsPerDay} onChange={(e) => set('maxCreditsPerDay', Number(e.target.value))} required />
             </div>
             <div className="field">
               <label htmlFor="auto-min-match">Minimum match (%)</label>
@@ -154,7 +157,16 @@ export default function Automation({ user }) {
               <input id="auto-search" type="text" value={form.savedSearch} onChange={(e) => set('savedSearch', e.target.value)} placeholder="e.g. Registered Nurse, New York, full-time" />
             </div>
           </div>
-          <button type="submit" className="btn" disabled={busy}>{busy ? 'Saving…' : 'Save schedule'}</button>
+          <fieldset style={{border:'1px solid var(--border)',borderRadius:14,padding:16,marginBottom:16,minWidth:0}}>
+            <legend>Application mode</legend>
+            <label><input type="radio" name="mode" checked={form.mode === 'review'} onChange={() => set('mode','review')} /> Prepare drafts for my review</label>
+            <p className="small muted">Review each packet in Job History. No automatic submissions.</p>
+            <label><input type="radio" name="mode" checked={form.mode === 'auto'} onChange={() => set('mode','auto')} /> Auto-apply on my behalf</label>
+            <p className="small muted">Send my resume, cover letter and saved answers to matching employers on supported forms or approved email addresses. Each confirmed form or mail server acceptance costs 5 credits. Unanswered questions and verification steps wait in Job History.</p>
+            <p className="small">Once per local day per schedule, including Run now. Each schedule has its own limit. Pausing stops new submissions.</p>
+            {form.mode === 'auto' && <label><input type="checkbox" key={JSON.stringify(form)} required /> I authorize up to {Math.min(form.applicationsPerDay, Math.floor(form.maxCreditsPerDay / 5))} applications per day under these settings.</label>}
+          </fieldset>
+          <button type="submit" className="btn" disabled={busy}>{busy ? 'Saving…' : form.mode === 'auto' ? 'Enable auto-apply' : 'Save review schedule'}</button>
         </form>
       </div>
 
@@ -168,6 +180,8 @@ export default function Automation({ user }) {
           <div key={s.id} className="card" style={{ marginBottom: 12 }}>
             <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
               <div style={{ flex: '1 1 220px' }}>
+                <p><strong>{s.mode === 'auto' ? 'Auto-apply' : 'Review drafts'}</strong></p>
+                {s.lastSummary && <p className="small" role="status">Last run · {s.lastSummary.prepared} prepared · {s.lastSummary.applied} submitted · {s.lastSummary.needsAccount} need attention · {s.lastSummary.skipped} skipped · {s.lastSummary.failed} failed</p>}
                 <strong>{(s.days || []).join(', ')} at {s.timeOfDay || s.time} {s.timezone ? `(${s.timezone})` : ''}</strong>
                 <p className="small muted" style={{ margin: '4px 0 0' }}>
                   {s.applicationsPerDay} applications/day · max {s.maxCreditsPerDay} credits/day ·
@@ -176,13 +190,13 @@ export default function Automation({ user }) {
                 <span className={`pill ${s.status === 'paused' ? 'pill-amber' : 'pill-green'}`}>{s.status || 'Active'}</span>
               </div>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <button type="button" className="btn btn-outline btn-sm" onClick={() => act(s.id, 'run-now')}>Run now</button>
-                {s.status === 'paused' ? (
+                <button type="button" className="btn btn-outline btn-sm" disabled={s.status !== 'active'} onClick={() => act(s.id, 'run-now')}>Run now</button>
+                {s.status === 'cancelled' ? null : s.status === 'paused' ? (
                   <button type="button" className="btn btn-outline btn-sm" onClick={() => act(s.id, 'resume')}>Resume</button>
                 ) : (
                   <button type="button" className="btn btn-outline btn-sm" onClick={() => act(s.id, 'pause')}>Pause</button>
                 )}
-                <button type="button" className="btn-ghost btn-sm" onClick={() => { if (window.confirm('Cancel this schedule?')) act(s.id, 'cancel'); }}>Cancel</button>
+                <button type="button" className="btn-ghost btn-sm" disabled={s.status === 'cancelled'} onClick={() => { if (window.confirm('Cancel this schedule?')) act(s.id, 'cancel'); }}>Cancel</button>
               </div>
             </div>
           </div>

@@ -9,11 +9,14 @@ COPY client ./client
 # If there is no client source in the build context, skip the build.
 RUN if [ -f client/package.json ]; then cd client && npm ci && npm run build; else echo "no client source — API-only image"; mkdir -p client/dist; fi
 
-FROM node:24-alpine AS server
+FROM node:24-bookworm-slim AS server
 WORKDIR /app
 ENV NODE_ENV=production
 COPY server/package.json server/package-lock.json* ./server/
-RUN cd server && npm ci --omit=dev || npm install --omit=dev
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN cd server && (npm ci --omit=dev || npm install --omit=dev) && \
+    npx playwright install --with-deps chromium && \
+    apt-get install -y --no-install-recommends wget && rm -rf /var/lib/apt/lists/*
 COPY server ./server
 COPY --from=client-build /app/client/dist ./client/dist
 EXPOSE 3000

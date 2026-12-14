@@ -401,6 +401,18 @@ const MIGRATIONS = [
     ALTER TABLE bulk_run_items_live RENAME TO bulk_run_items;
     CREATE INDEX IF NOT EXISTS idx_bulk_items_run ON bulk_run_items(run_id);
   `],
+  ['auto_review_v1', `
+    ALTER TABLE automations ADD COLUMN mode TEXT NOT NULL DEFAULT 'review';
+    ALTER TABLE automations ADD COLUMN last_summary TEXT;
+    CREATE TABLE schedule_runs (
+      schedule_id TEXT REFERENCES automations(id) ON DELETE CASCADE,
+      local_day TEXT, started_at TEXT NOT NULL, PRIMARY KEY(schedule_id, local_day)
+    );
+    CREATE TABLE submission_claims (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      job_id TEXT NOT NULL, started_at TEXT NOT NULL
+    );
+  `],
 ];
 
 function getDb() {

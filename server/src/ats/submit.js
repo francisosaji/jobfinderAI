@@ -66,7 +66,7 @@ function applicantContext(userId, job, packet) {
   const user = getDb().prepare('SELECT * FROM users WHERE id=?').get(userId);
   const profile = userId ? getDb().prepare('SELECT * FROM profiles WHERE user_id=? ORDER BY updated_at DESC LIMIT 1').get(userId) : null;
   const resume = userId ? getDb().prepare('SELECT * FROM resumes WHERE user_id=? AND storage_path IS NOT NULL ORDER BY created_at DESC LIMIT 1').get(userId) : null;
-  const saved = userId ? answersMap(userId) : {};
+  const saved = userId ? answersMap(userId, job?.id) : {};
   let resumeTailored = (packet && packet.resumeTailored) || '';
   if (resume && job) {
     try {
@@ -81,7 +81,7 @@ function applicantContext(userId, job, packet) {
       name: (user && user.name) || (packet && packet.applicant && packet.applicant.name) || '',
       email: (user && user.email) || '',
       phone: saved.phone || '',
-      location: (profile && profile.location) || saved.location || '',
+      location: saved.location || (/^remote$/i.test(profile?.location || '') ? '' : profile?.location || ''),
       linkedin: saved.linkedin || '',
       website: saved.website || '',
       coverLetter,
@@ -364,7 +364,11 @@ async function resolveAtsSubmission({ userId, user, job, existing, applicationId
   try {
     browserResult = await submitter({
       applyUrl: plan.ats.applyUrl,
-      answers: plan.mapped.answers,
+      answers: await Promise.all(plan.mapped.answers.map(async answer => {
+        if (!answer.filePath || !plan.packet.resumeTailored?.trim()) return answer;
+        const buffer = await require('../resume').resumeToPdfBuffer(plan.packet.resumeTailored, user.name);
+        return { ...answer, filePath: { name: 'Resume.pdf', mimeType: 'application/pdf', buffer } };
+      })),
       confirmationId: appId,
       applicationId: appId,
       atsType: plan.ats.atsType,

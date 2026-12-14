@@ -37,15 +37,14 @@ scouts job boards, and applies live while the applicant watches.
   (dedupe by posting URL / job ID); match scores respect dealbreakers.
 - **Live application flow** — Reading the posting → Tailoring your resume →
   Writing your cover letter → Filling in your application fields → Review your
-  application packet → automatic apply. Company/ATS and email-apply postings
-  are submitted automatically after review; board postings that need the
+  application packet → automatic apply. Supported employer forms and approved email destinations can submit after review. board postings that need the
   applicant's own logged-in account return `needs_account` with a clear
   explanation instead of submitting (no charge, no fake submission).
 - **Bulk apply** — select all / individual checkboxes, or a chat prompt like
   "apply all jobs", up to **10 at a go**, with count/credits confirmation.
 - **Automation / scheduling** — daily schedules (days, time/timezone,
   applications per day, saved search or profile preferences, max credits/day,
-  minimum match), pause/resume/cancel/run-now; a 15-minute checker prepares
+  minimum match), pause/resume/cancel/run-now; a one-minute checker prepares
   runs within caps, never applies to the same job twice.
 - **Job History** — every submitted application (title, company, location,
   date, status, credits used, posting link); admins see all users' history.
@@ -176,13 +175,11 @@ for real email: SMTP host/user/pass.
 - **Real:** auth, sessions, credits ledger, Job History, dedupe, automation
   checker, admin rules, resume parse/download, Stripe Checkout + webhook
   fulfilment logic, email templates/outbox.
-- **Sample / adapter:** the bundled job provider returns 12 deterministic
-  sample postings so the app works out of the box. Wire real board connectors
-  into the `BoardAdapter` interface in `server/src/jobs.js` (official APIs or
-  the applicant's own board account) and a real ATS/email submitter at
-  `submitViaChannel` in `server/src/apply.js`. End-to-end automatic submission
-  to a real employer is therefore still unproven, as in the live artifact —
-  test it on a real job the user actually wants before launch.
+- Set `JOB_PROVIDER=demo` only for fixtures. Empty live searches return no matches.
+- The Node server checks schedules at startup and once a minute. Existing schedules migrate to review mode. Auto-apply requires explicit opt-in, a verified account, a readable resume and a target role. Run now consumes the schedule's local-day slot. Limits are per schedule. Unknown dates, samples, postings older than 30 days and conflicting work arrangements are excluded from unattended runs.
+- Configure permitted employer feeds and test using a controlled vacancy. Set `ATS_AUTOSUBMIT=true` only after installing Playwright Chromium and verifying form behavior. The Dockerfile installs Chromium. Supported providers include Greenhouse, Ashby and Lever. CAPTCHA or missing answers require applicant input in Job History. Keep one server process for in-memory live sessions.
+- For email applications configure SMTP and set `APPLICATION_EMAIL_ALLOWLIST` to comma-separated approved employer addresses. Leaving it empty disables this channel. Mail server acceptance is recorded with the message ID and costs five credits. It cannot prove delivery to an inbox.
+- Back up the SQLite database before rollout. A crash during an outbound request can leave a row in `submission_claims`. Reconcile that job with the employer and ledger before clearing the claim. Never retry uncertain deliveries automatically.
 - **Not exercised live in this export:** Stripe Checkout/webhook end-to-end
   (needs test keys), real inbox email delivery (needs SMTP), 390px rendering
   in a real browser (CSS is mobile-first; not visually checked).

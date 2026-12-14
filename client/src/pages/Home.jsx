@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { ArrowRightIcon, PlayIcon, SparkleIcon } from '../lib/icons.jsx';
 import { Link, useNavigate } from 'react-router-dom';
-import { saveGuestState } from '../lib/api.js';
+import { getToken, saveGuestState } from '../lib/api.js';
 import SampleDemo from '../components/SampleDemo.jsx';
 
 // Homepage (Muse v34): hero + the full sample demo inline. There is NO
@@ -13,11 +13,9 @@ export default function Home() {
 
   const startChatting = (e) => {
     e.preventDefault();
-    // Save the query to guest state too: guests are redirected to /login
-    // first, which would otherwise drop the navigation state — the agent
-    // picks the saved query up after login so nothing is lost.
+    // Keep the initial search during navigation to the guest agent.
     if (query.trim()) saveGuestState({ guestQuery: query.trim() });
-    navigate('/dashboard', { state: { guestQuery: query } });
+    navigate(getToken() ? '/dashboard' : '/chat', { state: { guestQuery: query.trim() ? 'Find jobs for ' + query.trim() : '' } });
   };
 
   return (
@@ -26,8 +24,8 @@ export default function Home() {
         <div className="container">
           <p className="hero-badge"><SparkleIcon size={15} /> AI agent for job seekers · free to start</p>
           <h1>
-            Your next job,<br />
-            applied for <span>with you watching.</span>
+            Find the right jobs.<br />
+            <span>Choose how to apply.</span>
           </h1>
           <p className="lede">
             Chat with an AI agent that finds matching jobs, tailors your resume,
@@ -46,7 +44,7 @@ export default function Home() {
           </form>
 
           <p className="small muted">
-            Or start chatting — free
+            <Link to="/chat">Start chatting for free</Link> · 3 applications included at signup
           </p>
 
           <div className="hero-actions">

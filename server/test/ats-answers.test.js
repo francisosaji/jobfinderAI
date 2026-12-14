@@ -140,6 +140,11 @@ test('saving answers resumes the same application and does not charge until subm
     const pending = JSON.parse(profile.chat_state).pendingAts;
     assert.strictEqual(pending.questions[0].key, 'work_authorization');
     assert.strictEqual(pending.questions[0].jobId, 'job-ask');
+    const status = await chatTurn({userId:user.id, message:'How are my applications doing?'});
+    assert.strictEqual(status.intent, 'applications');
+    const role = await chatTurn({userId:user.id, message:'Cybersecurity Analyst'});
+    assert.strictEqual(role.intent, 'ats_pending');
+    assert.strictEqual(answersMap(user.id).work_authorization, undefined);
     const chat = await chatTurn({ userId: user.id, message: 'Yes' });
     assert.match(chat.reply, /Saved/);
     assert.match(chat.reply, /How did you hear about us/);
@@ -236,4 +241,63 @@ test('saving answers resumes the same application and does not charge until subm
   } finally {
     setBrowserSubmitter(null);
   }
+});
+
+test('automated runs isolate unanswered jobs, cap charges and deduplicate concurrent triggers', async t => {
+  const jobs = require('../src/jobs');
+  const db = getDb();
+  const user = await auth.signup({email:'scheduled@example.com',password:'password123',name:'Lin Example'});
+  db.prepare('UPDATE users SET email_verified_at=? WHERE id=?').run(new Date().toISOString(),user.id);
+  db.prepare("INSERT INTO resumes (id,user_id,original_name,text_content) VALUES ('auto-resume',?,'cv.pdf','Security Analyst')").run(user.id);
+  const ids = ['question-one','send-one','over-limit'];
+  for (const id of ids) insertJob(id,{atsType:'greenhouse',canAutoSubmit:true,atsQuestions:
+    id === ids[0] ? [{label:'Which shift would you prefer?',type:'text',required:true}] : [{label:'Email',type:'text',required:true}]});
+  const fresh = {postedAt:new Date().toISOString(),matchScore:90,workType:'remote',canAutoSubmit:true};
+  assert.ok(jobs.listingConflict({...fresh,description:'Office at least 3 days per week required'}, {workType:'remote'}));
+  assert.ok(jobs.listingConflict({...fresh,postedAt:'2020-01-01'}, {}));
+  assert.ok(jobs.listingConflict({...fresh,isSample:true}, {}, true));
+  t.mock.method(jobs,'scanJobs',async () => ids.map(id => ({...fresh,id})));
+  delete require.cache[require.resolve('../src/automation')];
+  const automation = require('../src/automation');
+  const {localTime,createAutomation,runAutomation} = automation;
+  assert.deepStrictEqual(localTime('America/New_York', new Date('2026-12-14T02:00:00Z')), {weekday:'Sun',date:'2026-12-13',time:'21:00'});
+  assert.throws(()=>createAutomation(user.id,{timezone:'Not/AZone'}));
+  const settings = {savedSearch:{query:'Security Analyst'},applicationsPerDay:3,maxCreditsPerDay:5};
+  const auto = createAutomation(user.id,{...settings,mode:'auto'});
+  let calls = 0;
+  setBrowserSubmitter(async () => { calls++; return {ok:true,confirmed:true,confirmationText:'Application received'}; });
+  t.after(()=>setBrowserSubmitter(null));
+  const results = await Promise.all([runAutomation(auto),runAutomation(auto)]);
+  assert.equal(results[0].applied,1);
+  assert.equal(results[0].needsAccount,1);
+  assert.equal(results[1].skippedReason,'Already run today');
+  assert.equal(calls,1);
+  assert.equal(getBalance(user.id),10);
+  assert.match(require('../src/agent').startChat({userId:user.id}).pending,/Which shift/);
+  const review = createAutomation(user.id,settings);
+  assert.equal(review.mode,'review');
+  assert.equal((await runAutomation(review)).applied,0);
+  assert.equal(calls,1);
+});
+
+test('unsupported channels never succeed, email needs both allowlist and acceptance', async t => {
+  const {submitViaChannel} = require('../src/apply');
+  const mail = require('../src/email');
+  const job = {apply_type:'company',apply_email:'jobs@example.com',title:'Engineer'};
+  const user = {email:'test@example.com',name:'Test'};
+  const draft = {packet_json:JSON.stringify({resumeTailored:'Resume',coverLetter:'Hello'})};
+  assert.equal((await submitViaChannel(job,user,draft)).ok,false);
+  job.apply_type = 'email';
+  process.env.APPLICATION_EMAIL_ALLOWLIST = '';
+  t.after(()=>delete process.env.APPLICATION_EMAIL_ALLOWLIST);
+  assert.equal((await submitViaChannel(job,user,draft)).ok,false);
+  process.env.APPLICATION_EMAIL_ALLOWLIST = job.apply_email;
+  let accepted = [];
+  t.mock.method(mail,'getTransporter',()=>({sendMail:async data=>{
+    assert.equal(data.attachments[0].content.slice(0,4).toString(),'%PDF');
+    return {accepted,messageId:'fixture-receipt'};
+  }}));
+  assert.equal((await submitViaChannel(job,user,draft)).ok,false);
+  accepted = [job.apply_email];
+  assert.equal((await submitViaChannel(job,user,draft)).confirmation.messageId,'fixture-receipt');
 });

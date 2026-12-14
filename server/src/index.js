@@ -119,10 +119,10 @@ if (require.main === module) {
     const mail = emailDeliveryStatus();
     console.log(`Stripe: ${process.env.STRIPE_SECRET_KEY && process.env.STRIPE_SECRET_KEY.startsWith('sk_') ? 'configured' : 'not configured'}; Email: ${mail.configured ? 'smtp' : 'not configured (messages stay queued)'}`);
   });
-  // 15-minute automation checker.
+  runDueAutomations().catch(err => console.error('Schedule startup failed', err));
   setInterval(() => {
     runDueAutomations().catch((err) => console.error('automation checker failed:', err));
-  }, 15 * 60 * 1000).unref();
+  }, 60 * 1000).unref();
 }
 
 module.exports = app;

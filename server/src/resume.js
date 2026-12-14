@@ -73,13 +73,15 @@ function tailorResumeText(resumeText, job, profile, emphasis) {
     for (const k of keywords) if (k && line.toLowerCase().includes(String(k).toLowerCase())) s++;
     return { line, s };
   });
-  scored.sort((a, b) => b.s - a.s);
-  const company = job.company && job.company !== 'your target role' ? ` at ${job.company}` : '';
-  const header = `Tailored for: ${job.title}${company}\n` +
-    (emphasis ? `Emphasis: ${emphasis}\n` : '') +
-    (profile?.role_title ? `Target role: ${profile.role_title}\n` : '') +
-    `\n`;
-  return header + scored.map((x) => x.line).join('\n');
+  // Keep dates, employers and accomplishments together. Only rank adjacent bullets.
+  for (let i = 0; i < scored.length;) {
+    let end = i;
+    while (end < scored.length && /^\s*[-*•]\s/.test(scored[end].line)) end++;
+    if (end === i) { i++; continue; }
+    scored.splice(i, end - i, ...scored.slice(i, end).sort((a,b) => b.s - a.s));
+    i = end;
+  }
+  return scored.map(x => x.line).join('\n');
 }
 
 function tailorResume(userId, resumeId, jobIdOrOptions) {

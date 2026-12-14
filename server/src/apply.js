@@ -15,7 +15,7 @@
  *   balance < 5 blocks applying. needs_account charges nothing.
  * - Exactly one email per submitted job.
  */
-const { getDb, uid, nowIso } = require('./db');
+const { getDb, uid, nowIso, withTransaction } = require('./db');
 const { COST_PER_APPLICATION, deductCredits } = require('./credits');
 const { sendEmail, notify, TEMPLATES, publicBase, formatWhen } = require('./email');
 const { assertEmailVerified } = require('./auth');
@@ -46,11 +46,15 @@ const STEPS = [
 function buildCoverLetter(profile, job, resumeText) {
   const name = (profile && profile.name) || 'Applicant';
   const role = job.title;
-  return `Dear ${job.company} hiring team,\n\nI am applying for the ${role} position at ${job.company}. ` +
-    `With my background in ${((profile && profile.roleTitle) || role)} and experience in ${(profile && profile.industry) || 'this field'}, ` +
-    `I am excited by the opportunity to contribute to your team.\n\n` +
-    `${resumeText ? 'My resume (attached, tailored for this role) highlights the experience most relevant to this posting. ' : ''}` +
-    `I would welcome the chance to discuss how I can help ${job.company} succeed.\n\nThank you for your consideration,\n${name}`;
+  const terms = new Set((role + ' ' + (job.description || '')).toLowerCase().match(/[a-z]{4,}/g) || []);
+  const highlights = (resumeText || '').split(/\n/).map(line => line.trim())
+    .filter(line => /^[•*-]\s+/.test(line) && line.length > 35 && line.length < 300)
+    .map(line => ({ line, score: (line.toLowerCase().match(/[a-z]{4,}/g) || []).filter(x => terms.has(x)).length }))
+    .filter(item => item.score >= 2).sort((a,b) => b.score - a.score).slice(0, 2);
+  const evidence = highlights.length ? 'My relevant work includes:\n' + highlights.map(x => x.line).join('\n') + '\n\n' : '';
+  return `Dear ${job.company} hiring team,\n\nI am applying for the ${role} position at ${job.company}.\n\n` +
+    evidence + `I would welcome the opportunity to discuss your priorities for this role and how my experience could support your team.\n\nThank you for your consideration,\n${name}`;
+
 }
 
 function buildPacket(userId, job, profile, resume) {
@@ -58,7 +62,7 @@ function buildPacket(userId, job, profile, resume) {
     steps: STEPS,
     job: serializeJob(job),
     applicant: { name: profile?.name || null, email: null },
-    resumeTailored: resume ? (resume.tailored_text || resume.text_content || '') : '',
+    resumeTailored: resume?.text_content ? require('./resume').tailorResumeText(resume.text_content, job, profile, '') : '',
     coverLetter: buildCoverLetter(profile || {}, job, resume?.text_content),
     fields: {
       fullName: profile?.name || '',
@@ -98,6 +102,7 @@ function prepareApplication(userId, jobId, origin = 'manual') {
   const job = d.prepare('SELECT * FROM jobs WHERE id=?').get(jobId);
   if (!job) throw Object.assign(new Error('job not found'), { status: 404 });
   const existing = getApplication(userId, jobId);
+  if (existing && ['needs_live','needs_captcha'].includes(existing.status)) throw Object.assign(new Error('Finish the open application in Job History.'), {status:409});
   if (existing && existing.status === 'submitted') throw Object.assign(new Error('already applied to this job'), { status: 409 });
   const profile = d.prepare('SELECT * FROM profiles WHERE user_id=? ORDER BY updated_at DESC LIMIT 1').get(userId);
   const user = d.prepare('SELECT * FROM users WHERE id=?').get(userId);
@@ -140,26 +145,29 @@ async function confirmSubmitted(user, job, existing, origin, applicationId) {
   if (user.credits < COST_PER_APPLICATION) {
     throw Object.assign(new Error(`not enough credits — you need ${COST_PER_APPLICATION} credits per application`), { status: 402 });
   }
-  const balance = deductCredits(user.id, COST_PER_APPLICATION, 'application', job.id);
-  if (balance === null) throw Object.assign(new Error('not enough credits'), { status: 402 });
-  const submittedAt = nowIso();
-  const appId = (existing && existing.id) || applicationId || uid('app_');
-  if (existing) {
-    const info = d.prepare(`UPDATE applications SET status='submitted', credits_charged=?, submitted_at=? WHERE id=? AND status!='submitted'`)
-      .run(COST_PER_APPLICATION, submittedAt, appId);
-    if (!info.changes) throw Object.assign(new Error('already applied to this job'), { status: 409 });
-  } else {
-    try {
-      d.prepare(`INSERT INTO applications (id, user_id, job_id, status, origin, credits_charged, submitted_at)
-                 VALUES (?,?,?,'submitted',?,?,?)`).run(appId, user.id, job.id, origin || 'manual', COST_PER_APPLICATION, submittedAt);
-    } catch (err) {
-      if (/UNIQUE/i.test(String(err && err.message))) {
-        throw Object.assign(new Error('already applied to this job'), { status: 409 });
+  const { row, balance, submittedAt } = withTransaction(d, () => {
+    const balance = deductCredits(user.id, COST_PER_APPLICATION, 'application', job.id, true);
+    if (balance === null) throw Object.assign(new Error('not enough credits'), { status: 402 });
+    const submittedAt = nowIso();
+    const appId = (existing && existing.id) || applicationId || uid('app_');
+    if (existing) {
+      const info = d.prepare(`UPDATE applications SET status='submitted', failure_reason=NULL, credits_charged=?, submitted_at=? WHERE id=? AND status!='submitted'`)
+        .run(COST_PER_APPLICATION, submittedAt, appId);
+      if (!info.changes) throw Object.assign(new Error('already applied to this job'), { status: 409 });
+    } else {
+      try {
+        d.prepare(`INSERT INTO applications (id, user_id, job_id, status, origin, credits_charged, submitted_at)
+                   VALUES (?,?,?,'submitted',?,?,?)`).run(appId, user.id, job.id, origin || 'manual', COST_PER_APPLICATION, submittedAt);
+      } catch (err) {
+        if (/UNIQUE/i.test(String(err && err.message))) {
+          throw Object.assign(new Error('already applied to this job'), { status: 409 });
+        }
+        throw err;
       }
-      throw err;
     }
-  }
-  const row = d.prepare('SELECT * FROM applications WHERE id=?').get(appId);
+    const row = d.prepare('SELECT * FROM applications WHERE id=?').get(appId);
+    return { row, balance, submittedAt };
+  });
   const t = TEMPLATES.applicationSubmitted(user.name, {
     title: job.title,
     company: job.company,
@@ -186,14 +194,30 @@ async function confirmSubmitted(user, job, existing, origin, applicationId) {
  * Unverified accounts are rejected before anything is submitted.
  */
 async function submitApplication(userId, jobId) {
+  const db = getDb();
+  // Serialize outbound work across workers. A crashed sender needs manual
+  // reconciliation before retry, since the employer may have received it.
+  const claim = db.prepare('INSERT OR IGNORE INTO submission_claims VALUES (?,?,?)').run(userId, jobId, nowIso());
+  if (!claim.changes) throw Object.assign(new Error('Another submission is pending verification.'), { status: 409 });
+  try {
+    return await sendApplication(userId, jobId);
+  } finally {
+    db.prepare('DELETE FROM submission_claims WHERE user_id=? AND job_id=?').run(userId, jobId);
+  }
+}
+
+async function sendApplication(userId, jobId) {
   const d = getDb();
   const job = d.prepare('SELECT * FROM jobs WHERE id=?').get(jobId);
   if (!job) throw Object.assign(new Error('job not found'), { status: 404 });
   const existing = getApplication(userId, jobId);
   if (existing && existing.status === 'submitted') throw Object.assign(new Error('already applied to this job'), { status: 409 });
+  if (existing && ['needs_live','needs_captcha'].includes(existing.status)) throw Object.assign(new Error('Finish the open application in Job History.'), {status:409});
   const user = d.prepare('SELECT * FROM users WHERE id=?').get(userId);
   if (!user) throw Object.assign(new Error('user not found'), { status: 404 });
   assertEmailVerified(userId, 'apply');
+  if (user.status !== 'active') throw Object.assign(new Error('Account unavailable'), { status: 403 });
+  if (user.credits < COST_PER_APPLICATION) throw Object.assign(new Error('not enough credits'), { status: 402 });
 
   let raw = {};
   try { raw = JSON.parse(job.raw_json || '{}'); } catch { /* ignore */ }
@@ -237,9 +261,14 @@ async function submitApplication(userId, jobId) {
   // Company/email channel, or a Greenhouse/Lever/Ashby submit that already
   // confirmed in the browser. confirmSubmitted charges 5 credits and sends
   // one deduped confirmation email. needs_click never reaches this.
-  const submission = isAtsJob(job) ? { ok: true, channel: 'ats' } : await submitViaChannel(job, user);
-  if (!submission.ok) {
-    throw Object.assign(new Error('submission failed: ' + submission.error), { status: 502 });
+  if (!isAtsJob(job)) {
+    const sent = await module.exports.submitViaChannel(job, user, existing);
+    if (!sent?.ok || !sent.confirmation) {
+      return holdAtsApplication(userId, job, existing, {
+        action: 'needs_click', reason: sent?.error || 'Ready — needs your click. No submission confirmation received.',
+      }, applicationId);
+    }
+    atsConfirmation = sent.confirmation;
   }
   const result = await confirmSubmitted(user, job, existing, existing ? existing.origin : 'manual', applicationId);
   if (atsConfirmation || atsPacket) {
@@ -319,13 +348,29 @@ async function settleLiveSession(session, result) {
   return { confirmed: false, reason };
 }
 
-/** Channel adapter stub-point: replace with a real ATS API / email sender. */
-async function submitViaChannel(job, _user) {
-  // Email-apply: the packet would be emailed to job.apply_email.
-  // Company/ATS: the packet would be posted to the employer's ATS endpoint.
-  // This export records the submission; wire the real channel here.
-  if (job.apply_type === 'email' && !job.apply_email) return { ok: false, error: 'no apply email on posting' };
-  return { ok: true, channel: job.apply_type };
+// Only send to explicitly approved employer addresses, never arbitrary scraped mailboxes.
+async function submitViaChannel(job, user, existing) {
+  const to = String(job.apply_email || '').trim().toLowerCase();
+  const allowed = (process.env.APPLICATION_EMAIL_ALLOWLIST || '').toLowerCase().split(',').map(x => x.trim());
+  const hold = { ok: false, error: 'Ready — needs your click. Use the original posting. No credits charged.' };
+  if (job.apply_type !== 'email' || !allowed.includes(to) || !/^[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(to)) return hold;
+  const packet = JSON.parse(existing?.packet_json || '{}');
+  const mail = require('./email');
+  const transport = mail.getTransporter();
+  if (!packet.resumeTailored?.trim() || !packet.coverLetter?.trim() || !transport || !user.email) return hold;
+  const pdf = await require('./resume').resumeToPdfBuffer(packet.resumeTailored, user.name);
+  try {
+    const info = await transport.sendMail({
+      from: mail.mailFrom(), to, replyTo: user.email,
+      subject: ('Application for ' + job.title + ' — ' + user.name).replace(/[\r\n]/g, ' '),
+      text: packet.coverLetter,
+      attachments: [{ filename: 'Resume.pdf', content: pdf, contentType: 'application/pdf' }],
+    });
+    if (info.messageId && info.accepted?.some(addr => addr.toLowerCase() === to)) {
+      return { ok: true, confirmation: { text: 'Accepted by mail server for ' + to, messageId: info.messageId } };
+    }
+  } catch { /* Ambiguous delivery must never trigger an automatic resend. */ }
+  return { ok: false, error: 'Email delivery unconfirmed. Verify receipt before retrying. No credits charged.' };
 }
 
 /**

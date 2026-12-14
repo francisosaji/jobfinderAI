@@ -458,7 +458,26 @@ function tokenHits(token, hayTokens, hay) {
 }
 
 /** Match score 0-100. Role and location dominate. Any dealbreaker hit => excluded. */
+function listingConflict(job, profile = {}, automatic = false) {
+  if (job.isSample && process.env.JOB_PROVIDER !== 'demo') return 'sample';
+  const posted = Date.parse(job.postedAt || '');
+  if (automatic && (!Number.isFinite(posted) || job.isSample)) return 'unverified listing';
+  if (posted < Date.now() - 30 * 86400000 || posted > Date.now() + 86400000) return 'outside posting window';
+  const remote = profile.workType === 'remote' || /^remote\b/i.test(profile.location || '');
+  const text = [job.title, job.description, ...(job.atsQuestions || []).map(q => q.label)].join(' ');
+  if (/applications? (?:are )?closed|no longer accepting applications|position has been filled/i.test(text)) return 'closed';
+  if (remote && (/\bhybrid\b|(?:office|on.site).{0,55}(?:days? (?:a|per) week|required|requirement)|(?:days? (?:a|per) week|required).{0,55}(?:office|on.site)/i.test(text) ||
+    ['hybrid','onsite'].includes(job.workType) || (automatic && job.workType !== 'remote'))) return 'office attendance';
+  if (automatic && profile.workType && profile.workType !== 'any' && job.workType !== profile.workType) return 'work arrangement';
+  if (automatic && !remote && profile.location && !(job.location || '').toLowerCase().includes(profile.location.split(',')[0].toLowerCase())) return 'location';
+  if (profile.salaryMin && ((job.salaryMax && job.salaryMax < profile.salaryMin) || (automatic && !(job.salaryMin >= profile.salaryMin)))) return 'salary';
+  if (automatic && (profile.mustHaves || []).some(term => !text.toLowerCase().includes(String(term).toLowerCase()))) return 'missing requirement';
+  return null;
+}
+
 function scoreJob(job, profile = {}) {
+  const conflict = listingConflict(job, profile);
+  if (conflict) return { score: 0, excluded: true, reason: conflict };
   const dealbreakers = profile.dealbreakers || [];
   const text = `${job.title} ${job.company} ${job.location} ${job.description || ''}`.toLowerCase();
   for (const d of dealbreakers) {
@@ -596,46 +615,26 @@ async function fetchOneQuery(params) {
  * Related titles are queried too (cybersecurity -> security analyst, and so on)
  * and scored against the original phrase. */
 async function scanJobs(params = {}, profile = {}) {
-  const demo = new DemoBoardProvider({ id: 'demo', name: 'Demo provider' });
   const originalQuery = String(params.query || '');
   const expanded = (!params.singleQuery && !params.board) ? expandTitleQueries(originalQuery) : [];
   const queries = expanded.length ? expanded : [originalQuery];
   let raw = [];
-  let usedSample = false;
   if (queries.length <= 1) {
     const one = await fetchOneQuery({ ...params, query: queries[0] });
     raw = one.raw;
-    usedSample = one.usedSample;
     lastScanStatus = one.status;
-    if (!usedSample && raw.length === 0 && !params.board) {
-      raw = await demo.search({ ...params, query: queries[0] });
-      usedSample = true;
-      lastScanStatus = [...lastScanStatus, { board: 'demo', status: 'sample-fallback', count: raw.length }];
-    }
+
   } else {
     const batches = await mapPool(queries, 4, (query) => fetchOneQuery({ ...params, query, singleQuery: true }));
     raw = batches.flatMap((batch) => batch.raw);
-    usedSample = batches.every((batch) => batch.usedSample);
     lastScanStatus = mergeScanStatus(batches);
-    if (!usedSample && raw.length === 0 && !params.board) {
-      const samples = [];
-      for (const query of queries) samples.push(...await demo.search({ ...params, query }));
-      raw = samples;
-      usedSample = true;
-      lastScanStatus = [...lastScanStatus, { board: 'demo', status: 'sample-fallback', count: raw.length }];
-    }
+
   }
   const scoring = scoringProfile({ ...params, query: originalQuery }, profile);
   const minMatch = params.minMatch != null ? params.minMatch : 0;
   let prepared = dedupeJobs(raw.map(normalizeIncoming).filter((j) => !isJunkJob(j) && j.url));
   let ranked = rankAndFilter(prepared, scoring, minMatch);
-  if (ranked.length === 0 && !usedSample && !params.board && process.env.JOB_PROVIDER !== 'demo') {
-    const samples = [];
-    for (const query of queries) samples.push(...await demo.search({ ...params, query }));
-    prepared = dedupeJobs(samples.map(normalizeIncoming).filter((j) => !isJunkJob(j) && j.url));
-    ranked = rankAndFilter(prepared, scoring, minMatch);
-    lastScanStatus = [...lastScanStatus, { board: 'demo', status: 'sample-fallback', count: ranked.length }];
-  }
+
   const d = getDb();
   const seen = new Set();
   const out = [];
@@ -737,7 +736,7 @@ function rankStoredJobs(jobs, profile = {}) {
 }
 
 module.exports = {
-  BOARDS, BoardAdapter, DemoBoardProvider, getProvider, scoreJob, scanJobs, listJobs,
+  listingConflict, BOARDS, BoardAdapter, DemoBoardProvider, getProvider, scoreJob, scanJobs, listJobs,
   serializeJob, SAMPLE_JOBS, getLastScanStatus, BOARD_ACCESS, isJunkJob, dedupeJobs,
   dedupeKey, rankStoredJobs, normalizeWorkType, cleanSalary,
 };

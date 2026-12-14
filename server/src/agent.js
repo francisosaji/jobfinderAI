@@ -17,7 +17,7 @@ const { selectWithRelaxation, dedupeLoose } = require('./searchExpand');
 const { tidyAgentReply, preferStructuredReply, stripCredits } = require('./replyFormat');
 const { completeChat, llmEnabled, messageText } = require('./llm');
 const { prepareApplicationAsync, getApplication } = require('./apply');
-const { takePendingAnswer, saveAnswer } = require('./ats/answers');
+const { takePendingAnswer, saveAnswer, scopedKey } = require('./ats/answers');
 const { getBalance } = require('./credits');
 const { tailorResume } = require('./resume');
 const {
@@ -153,7 +153,7 @@ function saveState(profileId, state) {
 
 function pendingQuestions(state) {
   const pending = state && state.pendingAts;
-  return pending && Array.isArray(pending.questions) ? pending.questions : [];
+  return pending && Array.isArray(pending.questions) ? pending.questions.slice(pending.index || 0) : [];
 }
 
 /** Remember questions a Jobs-page run could not answer, so chat can take them too. */
@@ -691,6 +691,7 @@ function runStatus(ctx) {
   }
   const rows = getDb().prepare('SELECT status FROM applications WHERE user_id=?').all(ctx.userId);
   const submitted = rows.filter((r) => r.status === 'submitted').length;
+  const waiting = rows.filter(r => r.status === 'needs_captcha').length;
   const needsClick = rows.filter((r) => r.status === 'needs_click').length;
   const needsLive = rows.filter((r) => r.status === 'needs_captcha' || r.status === 'needs_live').length;
   const tracking = rows.length - submitted;
@@ -698,6 +699,7 @@ function runStatus(ctx) {
     `You have ${submitted} submitted application${submitted === 1 ? '' : 's'} and ${tracking} still in tracking. Submitted means it was actually sent. Open Job History to review them.`,
     `${submitted} sent, ${tracking} still in tracking. I only count a job as submitted after you approve it, and I won’t send the same one twice.`,
   ]);
+  if (waiting) reply += ' Open Job History to complete the employer CAPTCHA for ' + waiting + ' application(s).';
   if (needsLive) reply += ` ${needsLive} ${needsLive === 1 ? 'form is' : 'forms are'} open in JobFinda waiting for you to finish. Nothing is submitted until the company site confirms.`;
   if (needsClick) reply += ` ${needsClick} ${needsClick === 1 ? 'is' : 'are'} ready and need your click — the packet and apply link are in Job History, and no credits were charged.`;
   return { reply, intent: 'applications', done: true, tool: { submitted, tracking, needsClick, needsLive } };
@@ -1045,9 +1047,14 @@ async function chatTurn({ userId = null, guestId = null, message }) {
   const state = JSON.parse(profile.chat_state || '{}');
   threadOf(state);
   const ctx = { userId, guestId, message, profile, state };
+  const text = String(message || '').trim();
+  if (/^(?:how are my applications doing|(?:my )?applications?(?: status| history)?|status)\??$/i.test(text)) {
+    const result = runStatus(ctx);
+    return { ...result, jobs: [], profile: publicProfile(profile) };
+  }
   const pendingQ = takePendingAnswer(state, message);
   if (pendingQ && userId) {
-    saveAnswer(userId, pendingQ.key, String(message || '').trim());
+    saveAnswer(userId, scopedKey(pendingQ.key, pendingQ.jobId), text.replace(/^answer:\s*/i, ''));
     const questions = state.pendingAts.questions;
     const next = (state.pendingAts.index || 0) + 1;
     let reply;
@@ -1062,6 +1069,11 @@ async function chatTurn({ userId = null, guestId = null, message }) {
     pushHistory(state, message, reply);
     saveState(profile.id, state);
     return { reply, done: true, intent: 'ats_answer', jobs: [], profile: publicProfile(reloadProfile(profile.id)) };
+  }
+  const waiting = state.pendingAts?.questions?.[state.pendingAts.index || 0];
+  if (waiting && userId && !/^(find|search|show|list|tailor|upload|credits)\b/i.test(text)) {
+    return { reply: 'No answer saved. Pending question: ' + waiting.label + ' Reply Yes or No, or type “Answer: …” for a written response.',
+      intent: 'ats_pending', done: false, jobs: [], profile: publicProfile(profile) };
   }
   let result = null;
   if (llmEnabled()) {
@@ -1096,7 +1108,10 @@ function startChat({ userId = null, guestId = null }) {
   const profile = getProfileFor(userId, guestId);
   const state = JSON.parse(profile.chat_state || '{}');
   const step = state.step || 0;
+  const pending = pendingQuestions(state)[0];
+  const job = pending?.jobId ? getDb().prepare('SELECT title,company FROM jobs WHERE id=?').get(pending.jobId) : null;
   return {
+    pending: pending ? (job ? job.title + ' at ' + job.company + ' — ' : '') + pending.label + ' Reply Yes or No, or type “Answer: …”.' : null,
     reply: step >= QUESTIONS.length
       ? 'Welcome back — your profile is complete. Ask me to search for jobs, or tell me a new role to look for.'
       : `Hi, I'm your Jobfinda AI agent. I'll ask a few quick questions so I can find the right jobs for you.\n\n${QUESTIONS[step].prompt}`,

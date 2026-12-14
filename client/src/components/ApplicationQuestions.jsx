@@ -63,7 +63,7 @@ export default function ApplicationQuestions({ questions, idPrefix, disabled, on
         );
       })}
       {error && <p className="small" style={{ color: 'var(--red)', margin: '0 0 8px' }}>{error}</p>}
-      <button type="submit" className="btn btn-sm" disabled={disabled}>{disabled ? 'Submitting…' : 'Submit answers'}</button>
+      <button type="submit" className="btn btn-sm" disabled={disabled}>{disabled ? 'Submitting…' : 'Save answers and submit application'}</button>
     </form>
   );
 }

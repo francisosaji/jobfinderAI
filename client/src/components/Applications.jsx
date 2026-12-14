@@ -58,6 +58,16 @@ export default function Applications() {
     throw new Error('The application is still running. Check Job History in a moment.');
   };
 
+  const submitDraft = async app => {
+    setAnswering(app.id);
+    setError('');
+    try {
+      await api.submitDraft(app.jobId);
+      await load();
+    } catch (err) { setError(err.message); }
+    finally { setAnswering(''); }
+  };
+
   const submitAnswers = async (app, answers) => {
     setAnswering(app.id);
     setError('');
@@ -122,6 +132,7 @@ export default function Applications() {
                     <td data-label="Job">
                       <strong>{h.job?.title || h.title || h.jobTitle}</strong>
                       <br /><span className="small muted">{h.job?.company || h.company} · {sourceLabel(h.job?.source || h.source)}</span>
+                      {h.packet?.confirmation?.text && <p className="small">{h.packet.confirmation.text}</p>}
                       {h.origin === 'scheduled' && <><br /><span className="pill">Scheduled</span></>}
                     </td>
                     <td data-label="Date submitted">{h.submittedAt ? new Date(h.submittedAt).toLocaleDateString() : h.createdAt ? new Date(h.createdAt).toLocaleDateString() : '—'}</td>
@@ -163,6 +174,15 @@ export default function Applications() {
                   {a.submittedAt ? `Submitted ${new Date(a.submittedAt).toLocaleDateString()}` : `Updated ${a.createdAt ? new Date(a.createdAt).toLocaleDateString() : '—'}`}
                   {' · '}{a.creditsCharged ?? a.creditsUsed ?? a.credits ?? 0} credits used
                 </p>
+                {a.status === 'in_review' && a.origin === 'scheduled' && (
+                  <details>
+                    <summary>Review application</summary>
+                    <p style={{whiteSpace:'pre-wrap'}}>{a.packet?.resumeTailored}</p>
+                    <p style={{whiteSpace:'pre-wrap'}}>{a.coverLetter}</p>
+                    {Object.entries(a.packet?.fields || {}).map(([label,value]) => <p key={label}>{label} · {String(value ?? '')}</p>)}
+                    {!questions.length && <button type="button" className="btn btn-sm" disabled={!!answering} onClick={() => submitDraft(a)}>Approve and submit · 5 credits</button>}
+                  </details>
+                )}
                 {(a.status === 'needs_click' || a.status === 'needs_captcha' || a.status === 'needs_live') && a.failureReason && <p className="small" style={{ margin: '8px 0 0' }}>{a.failureReason}</p>}
                 {(a.status === 'needs_captcha' || a.status === 'needs_live') && (
                   <LiveForm
@@ -200,7 +220,7 @@ export default function Applications() {
             {a.coverLetter && (
               <div style={{ marginTop: 12 }}>
                 <button type="button" className="btn-ghost btn-sm" onClick={() => setOpenCover((o) => ({ ...o, [a.id]: !o[a.id] }))}>
-                  {openCover[a.id] ? 'Hide cover letter' : 'Cover letter sent with this application'} {openCover[a.id] ? <ChevronUpIcon size={14} /> : <ChevronDownIcon size={14} />}
+                  {openCover[a.id] ? 'Hide cover letter' : a.status === 'submitted' ? 'View application cover letter' : 'Preview draft cover letter'} {openCover[a.id] ? <ChevronUpIcon size={14} /> : <ChevronDownIcon size={14} />}
                 </button>
                 {openCover[a.id] && <p className="small" style={{ whiteSpace: 'pre-wrap', marginTop: 8 }}>{a.coverLetter}</p>}
               </div>
