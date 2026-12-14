@@ -6,7 +6,7 @@
  */
 const DESC_CAP = 50000;
 
-const FOREIGN = /\b(united kingdom|\bu\.k\.\b|\buk\b|london|england|scotland|wales|ireland|dublin|canada|toronto|vancouver|montreal|india|bengaluru|bangalore|hyderabad|pune|germany|berlin|munich|france|paris|netherlands|amsterdam|australia|sydney|melbourne|singapore|japan|tokyo|brazil|s[aã]o paulo|mexico|spain|madrid|poland|warsaw|sweden|stockholm|norway|oslo|denmark|copenhagen|israel|tel aviv|china|beijing|shanghai|hong kong|taiwan|korea|seoul|uae|dubai|south africa|nigeria|kenya|philippines|vietnam|indonesia|thailand|new zealand|portugal|lisbon|italy|rome|milan|switzerland|zurich|austria|vienna|belgium|brussels|czech|prague|romania|ukraine|argentina|chile|colombia|peru|egypt|qatar|saudi|emea|apac|latam)\b/i;
+const FOREIGN = /\b(united kingdom|\bu\.k\.\b|\buk\b|london|england|scotland|wales|ireland|dublin|canada|toronto|vancouver|montreal|india|noida|gurgaon|gurugram|mumbai|chennai|kolkata|bengaluru|bangalore|hyderabad|pune|germany|berlin|munich|france|paris|netherlands|amsterdam|australia|sydney|melbourne|singapore|japan|tokyo|brazil|s[aã]o paulo|mexico|spain|madrid|poland|warsaw|sweden|stockholm|norway|oslo|denmark|copenhagen|israel|tel aviv|china|beijing|shanghai|hong kong|taiwan|korea|seoul|uae|dubai|south africa|nigeria|kenya|philippines|vietnam|indonesia|thailand|new zealand|portugal|lisbon|italy|rome|milan|switzerland|zurich|austria|vienna|belgium|brussels|czech|prague|romania|ukraine|argentina|chile|colombia|peru|egypt|qatar|saudi|emea|apac|latam)\b/i;
 const US = /\b(united states|u\.s\.a\.|u\.s\.|\busa\b|\bus\b|remote\s*[-–]?\s*us)|,\s*(AL|AK|AZ|AR|CA|CO|CT|DC|DE|FL|GA|HI|IA|ID|IL|IN|KS|KY|LA|MA|MD|ME|MI|MN|MO|MS|MT|NC|ND|NE|NH|NJ|NM|NV|NY|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VA|VT|WA|WI|WV|WY)\b/;
 
 function decodeEntities(s) {
@@ -53,9 +53,10 @@ function htmlToText(html) {
 function isUsPosting(location) {
   const s = String(location || '').trim();
   if (!s) return true;
+  // A foreign city wins even when the line also says Remote ("Remote - Noida").
+  if (FOREIGN.test(s) && !/\b(united states|u\.s\.a?\.?|\busa\b)\b/i.test(s)) return false;
   if (US.test(s)) return true;
-  if (/remote/i.test(s) && !FOREIGN.test(s)) return true;
-  if (FOREIGN.test(s)) return false;
+  if (/remote/i.test(s)) return true;
   return true;
 }
 
@@ -141,23 +142,40 @@ function parseLeverPostings(data, board) {
   return jobs;
 }
 
+function toAnnual(value, interval) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  const iv = String(interval || '').toLowerCase();
+  if (/hour/.test(iv)) return n < 1000 ? Math.round(n * 2080) : Math.round(n);
+  if (/month/.test(iv)) return n < 20000 ? Math.round(n * 12) : Math.round(n);
+  if (/week/.test(iv)) return n < 5000 ? Math.round(n * 52) : Math.round(n);
+  if (/day/.test(iv)) return n < 1500 ? Math.round(n * 260) : Math.round(n);
+  if (n < 400) return Math.round(n * 2080);
+  return Math.round(n);
+}
+
 function compensationRange(comp) {
   if (!comp || typeof comp !== 'object') return { salaryMin: null, salaryMax: null };
-  const mins = [];
-  const maxs = [];
+  const bands = [];
   const tiers = comp.compensationTiers || [];
   for (const tier of tiers) {
     for (const component of tier.components || tier.tierComponents || []) {
-      if (component.minValue != null) mins.push(Number(component.minValue));
-      if (component.maxValue != null) maxs.push(Number(component.maxValue));
+      const type = String(component.compensationType || component.type || '').toLowerCase();
+      if (type && !/salary|base|wage/.test(type)) continue;
+      const interval = component.interval || component.compensationInterval || '';
+      const lo = toAnnual(component.minValue, interval);
+      const hi = toAnnual(component.maxValue != null ? component.maxValue : component.minValue, interval);
+      if (lo == null && hi == null) continue;
+      const min = lo == null ? hi : (hi == null ? lo : Math.min(lo, hi));
+      const max = lo == null ? hi : (hi == null ? lo : Math.max(lo, hi));
+      if (max > min * 3) continue;
+      bands.push([min, max]);
     }
   }
-  const salaryMin = mins.length ? Math.round(Math.min(...mins.filter((n) => n > 0))) : null;
-  const salaryMax = maxs.length ? Math.round(Math.max(...maxs.filter((n) => n > 0))) : null;
-  return {
-    salaryMin: salaryMin && salaryMin < 10000000 ? salaryMin : null,
-    salaryMax: salaryMax && salaryMax < 10000000 ? salaryMax : null,
-  };
+  const annual = bands.filter(([lo, hi]) => hi >= 30000 && hi <= 500000 && lo >= 15000);
+  const pick = (annual.length ? annual : bands).sort((a, b) => b[0] - a[0])[0];
+  if (!pick) return { salaryMin: null, salaryMax: null };
+  return { salaryMin: pick[0], salaryMax: pick[1] };
 }
 
 function parseAshbyBoard(data, board) {

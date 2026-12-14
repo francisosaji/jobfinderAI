@@ -5,8 +5,9 @@
  * inside a short time budget and honors Lever's crawl-delay.
  */
 const { boardList } = require('./boards');
-const { parseGreenhouseBoard, parseLeverPostings, parseAshbyBoard } = require('./parse');
+const { parseGreenhouseBoard, parseLeverPostings, parseAshbyBoard, isUsPosting } = require('./parse');
 const { fetchRobots, crawlDelayMs } = require('./robots');
+const { titleMatchesFamily, handsOnAdjustment, isForeignPlace } = require('../searchExpand');
 
 const CACHE_MS = 10 * 60 * 1000;
 const FAIL_MS = 5 * 60 * 1000;
@@ -23,14 +24,69 @@ const SECTOR_WORDS = {
 let leverNextAt = 0;
 
 function queryTokens(query) {
-  return String(query || '').toLowerCase().split(/[^a-z0-9+#]+/).filter((w) => w.length > 2);
+  return String(query || '').toLowerCase().split(/[^a-z0-9+#]+/).filter((w) => w.length > 1 && w !== 'and' && w !== 'or');
 }
 
-function matchesQuery(job, tokens) {
+function tokenInTitle(title, token) {
+  const t = String(token || '').toLowerCase();
+  if (!t) return false;
+  if (t.length <= 3) {
+    return new RegExp(`(?:^|[^a-z0-9+#])${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:[^a-z0-9+#]|$)`, 'i').test(title);
+  }
+  return String(title || '').toLowerCase().split(/[^a-z0-9+#]+/).some((word) => word === t || (t.length >= 5 && word.includes(t)));
+}
+
+/** Every query word is in the title, or the title contains a synonym phrase. Description text does not count. */
+function matchesQuery(job, queryOrTokens) {
+  const query = Array.isArray(queryOrTokens) ? queryOrTokens.join(' ') : String(queryOrTokens || '');
+  const tokens = queryTokens(query);
   if (!tokens.length) return true;
-  const hay = `${job.title} ${job.company} ${job.description || ''} ${job.location || ''}`.toLowerCase();
-  const hits = tokens.filter((t) => hay.includes(t));
-  return hits.length > 0 && hits.length / tokens.length >= 0.34;
+  const title = job && job.title ? job.title : '';
+  if (tokens.every((token) => tokenInTitle(title, token))) return true;
+  return titleMatchesFamily(title, query);
+}
+
+function wantsRemote(location, workType) {
+  return /\bremote\b/i.test(String(location || '')) || /\bremote\b/i.test(String(workType || ''));
+}
+
+function isRemoteJob(job) {
+  const kind = String((job && job.workType) || '').toLowerCase();
+  const loc = String((job && job.location) || '');
+  return kind === 'remote' || /remote/i.test(loc);
+}
+
+function relevance(job, query) {
+  const title = job.title || '';
+  const tokens = queryTokens(query);
+  let score = 0;
+  if (tokens.length && tokens.every((token) => tokenInTitle(title, token))) score += 60;
+  if (titleMatchesFamily(title, query)) score += 15;
+  score += handsOnAdjustment(title, query);
+  if (isRemoteJob(job)) score += 5;
+  if (isForeignPlace(job.location) || !isUsPosting(job.location)) score -= 40;
+  else score += 20;
+  return score;
+}
+
+function filterAndRank(jobs, { query, location, workType, limit = 25 } = {}) {
+  const remote = wantsRemote(location, workType);
+  const loc = String(location || '').toLowerCase();
+  const kept = [];
+  for (const job of jobs || []) {
+    if (!job || !job.title || !job.url) continue;
+    if (!matchesQuery(job, query)) continue;
+    if (remote) {
+      if (!isRemoteJob(job)) continue;
+    } else if (loc) {
+      const where = `${job.location || ''} ${job.workType || ''}`.toLowerCase();
+      const city = loc.split(',')[0].trim();
+      if (city && !where.includes(city) && job.workType !== 'remote') continue;
+    }
+    kept.push(job);
+  }
+  kept.sort((a, b) => relevance(b, query) - relevance(a, query) || String(a.title).localeCompare(String(b.title)));
+  return kept.slice(0, limit);
 }
 
 function boardScore(board, query) {
@@ -110,11 +166,10 @@ async function mapPool(items, limit, fn) {
   return out;
 }
 
-async function searchAts(kind, { query, location, limit = 25 } = {}) {
+async function searchAts(kind, params = {}) {
+  const { query, location, workType, limit = 25 } = params;
   const boards = orderedBoards(kind, query);
   if (!boards.length) return [];
-  const tokens = queryTokens(query);
-  const loc = String(location || '').toLowerCase();
   const budget = Number(process.env.ATS_FETCH_BUDGET_MS || 12000);
   const deadline = Date.now() + budget;
   const jobs = [];
@@ -128,21 +183,14 @@ async function searchAts(kind, { query, location, limit = 25 } = {}) {
     attempted += 1;
     const row = fresh ? cached : await loadBoard(kind, board);
     if (!row.ok) { failures += 1; return; }
-    for (const job of row.jobs) {
-      if (!matchesQuery(job, tokens)) continue;
-      if (loc && !/remote/.test(loc)) {
-        const where = `${job.location || ''} ${job.workType || ''}`.toLowerCase();
-        const city = loc.split(',')[0].trim();
-        if (city && !where.includes(city) && job.workType !== 'remote') continue;
-      }
-      jobs.push(job);
-    }
+    for (const job of row.jobs) jobs.push(job);
   });
-  if (!jobs.length && attempted > 0 && failures === attempted) {
+  const ranked = filterAndRank(jobs, { query, location, workType, limit });
+  if (!ranked.length && attempted > 0 && failures === attempted) {
     const label = kind === 'greenhouse' ? 'Greenhouse' : kind === 'lever' ? 'Lever' : 'Ashby';
     throw new Error(`${label} didn't respond this time; try again in a moment`);
   }
-  return jobs.slice(0, limit);
+  return ranked;
 }
 
 function atsProviders() {
@@ -168,4 +216,4 @@ function atsUnavailableStatus() {
   }));
 }
 
-module.exports = { searchAts, atsProviders, atsUnavailableStatus, matchesQuery };
+module.exports = { searchAts, atsProviders, atsUnavailableStatus, matchesQuery, filterAndRank, relevance };

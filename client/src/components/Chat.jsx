@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api, getGuestState, saveGuestState } from '../lib/api.js';
 import { sourceLabel, workTypeLabel } from '../lib/jobLabels.js';
+import MarkdownMessage from '../lib/MarkdownMessage.jsx';
 import BrandLogo from '../lib/logo.jsx';
 import { ArrowRightIcon, CheckIcon, CompassIcon, FileIcon, HistoryIcon, PaperclipIcon, PlayIcon, SearchIcon, SendIcon, SparkleIcon, UploadIcon } from '../lib/icons.jsx';
 
@@ -28,7 +29,7 @@ function money(n) {
 }
 
 function salaryLabel(job) {
-  if (job.salaryMin == null && job.salaryMax == null) return '';
+  if (job.salaryMin == null && job.salaryMax == null) return 'Salary not listed';
   if (job.salaryMin != null && job.salaryMax != null) return `${money(job.salaryMin)}–${money(job.salaryMax)}`;
   if (job.salaryMin != null) return `${money(job.salaryMin)}+`;
   return `up to ${money(job.salaryMax)}`;
@@ -189,7 +190,7 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
                 ) : (
                   m.at ? <span className="msg-label msg-label-user"><span className="msg-time">{new Date(m.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span></span> : null
                 )}
-                <div className={`msg msg-${m.from}`}>{m.text}</div>
+                <div className={`msg msg-${m.from}`}>{m.from === 'agent' ? <MarkdownMessage text={m.text} /> : m.text}</div>
                 {m.jobs && m.jobs.length > 0 && (
                   <div className="chat-jobs">
                     {m.jobs.map((job) => {
@@ -205,17 +206,25 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
                             {job.canAutoSubmit ? <span className="pill pill-green" style={{ marginLeft: 6 }}>Auto-apply</span> : null}
                           </div>
                           <div className="chat-job-actions">
-                            {job.url && (
-                              <a className="btn btn-outline btn-sm" href={job.url} target="_blank" rel="noopener noreferrer">View posting</a>
-                            )}
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-sm"
+                              disabled={busy}
+                              onClick={() => sendText(`tell me about job ${job.listIndex || 1}`)}
+                            >
+                              Details
+                            </button>
                             <button
                               type="button"
                               className="btn btn-sm"
                               disabled={busy}
                               onClick={() => sendText(`prepare application for job ${job.listIndex || 1}`)}
                             >
-                              Prepare application
+                              Apply
                             </button>
+                            {job.url && (
+                              <a className="btn btn-outline btn-sm" href={job.url} target="_blank" rel="noopener noreferrer">View posting</a>
+                            )}
                           </div>
                         </article>
                       );

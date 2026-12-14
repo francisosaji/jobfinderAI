@@ -20,6 +20,7 @@
  */
 const { getDb, uid, nowIso } = require('./db');
 const { extraProviders, unavailableSourceStatus } = require('./jobSources');
+const { expandTitleQueries, titleMatchesFamily, handsOnAdjustment, isForeignPlace } = require('./searchExpand');
 const { annotateJob, findAtsLink } = require('./ats/detect');
 
 const BOARDS = [
@@ -57,16 +58,24 @@ const SAMPLE_JOBS = [
   { title: 'Executive Assistant', company: 'Foundry Partners', location: 'Chicago, IL', workType: 'onsite', salaryMin: 60000, salaryMax: 75000, source: 'company', applyType: 'email', applyEmail: 'careers@foundrypartners.example', url: 'https://foundrypartners.example/careers/sample-ea-010', description: 'Support two partners; calendar, travel and inbox management.' },
   { title: 'Sales Associate', company: 'Northwind Retail', location: 'Dallas, TX', workType: 'onsite', salaryMin: 36000, salaryMax: 44000, source: 'monster', applyType: 'board', url: 'https://www.monster.com/jobs/sample-sa-011', description: 'In-store sales and customer service.' },
   { title: 'Content Writer', company: 'Brightline Media', location: 'Remote (US)', workType: 'remote', salaryMin: 50000, salaryMax: 65000, source: 'simplyhired', applyType: 'board', url: 'https://www.simplyhired.com/jobs/sample-cw-012', description: 'Write blog posts and guides; SEO basics helpful.' },
+  { title: 'System Administrator', company: 'Harbor Tech', location: 'Remote (US)', workType: 'remote', salaryMin: null, salaryMax: null, source: 'dice', applyType: 'board', url: 'https://www.dice.com/jobs/sample-sysadmin-013', description: 'Windows and cloud systems administration for a distributed team.' },
+  { title: 'IT Support Specialist', company: 'Northline Systems', location: 'Remote (US)', workType: 'remote', salaryMin: 82000, salaryMax: 96000, source: 'linkedin', applyType: 'board', url: 'https://www.linkedin.com/jobs/view/sample-its-014', description: 'IT support for remote staff; ticketing and endpoint troubleshooting.' },
+  { title: 'Help Desk Analyst', company: 'Beacon Cloud', location: 'Remote (US)', workType: 'remote', salaryMin: null, salaryMax: null, source: 'simplyhired', applyType: 'board', url: 'https://www.simplyhired.com/jobs/sample-hd-015', description: 'Help desk coverage for internal tools and account access.' },
+  { title: 'Security Analyst', company: 'Meridian Analytics', location: 'Remote (US)', workType: 'remote', salaryMin: null, salaryMax: null, source: 'dice', applyType: 'board', url: 'https://www.dice.com/jobs/sample-secan-016', description: 'Monitor alerts and investigate security incidents.' },
+  { title: 'SOC Analyst', company: 'Lumen Health', location: 'Remote (US)', workType: 'remote', salaryMin: 95000, salaryMax: 125000, source: 'linkedin', applyType: 'board', url: 'https://www.linkedin.com/jobs/view/sample-soc-017', description: 'SOC monitoring, SIEM, and incident response.' },
+  { title: 'Cloud Security Engineer', company: 'Beacon Cloud', location: 'Seattle, WA', workType: 'hybrid', salaryMin: 110000, salaryMax: 140000, source: 'dice', applyType: 'board', url: 'https://www.dice.com/jobs/sample-csec-018', description: 'Cloud security engineering; hybrid schedule in Seattle.' },
+  { title: 'Junior Cybersecurity Analyst', company: 'Northwind Retail', location: 'Remote (US)', workType: 'remote', salaryMin: 45000, salaryMax: 55000, source: 'indeed', applyType: 'board', url: 'https://www.indeed.com/viewjob?jk=sample-cyber-019', description: 'Entry-level cybersecurity monitoring. Pay is below a senior floor.' },
 ];
 
 class DemoBoardProvider extends BoardAdapter {
-  async search({ query, location, workType, limit = 20 } = {}) {
+  async search(params = {}) {
+    const { query, location, workType, limit = 20 } = params;
     const q = (query || '').toLowerCase();
     const loc = (location || '').toLowerCase();
     return SAMPLE_JOBS.filter((j) => {
       if (q && !(j.title + ' ' + j.company + ' ' + j.description).toLowerCase().includes(q)) return false;
       if (loc && !j.location.toLowerCase().includes(loc) && !j.location.toLowerCase().includes('remote')) return false;
-      const want = normalizeWorkType(workType);
+      const want = params.relaxWorkType ? 'any' : normalizeWorkType(workType);
       if (want !== 'any' && j.workType !== want) return false;
       return true;
     }).slice(0, limit).map((j) => ({ ...j, isSample: true }));
@@ -153,9 +162,22 @@ function normalizeWorkType(w) {
   return v;
 }
 
+/** Annualize hourly/monthly figures and drop bands that mix units. */
 function cleanSalary(min, max) {
-  const a = min != null && Number(min) > 0 ? Math.round(Number(min)) : null;
-  const b = max != null && Number(max) > 0 ? Math.round(Number(max)) : null;
+  const annual = (n) => {
+    const v = Number(n);
+    if (!Number.isFinite(v) || v <= 0) return null;
+    if (v < 400) return Math.round(v * 2080);
+    if (v < 8000) return Math.round(v * 12);
+    return Math.round(v);
+  };
+  let a = annual(min);
+  let b = annual(max);
+  if (a != null && b != null && a > b) { const swap = a; a = b; b = swap; }
+  // $28,560–$178,500 is an hourly figure annualized next to a yearly max.
+  if (a != null && b != null && (b > a * 3 || (a < 30000 && b > 140000))) {
+    return { salaryMin: null, salaryMax: null };
+  }
   return { salaryMin: a, salaryMax: b };
 }
 
@@ -449,8 +471,10 @@ function scoreJob(job, profile = {}) {
   if (wanted.length) {
     const hits = wanted.filter((t) => tokenHits(t, titleTokens, titleHay));
     const ratio = hits.length / wanted.length;
+    const queryText = profile.roleTitle || profile.query || '';
+    const related = titleMatchesFamily(job.title, queryText);
     if (ratio === 1) score += 50;
-    else if (ratio >= 0.5) score += 32;
+    else if (ratio >= 0.5 || related) score += 32;
     else if (hits.length > 0) score += 12;
     else score -= 35;
   }
@@ -473,6 +497,11 @@ function scoreJob(job, profile = {}) {
   const mustHaves = profile.mustHaves || profile.must_haves || [];
   for (const m of mustHaves) if (m && text.includes(String(m).toLowerCase())) score += 4;
   if (profile.salaryMin && job.salaryMax && job.salaryMax >= profile.salaryMin) score += 3;
+  const queryText = profile.roleTitle || profile.query || '';
+  score += handsOnAdjustment(job.title, queryText);
+  if ((profile.workType === 'remote' || /^remote\b/i.test(String(profile.location || ''))) && isForeignPlace(job.location)) {
+    score -= 24;
+  }
   return { score: Math.max(0, Math.min(100, Math.round(score))), excluded: false, reason: null };
 }
 
@@ -517,31 +546,92 @@ function rankAndFilter(jobs, scoring, minMatch) {
   return ranked;
 }
 
-/** Scan boards, drop junk, dedupe by company+title+location, rank, persist. */
-async function scanJobs(params = {}, profile = {}) {
-  const demo = new DemoBoardProvider({ id: 'demo', name: 'Demo provider' });
-  let raw = [];
-  let usedSample = false;
-  if (process.env.JOB_PROVIDER === 'demo') {
-    raw = await demo.search(params);
-    usedSample = true;
-    lastScanStatus = [{ board: 'demo', status: 'sample', count: raw.length }];
-  } else {
-    const live = await scanLive(params);
-    raw = live.jobs;
-    lastScanStatus = live.status;
-    if (raw.length === 0 && !params.board) {
-      raw = await demo.search(params);
-      usedSample = true;
-      lastScanStatus = [...live.status, { board: 'demo', status: 'sample-fallback', count: raw.length }];
+function mergeScanStatus(batches) {
+  const map = new Map();
+  for (const batch of batches) {
+    for (const row of batch.status || []) {
+      const prev = map.get(row.board);
+      if (!prev) {
+        map.set(row.board, { ...row });
+        continue;
+      }
+      if (row.status === 'live') {
+        prev.status = 'live';
+        prev.count = (prev.count || 0) + (row.count || 0);
+        delete prev.error;
+      } else if ((row.status === 'sample' || row.status === 'sample-fallback') && prev.status !== 'live') {
+        prev.status = row.status;
+        prev.count = (prev.count || 0) + (row.count || 0);
+      }
     }
   }
-  const scoring = scoringProfile(params, profile);
+  return [...map.values()];
+}
+
+async function mapPool(items, limit, fn) {
+  const out = new Array(items.length);
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) || 0 }, async () => {
+    while (cursor < items.length) {
+      const i = cursor;
+      cursor += 1;
+      out[i] = await fn(items[i], i);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+
+async function fetchOneQuery(params) {
+  const demo = new DemoBoardProvider({ id: 'demo', name: 'Demo provider' });
+  if (process.env.JOB_PROVIDER === 'demo') {
+    const raw = await demo.search(params);
+    return { raw, usedSample: true, status: [{ board: 'demo', status: 'sample', count: raw.length }] };
+  }
+  const live = await scanLive(params);
+  return { raw: live.jobs, usedSample: false, status: live.status };
+}
+
+/** Scan boards, drop junk, dedupe by company+title+location, rank, persist.
+ * Related titles are queried too (cybersecurity -> security analyst, and so on)
+ * and scored against the original phrase. */
+async function scanJobs(params = {}, profile = {}) {
+  const demo = new DemoBoardProvider({ id: 'demo', name: 'Demo provider' });
+  const originalQuery = String(params.query || '');
+  const expanded = (!params.singleQuery && !params.board) ? expandTitleQueries(originalQuery) : [];
+  const queries = expanded.length ? expanded : [originalQuery];
+  let raw = [];
+  let usedSample = false;
+  if (queries.length <= 1) {
+    const one = await fetchOneQuery({ ...params, query: queries[0] });
+    raw = one.raw;
+    usedSample = one.usedSample;
+    lastScanStatus = one.status;
+    if (!usedSample && raw.length === 0 && !params.board) {
+      raw = await demo.search({ ...params, query: queries[0] });
+      usedSample = true;
+      lastScanStatus = [...lastScanStatus, { board: 'demo', status: 'sample-fallback', count: raw.length }];
+    }
+  } else {
+    const batches = await mapPool(queries, 4, (query) => fetchOneQuery({ ...params, query, singleQuery: true }));
+    raw = batches.flatMap((batch) => batch.raw);
+    usedSample = batches.every((batch) => batch.usedSample);
+    lastScanStatus = mergeScanStatus(batches);
+    if (!usedSample && raw.length === 0 && !params.board) {
+      const samples = [];
+      for (const query of queries) samples.push(...await demo.search({ ...params, query }));
+      raw = samples;
+      usedSample = true;
+      lastScanStatus = [...lastScanStatus, { board: 'demo', status: 'sample-fallback', count: raw.length }];
+    }
+  }
+  const scoring = scoringProfile({ ...params, query: originalQuery }, profile);
   const minMatch = params.minMatch != null ? params.minMatch : 0;
   let prepared = dedupeJobs(raw.map(normalizeIncoming).filter((j) => !isJunkJob(j) && j.url));
   let ranked = rankAndFilter(prepared, scoring, minMatch);
   if (ranked.length === 0 && !usedSample && !params.board && process.env.JOB_PROVIDER !== 'demo') {
-    const samples = await demo.search(params);
+    const samples = [];
+    for (const query of queries) samples.push(...await demo.search({ ...params, query }));
     prepared = dedupeJobs(samples.map(normalizeIncoming).filter((j) => !isJunkJob(j) && j.url));
     ranked = rankAndFilter(prepared, scoring, minMatch);
     lastScanStatus = [...lastScanStatus, { board: 'demo', status: 'sample-fallback', count: ranked.length }];
@@ -649,5 +739,5 @@ function rankStoredJobs(jobs, profile = {}) {
 module.exports = {
   BOARDS, BoardAdapter, DemoBoardProvider, getProvider, scoreJob, scanJobs, listJobs,
   serializeJob, SAMPLE_JOBS, getLastScanStatus, BOARD_ACCESS, isJunkJob, dedupeJobs,
-  dedupeKey, rankStoredJobs, normalizeWorkType,
+  dedupeKey, rankStoredJobs, normalizeWorkType, cleanSalary,
 };

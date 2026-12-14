@@ -13,6 +13,8 @@
  */
 const { getDb, nowIso } = require('./db');
 const { scanJobs, serializeJob } = require('./jobs');
+const { selectWithRelaxation, dedupeLoose } = require('./searchExpand');
+const { tidyAgentReply, preferStructuredReply, stripCredits } = require('./replyFormat');
 const { completeChat, llmEnabled, messageText } = require('./llm');
 const { prepareApplicationAsync, getApplication } = require('./apply');
 const { takePendingAnswer, saveAnswer } = require('./ats/answers');
@@ -230,7 +232,18 @@ function slicePage(jobs, page) {
 
 function viewJobs(thread) {
   const all = jobsByIds(thread.allIds);
-  return all.filter((job) => jobMatchesFilters(job, thread));
+  const selected = selectWithRelaxation(all, {
+    query: thread.query,
+    salaryMin: thread.salaryMin,
+    workType: thread.workType,
+    allowHybrid: thread.includeHybrid ? true : false,
+  });
+  return selected.jobs.filter((job) => jobMatchesFilters(job, {
+    seniority: thread.seniority,
+    workType: thread.workType,
+    salaryMin: thread.salaryMin,
+    allowHybrid: !!selected.includeHybrid,
+  }));
 }
 
 function clarifyReply(seed) {
@@ -240,24 +253,41 @@ function clarifyReply(seed) {
   ]);
 }
 
-function searchReply({ query, seniority, workType, location, salaryMin, shown, total, seed }) {
-  const level = seniority ? `${seniorityLabel(seniority)} ` : '';
-  const bits = [];
-  if (workType && workType !== 'any') bits.push(workType === 'onsite' ? 'on-site' : workType);
-  if (location && !/^remote$/i.test(location)) bits.push(location);
-  if (salaryMin) bits.push(`${money(salaryMin)}+`);
-  const target = `${level}${query || 'jobs'}${bits.length ? ` (${bits.join(', ')})` : ''}`;
-  if (!total) {
-    return pick(seed || query, [
-      `I searched for ${target} and didn’t find postings. Try a broader title, or say “any level” if seniority filtered them out.`,
-      `Nothing matched ${target} just now. A different title or location usually turns something up.`,
-    ]);
+function payShort(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v) || v <= 0) return '';
+  if (v >= 1000) return `$${Math.round(v / 1000)}k`;
+  return money(v);
+}
+
+function bestFitIndexes(jobs) {
+  if (!jobs || jobs.length < 3) return [];
+  const [first, second, third] = jobs;
+  if (first.matchScore == null || third.matchScore == null) return [];
+  const picks = [];
+  if (first.matchScore >= third.matchScore + 10) picks.push(first.listIndex || 1);
+  if (second && second.matchScore != null && second.matchScore >= third.matchScore + 10 && first.matchScore - second.matchScore <= 12) {
+    picks.push(second.listIndex || 2);
   }
-  const more = total > shown ? ` Say “show more” for the rest (${total} total).` : '';
-  return pick(`${query}:${total}:${shown}`, [
-    `Here ${shown === 1 ? 'is' : 'are'} ${shown} match${shown === 1 ? '' : 'es'} for ${target}.${more}`,
-    `I found ${total} posting${total === 1 ? '' : 's'} for ${target}. Showing ${shown} below.${more}`,
-  ]);
+  return picks;
+}
+
+function searchReply({ query, seniority, workType, salaryMin, shown, total, relaxed = [], best = [] }) {
+  const level = seniority ? `${seniorityLabel(seniority)} ` : '';
+  const where = workType === 'remote' ? 'remote ' : (workType && workType !== 'any' ? `${workType === 'onsite' ? 'on-site ' : `${workType} `}` : '');
+  const pay = salaryMin ? ` at ${payShort(salaryMin)}+` : '';
+  const label = `${level}${query || 'matching'}`.trim();
+  if (!total) {
+    const note = relaxed.length ? ` I already widened it (${relaxed.join('; ')}).` : '';
+    return `No ${where}${label} roles${pay} turned up.${note}\nTry a broader title, or say “any level” if seniority filtered them out.`;
+  }
+  let line = `Found ${total} ${where}${label} role${total === 1 ? '' : 's'}${pay}.`;
+  if (best.length === 1) line += ` #${best[0]} fits best.`;
+  else if (best.length > 1) line += ` ${best.map((n) => `#${n}`).join(' and ')} fit best.`;
+  const notes = [];
+  if (relaxed.length) notes.push(`Widened: ${relaxed.join('; ')}.`);
+  if (total > shown) notes.push('Say “show more” for the rest.');
+  return notes.length ? `${line}\n${notes.join(' ')}` : line;
 }
 
 function parseAnswer(key, text) {
@@ -376,8 +406,6 @@ async function runSearch(ctx, slots) {
   const seniority = slots.seniority || null;
   const workType = slots.workType || profile.work_type || 'any';
   const location = slots.location || (workType === 'remote' ? 'Remote' : (profile.location || ''));
-  const salaryMin = slots.salaryMin != null ? slots.salaryMin : null;
-
   applySlots(profile.id, state, {
     roleTitle: query,
     workType,
@@ -387,34 +415,55 @@ async function runSearch(ctx, slots) {
     experienceYears: slots.experienceYears,
   });
   const fresh = reloadProfile(profile.id);
+  const salaryMin = slots.salaryMin != null && Number(slots.salaryMin) > 0
+    ? Number(slots.salaryMin)
+    : (Number(fresh.salary_min) > 0 ? Number(fresh.salary_min) : null);
   let found = [];
   try {
     const scanLocation = location && !/^remote$/i.test(location) ? location : (workType === 'remote' ? 'Remote' : '');
     found = await scanJobs({
-      query, location: scanLocation, workType: workType || 'any', limit: 25,
+      query, location: scanLocation, workType: workType || 'any', limit: 25, relaxWorkType: true,
     }, profileForScoring(fresh));
   } catch (err) {
     console.error('[agent] scan failed:', err && err.message ? err.message : err);
     return {
-      reply: `I couldn’t reach the job boards for ${query}. Try again in a moment.`,
+      reply: `I couldn’t reach the job boards for ${query}.\n\nTry again in a moment.`,
       intent: 'search', done: true, jobs: [], jobsPage: null,
     };
+  }
+  let selected = selectWithRelaxation(found, { query, salaryMin, workType });
+  if (selected.jobs.length < 4 && workType === 'remote') {
+    try {
+      const wider = await scanJobs({
+        query, location: '', workType: 'any', limit: 25, relaxWorkType: true,
+      }, profileForScoring(fresh));
+      const merged = dedupeLoose([...found, ...wider]);
+      const again = selectWithRelaxation(merged, { query, salaryMin, workType });
+      if (again.jobs.length > selected.jobs.length) {
+        found = merged;
+        selected = again;
+      }
+    } catch (err) {
+      console.error('[agent] wider scan failed:', err && err.message ? err.message : err);
+    }
   }
   thread.query = query;
   thread.seniority = seniority;
   thread.workType = workType;
   thread.location = location;
   thread.salaryMin = salaryMin;
+  thread.includeHybrid = selected.includeHybrid;
   thread.allIds = found.map((j) => j.id);
-  const view = found.filter((job) => jobMatchesFilters(job, thread));
+  const view = viewJobs(thread);
   thread.resultIds = view.map((j) => j.id);
   thread.page = 0;
   const page = slicePage(view, 0);
   let reply = searchReply({
-    query, seniority, workType, location, salaryMin, shown: page.items.length, total: view.length, seed: ctx.message,
+    query, seniority, workType, location, salaryMin,
+    shown: page.items.length, total: view.length, relaxed: selected.relaxed, best: bestFitIndexes(page.items),
   });
   if (!view.length && found.length && seniority) {
-    reply += ` ${found.length} posting${found.length === 1 ? '' : 's'} came back, but the titles didn’t match ${seniorityLabel(seniority)}. Say “any level” to see them.`;
+    reply += `\n\n${found.length} posting${found.length === 1 ? '' : 's'} came back, but the titles didn’t match ${seniorityLabel(seniority)}. Say “any level” to see them.`;
   }
   const updated = reloadProfile(profile.id);
   state.step = skipAnswered(updated, state.step || 0, state);
@@ -482,7 +531,14 @@ function runDetails(ctx, slots) {
   const job = { ...jobs[index - 1], listIndex: index };
   const pay = salaryText(job);
   const blurb = String(job.description || '').replace(/\s+/g, ' ').trim().slice(0, 220);
-  const reply = `${index}. ${job.title} at ${job.company}${job.location ? ` — ${job.location}` : ''}${pay ? `. Pay listed: ${pay}` : ''}. Source: ${job.source}.${blurb ? ` ${blurb}` : ''} Open the posting to read the full description, or say “prepare application for job ${index}” and I’ll build a packet for your approval.`;
+  const reply = [
+    `**${job.title}**`,
+    `${job.company}${job.location ? ` · ${job.location}` : ''}`,
+    pay ? `Pay: ${pay}` : 'Salary not listed',
+    `Source: ${job.source}`,
+    blurb,
+    `Say “prepare application for job ${index}” when you want a packet. I won’t submit it until you approve.`,
+  ].filter(Boolean).join('\n');
   return {
     reply, intent: 'job_details', done: true, jobs: [job],
     jobsPage: { offset: index - 1, limit: 1, total: jobs.length, hasMore: false },
@@ -508,6 +564,7 @@ function runRefine(ctx, slots) {
   }
   if (slots.workType) {
     thread.workType = slots.workType;
+    thread.includeHybrid = false;
     applySlots(ctx.profile.id, ctx.state, { workType: slots.workType, location: slots.workType === 'remote' ? (thread.location || 'Remote') : undefined });
   }
   if (slots.seniority === 'any') thread.seniority = null;
@@ -654,7 +711,7 @@ function nextStepsReply(profile) {
   }
   lines.push('I’ll list matches in this chat. You can say “show more”, “only remote”, or “tell me about job 1”.');
   lines.push('When you want to apply, I prepare the packet and wait for your approval. Each submission uses 5 credits, and I never submit the same job twice.');
-  return lines.join(' ');
+  return lines.join('\n\n');
 }
 
 function creditsReply(userId) {
@@ -839,10 +896,12 @@ function systemPrompt(profile, resume, thread) {
   return [
     'You are the Jobfinda AI job-search assistant for people looking in the United States.',
     'Use the tools to search, list results, explain one job, tailor a resume, prepare applications, or check status.',
-    'Answer in your own words after a tool returns. Do not invent job listings.',
-    'Never submit an application. prepare_applications only builds a packet for the user to approve. Never apply twice. Credits are 5 per approved submission, 15 free at signup. Prices are US dollars via Stripe, not any other currency.',
+    'When a tool returns jobs, the screen already shows job cards. Reply with one short sentence, for example "Found 3 remote IT security roles at $70k+." You may add which card numbers fit best. Do not repeat titles, companies, locations, salaries, or a numbered list. Do not add a menu of options. Quick-action chips cover next steps. Do not invent job listings.',
+    'Do not mention credits, prices, or packs unless the user asked about cost or credits. Use real newlines. Every ** must have a closing **.',
+    'Never submit an application. prepare_applications only builds a packet for the user to approve. Never apply twice.',
     'Greenhouse, Lever, and Ashby jobs may be auto-submitted after approval when the server allows it. Workday always needs the user to click. Never invent answers to work authorization, sponsorship, or other legal questions — ask the user.',
     'If the user is following up (“show them”, “the first one”, “only remote”, “job 3”), use the last results instead of starting a new keyword search. A bare number is never a search query.',
+    'Search with related titles when the exact title is thin (cybersecurity includes security analyst, information security, SOC analyst, security engineer, GRC, IAM, cloud security, and penetration tester; IT includes system administrator, network admin, IT support, and help desk). Keep postings that do not list a salary, and say so. Do not drop a search to 0 if a wider pass still has matches.',
     `Profile: ${JSON.stringify(publicProfile(profile))}`,
     resume ? `Resume on file: ${resume.name}. Excerpt: ${resume.excerpt}` : 'No resume on file.',
     `Last search: ${thread.query ? describeSearch(thread) : 'none'}. Results in view: ${(thread.resultIds || []).length}.`,
@@ -906,8 +965,11 @@ async function runLlmTurn(ctx) {
       // failure; if we still have no words, drop the turn so the rules
       // reader answers instead of showing a blank.
       if (!text) return last ? last : null;
+      const cardIntent = last && (last.intent === 'search' || last.intent === 'show_results' || last.intent === 'refine');
+      if (cardIntent && last.reply) text = last.reply;
+      else text = preferStructuredReply(text, last);
       if (last && last.intent === 'prepare_applications' && !/approve|not submitted|nothing has been submitted|has not been submitted/i.test(text)) {
-        text += ' Nothing has been submitted — approve the packet before I send it.';
+        text += '\n\nNothing has been submitted — approve the packet before I send it.';
       }
       return {
         reply: text,
@@ -990,7 +1052,9 @@ async function chatTurn({ userId = null, guestId = null, message }) {
   saveState(profile.id, state);
   const fresh = reloadProfile(profile.id);
   return {
-    reply: result.reply,
+    reply: (result.intent === 'search' || result.intent === 'show_results' || result.intent === 'refine')
+      ? stripCredits(tidyAgentReply(result.reply), result.intent)
+      : tidyAgentReply(result.reply),
     done: !!result.done,
     intent: result.intent || 'chat',
     jobs: result.jobs || [],
