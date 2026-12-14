@@ -1,14 +1,25 @@
 'use strict';
 /**
- * Jobfinda AI — chat agent (question prompts).
- * The agent asks, in order: role, industry, experience, location, work type,
- * salary, must-haves, dealbreakers — then scans boards and presents matches.
- * State lives in the profile row (chat_state JSON) so guest progress carries
- * into the account on signup/login.
+ * Jobfinda AI — chat agent.
+ *
+ * With no LLM key, a rules reader extracts the role, keeps the last search
+ * on the profile (per user or guest), and answers follow-ups from that list.
+ * With LLM_API_KEY / MODEL_API_KEY / OPENAI_API_KEY / XAI_API_KEY, the model
+ * gets recent history, the profile, a resume excerpt, and the last results,
+ * and chooses tools. Any model error falls back to the rules reader.
+ *
+ * Applications are prepared for review only. Nothing is submitted from chat,
+ * and a job is never prepared twice once it has been submitted.
  */
-const { getDb, uid, nowIso } = require('./db');
-const { scanJobs } = require('./jobs');
-const { completeJson, llmEnabled } = require('./llm');
+const { getDb, nowIso } = require('./db');
+const { scanJobs, serializeJob } = require('./jobs');
+const { completeChat, llmEnabled, messageText } = require('./llm');
+const { prepareApplication, getApplication } = require('./apply');
+const { getBalance } = require('./credits');
+const { tailorResume } = require('./resume');
+const {
+  interpretLocally, extractSearch, isVagueRole, normalizeSeniority, seniorityLabel, jobMatchesFilters,
+} = require('./intent');
 
 const QUESTIONS = [
   { key: 'roleTitle', prompt: 'What role are you looking for? (e.g. Customer Support Specialist, Software Engineer)' },
@@ -21,27 +32,90 @@ const QUESTIONS = [
   { key: 'dealbreakers', prompt: 'Any dealbreakers I should never match you with? (comma-separated, or "none")' },
 ];
 
-/** A "role" that is not a real job title — the agent must ask once for the
- * actual title instead of scanning with it (which returns 0 jobs). */
-function isVagueRole(text) {
-  const t = String(text || '').toLowerCase().replace(/[.!?]+/g, '').trim();
-  if (!t) return true;
-  const vague = [
-    'find me a job', 'find me jobs', 'find a job', 'find me a job for me',
-    'get me a job', 'i need a job', 'i want a job', 'looking for a job',
-    'looking for work', 'find me work', 'any job', 'a job', 'job', 'work',
-    'anything', 'something', 'help me find a job', 'job search', 'find job',
-    'find me something', 'i need work', 'i want work', 'any work',
-  ];
-  if (vague.includes(t)) return true;
-  if (/find me (a )?jobs?/.test(t) || /get me (a )?job/.test(t) || /need (a )?job/.test(t)) return true;
-  return false;
-}
+const PAGE_SIZE = 5;
 
-/** Best search query when the role title is missing/vague: use the industry. */
+const TOOLS = [
+  {
+    type: 'function',
+    function: {
+      name: 'search_jobs',
+      description: 'Search US job boards. Pass the role keywords only — not filler like "find me" or "apply for". Put seniority in the seniority argument.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Role keywords, e.g. cybersecurity' },
+          location: { type: 'string' },
+          workType: { type: 'string', enum: ['remote', 'hybrid', 'onsite', 'any'] },
+          seniority: { type: 'string', enum: ['entry', 'mid', 'senior', 'lead', 'any'] },
+          salaryMin: { type: 'number', description: 'Annual USD floor' },
+        },
+        required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'show_results',
+      description: 'Show jobs from the last search. Use for "show them", "list them", "show me the 19 jobs", or the next page.',
+      parameters: {
+        type: 'object',
+        properties: { page: { type: 'string', enum: ['first', 'more'] } },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'job_details',
+      description: 'Details for one job in the current list. index is 1-based.',
+      parameters: {
+        type: 'object',
+        properties: { index: { type: 'integer' } },
+        required: ['index'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'tailor_resume',
+      description: 'Tailor the user resume toward a role or a job in the current list. Does not submit an application.',
+      parameters: {
+        type: 'object',
+        properties: {
+          index: { type: 'integer' },
+          role: { type: 'string' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'prepare_applications',
+      description: 'Prepare application packets for review. Does NOT submit and does NOT charge credits. The user must approve before anything is sent. Never prepare a job that was already submitted.',
+      parameters: {
+        type: 'object',
+        properties: {
+          count: { type: 'integer', description: 'How many from the start of the list, max 10' },
+          indexes: { type: 'array', items: { type: 'integer' }, description: '1-based positions in the current list' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'application_status',
+      description: 'How many applications are submitted versus still in tracking.',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+];
+
 function queryFromIndustry(industry) {
-  const t = String(industry || '').replace(/jobs?/gi, '').split(/\s+and\s+/i)[0].trim();
-  return t;
+  return String(industry || '').replace(/jobs?/gi, '').split(/\s+and\s+/i)[0].trim();
 }
 
 function getProfileFor(userId, guestId) {
@@ -49,6 +123,7 @@ function getProfileFor(userId, guestId) {
   if (userId) {
     let p = d.prepare('SELECT * FROM profiles WHERE user_id=? ORDER BY updated_at DESC LIMIT 1').get(userId);
     if (!p) {
+      const { uid } = require('./db');
       const id = uid('prof_');
       d.prepare('INSERT INTO profiles (id, user_id) VALUES (?,?)').run(id, userId);
       p = d.prepare('SELECT * FROM profiles WHERE id=?').get(id);
@@ -57,11 +132,131 @@ function getProfileFor(userId, guestId) {
   }
   let p = d.prepare('SELECT * FROM profiles WHERE guest_id=? ORDER BY updated_at DESC LIMIT 1').get(guestId);
   if (!p) {
+    const { uid } = require('./db');
     const id = uid('prof_');
     d.prepare('INSERT INTO profiles (id, guest_id) VALUES (?,?)').run(id, guestId);
     p = d.prepare('SELECT * FROM profiles WHERE id=?').get(id);
   }
   return p;
+}
+
+function reloadProfile(id) {
+  return getDb().prepare('SELECT * FROM profiles WHERE id=?').get(id);
+}
+
+function saveState(profileId, state) {
+  getDb().prepare('UPDATE profiles SET chat_state=?, updated_at=? WHERE id=?').run(JSON.stringify(state), nowIso(), profileId);
+}
+
+function threadOf(state) {
+  if (!state.thread || typeof state.thread !== 'object') {
+    state.thread = {
+      query: '', seniority: null, workType: null, location: null, salaryMin: null,
+      allIds: [], resultIds: [], page: 0,
+    };
+  }
+  state.thread.allIds = state.thread.allIds || [];
+  state.thread.resultIds = state.thread.resultIds || [];
+  state.history = Array.isArray(state.history) ? state.history : [];
+  state.answered = state.answered || {};
+  return state.thread;
+}
+
+function pushHistory(state, userText, assistantText) {
+  state.history = state.history || [];
+  state.history.push({ role: 'user', content: String(userText || '').slice(0, 2000) });
+  state.history.push({ role: 'assistant', content: String(assistantText || '').slice(0, 4000) });
+  if (state.history.length > 12) state.history = state.history.slice(-12);
+}
+
+function pick(seed, options) {
+  let h = 0;
+  const s = String(seed || 'x');
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  return options[h % options.length];
+}
+
+function money(n) {
+  if (n == null || Number.isNaN(Number(n))) return '';
+  return `$${Number(n).toLocaleString('en-US')}`;
+}
+
+function salaryText(job) {
+  if (!job) return '';
+  const min = job.salaryMin ?? job.salary_min;
+  const max = job.salaryMax ?? job.salary_max;
+  if (min == null && max == null) return '';
+  if (min != null && max != null) return `${money(min)}–${money(max)}`;
+  if (min != null) return `${money(min)}+`;
+  return `up to ${money(max)}`;
+}
+
+function describeSearch(thread) {
+  const level = thread.seniority ? `${seniorityLabel(thread.seniority)} ` : '';
+  const role = thread.query || 'jobs';
+  const bits = [];
+  if (thread.workType && thread.workType !== 'any') bits.push(thread.workType === 'onsite' ? 'on-site' : thread.workType);
+  if (thread.location && !/^remote$/i.test(thread.location)) bits.push(thread.location);
+  if (thread.salaryMin) bits.push(`${money(thread.salaryMin)}+`);
+  const extra = bits.length ? ` (${bits.join(', ')})` : '';
+  return `${level}${role}${extra}`;
+}
+
+function jobsByIds(ids) {
+  const d = getDb();
+  const out = [];
+  for (const id of ids || []) {
+    const row = d.prepare('SELECT * FROM jobs WHERE id=?').get(id);
+    if (row) out.push(serializeJob(row));
+  }
+  return out;
+}
+
+function slicePage(jobs, page) {
+  const safe = Math.max(0, page || 0);
+  const offset = safe * PAGE_SIZE;
+  const items = jobs.slice(offset, offset + PAGE_SIZE).map((job, i) => ({ ...job, listIndex: offset + i + 1 }));
+  return {
+    items,
+    meta: {
+      offset,
+      limit: PAGE_SIZE,
+      total: jobs.length,
+      hasMore: offset + PAGE_SIZE < jobs.length,
+    },
+  };
+}
+
+function viewJobs(thread) {
+  const all = jobsByIds(thread.allIds);
+  return all.filter((job) => jobMatchesFilters(job, thread));
+}
+
+function clarifyReply(seed) {
+  return pick(seed, [
+    'I didn’t catch that. Try “find mid-level cybersecurity jobs”, “show me the jobs”, “tell me about job 3”, or “how are my applications doing?”',
+    'I’m not sure what to do with that. After a search you can say “show them”, “only remote”, “higher salary”, “show more”, or “apply to the first 5”.',
+  ]);
+}
+
+function searchReply({ query, seniority, workType, location, salaryMin, shown, total, seed }) {
+  const level = seniority ? `${seniorityLabel(seniority)} ` : '';
+  const bits = [];
+  if (workType && workType !== 'any') bits.push(workType === 'onsite' ? 'on-site' : workType);
+  if (location && !/^remote$/i.test(location)) bits.push(location);
+  if (salaryMin) bits.push(`${money(salaryMin)}+`);
+  const target = `${level}${query || 'jobs'}${bits.length ? ` (${bits.join(', ')})` : ''}`;
+  if (!total) {
+    return pick(seed || query, [
+      `I searched for ${target} and didn’t find postings. Try a broader title, or say “any level” if seniority filtered them out.`,
+      `Nothing matched ${target} just now. A different title or location usually turns something up.`,
+    ]);
+  }
+  const more = total > shown ? ` Say “show more” for the rest (${total} total).` : '';
+  return pick(`${query}:${total}:${shown}`, [
+    `Here ${shown === 1 ? 'is' : 'are'} ${shown} match${shown === 1 ? '' : 'es'} for ${target}.${more}`,
+    `I found ${total} posting${total === 1 ? '' : 's'} for ${target}. Showing ${shown} below.${more}`,
+  ]);
 }
 
 function parseAnswer(key, text) {
@@ -92,121 +287,21 @@ const COLUMN = {
   location: 'location', workType: 'work_type',
 };
 
-function titleCaseRole(s) {
-  return String(s || '').split(/\s+/).filter(Boolean).map((w) => {
-    if (/^(it|rn|sql|hr|qa|ui|ux)$/i.test(w)) return w.toUpperCase();
-    return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
-  }).join(' ');
+function fieldAnswered(key, p, state) {
+  if (state.answered && state.answered[key]) return true;
+  const v = {
+    roleTitle: p.role_title, industry: p.industry, experienceYears: p.experience_years,
+    location: p.location, workType: p.work_type, salary: p.salary_min,
+    mustHaves: JSON.parse(p.must_haves || '[]'), dealbreakers: JSON.parse(p.dealbreakers || '[]'),
+  }[key];
+  if (key === 'mustHaves' || key === 'dealbreakers') return Array.isArray(v) && v.length > 0;
+  return v !== null && v !== undefined && String(v).trim() !== '';
 }
 
-function looksLikeQuestion(text) {
-  return /\?\s*$/.test(text) || /^(what|how|why|when|who|can you|could you|should i|what's|whats)\b/i.test(text);
-}
-
-/** Pull role / location / work type out of a free-text message. */
-function extractSlots(message) {
-  const raw = String(message || '').trim();
-  const slots = {};
-  const lower = raw.toLowerCase();
-  if (/\bremote\b/.test(lower)) slots.workType = 'remote';
-  else if (/\bhybrid\b/.test(lower)) slots.workType = 'hybrid';
-  else if (/\bon-?site\b|\bin[- ]office\b|\bin the office\b/.test(lower)) slots.workType = 'onsite';
-
-  const loc = raw.match(/\b(?:in|near|around|at)\s+([A-Za-z][A-Za-z.\-]*(?:\s+[A-Za-z][A-Za-z.\-]*){0,3}(?:,\s*[A-Za-z]{2,})?)/);
-  if (loc) {
-    const place = loc[1].replace(/\b(jobs?|roles?|positions?|please|for|with)\b/ig, '').replace(/\s+/g, ' ').trim();
-    if (place && !/^(remote|hybrid|onsite|on-site)$/i.test(place)) slots.location = place.replace(/\s+,/g, ',');
-  } else if (slots.workType === 'remote') {
-    slots.location = 'Remote';
-  }
-
-  const years = lower.match(/(\d{1,2})\s*\+?\s*years?/);
-  if (years) slots.experienceYears = Number(years[1]);
-
-  const salary = raw.match(/\$?\s*(\d{2,3})\s*k?\s*[-–to]+\s*\$?\s*(\d{2,3})\s*k?/i);
-  if (salary) {
-    const k = /k/i.test(raw);
-    slots.salaryMin = Number(salary[1]) * (k ? 1000 : 1);
-    slots.salaryMax = Number(salary[2]) * (k ? 1000 : 1);
-  }
-
-  let role = raw.replace(/^(please\s+)?(find|search(?: for)?|look(?:ing)? for|show me|get me|scout|i (?:want|need)|i'm looking for|im looking for)\s+(me\s+)?(some\s+|a\s+|an\s+|fresh\s+|new\s+|the\s+)?/i, '');
-  role = role.replace(/\b(remote|hybrid|on-?site|in[- ]office)\b/ig, ' ');
-  role = role.replace(/\b(?:in|near|around|at)\s+[A-Za-z][\w.\-]*(?:\s+[A-Za-z][\w.\-]*){0,3}(?:,\s*[A-Za-z]{2,})?/g, ' ');
-  role = role.replace(/\b(jobs?|positions?|roles?|openings?|vacancies)\b/ig, ' ');
-  role = role.replace(/[?.!]+/g, ' ').replace(/\s+/g, ' ').trim();
-  role = role.replace(/^(a|an|the|some)\s+/i, '');
-  if (role && !isVagueRole(role) && !looksLikeQuestion(raw) && role.length >= 2 && role.length < 80) {
-    slots.roleTitle = titleCaseRole(role);
-  }
-  return slots;
-}
-
-const COMMANDS = [
-  { intent: 'next_steps', test: /what should i do next|what(?:'s| is) next|what now|where do i start|how do i (?:start|use this)|help me get started/i },
-  { intent: 'applications', test: /how are my applications|application status|job history|did i get (an )?interview/i },
-  { intent: 'upload_resume', test: /upload (my )?resume|attach (my )?resume/i },
-  { intent: 'tailor', test: /tailor (my )?resume/i },
-  { intent: 'apply_all', test: /apply all/i },
-];
-
-/** Deterministic reading of a message. Used on its own, and as the fallback when no LLM key is set. */
-function interpretLocally(message) {
-  const raw = String(message || '').trim();
-  for (const cmd of COMMANDS) {
-    if (cmd.test.test(raw)) return { intent: cmd.intent, slots: cmd.intent === 'tailor' ? extractSlots(raw) : {} };
-  }
-  const slots = extractSlots(raw);
-  const searchy = /\b(find|search|look(?:ing)? for|show me|scout|jobs?)\b/i.test(raw);
-  if (searchy && (slots.roleTitle || slots.workType || slots.location)) return { intent: 'search', slots };
-  if (searchy && isVagueRole(raw)) return { intent: 'answer', slots, vagueRole: true };
-  if (looksLikeQuestion(raw)) return { intent: 'next_steps', slots: {} };
-  return { intent: 'answer', slots };
-}
-
-function slotsFromLlm(data) {
-  if (!data || typeof data !== 'object') return null;
-  const intent = ['search', 'next_steps', 'applications', 'tailor', 'apply_all', 'upload_resume', 'answer'].includes(data.intent)
-    ? data.intent : null;
-  if (!intent) return null;
-  const slots = {};
-  if (data.roleTitle && !isVagueRole(data.roleTitle)) slots.roleTitle = titleCaseRole(String(data.roleTitle));
-  if (data.location) slots.location = String(data.location).trim();
-  if (data.workType) {
-    const w = String(data.workType).toLowerCase();
-    if (w.includes('remote')) slots.workType = 'remote';
-    else if (w.includes('hybrid')) slots.workType = 'hybrid';
-    else if (w.includes('site') || w.includes('office')) slots.workType = 'onsite';
-  }
-  if (data.industry) slots.industry = String(data.industry).trim();
-  if (data.experienceYears != null && !Number.isNaN(Number(data.experienceYears))) slots.experienceYears = Number(data.experienceYears);
-  if (data.salaryMin != null) slots.salaryMin = Number(data.salaryMin);
-  if (data.salaryMax != null) slots.salaryMax = Number(data.salaryMax);
-  if (Array.isArray(data.mustHaves)) slots.mustHaves = data.mustHaves.map(String);
-  if (Array.isArray(data.dealbreakers)) slots.dealbreakers = data.dealbreakers.map(String);
-  return { intent, slots, reply: typeof data.reply === 'string' ? data.reply : '' };
-}
-
-async function interpretMessage(message, profile) {
-  const local = interpretLocally(message);
-  // Commands we can see directly stay put, so a model outage cannot turn
-  // "What should I do next?" back into a job search.
-  if (['next_steps', 'applications', 'apply_all', 'upload_resume'].includes(local.intent)) return local;
-  if (!llmEnabled()) return local;
-  const data = await completeJson(
-    `You classify one message to a US job-search assistant. Reply with JSON only:
-{"intent":"search|next_steps|applications|tailor|apply_all|upload_resume|answer","roleTitle":null,"location":null,"workType":null,"industry":null,"experienceYears":null,"salaryMin":null,"salaryMax":null,"mustHaves":null,"dealbreakers":null,"reply":null}
-intent "search" when they ask to find jobs. "next_steps" for advice like what to do next. "answer" when they are answering a profile question.
-Extract only facts they actually stated. roleTitle is a job title, not the whole sentence. workType is remote, hybrid, or onsite.`,
-    `Profile so far: ${JSON.stringify(publicProfile(profile))}\nMessage: ${message}`,
-  );
-  const parsed = slotsFromLlm(data);
-  if (!parsed) return local;
-  if (local.intent === 'tailor' && parsed.intent !== 'tailor') parsed.intent = 'tailor';
-  if (!parsed.slots.roleTitle && local.slots.roleTitle) parsed.slots.roleTitle = local.slots.roleTitle;
-  if (!parsed.slots.workType && local.slots.workType) parsed.slots.workType = local.slots.workType;
-  if (!parsed.slots.location && local.slots.location) parsed.slots.location = local.slots.location;
-  return parsed;
+function skipAnswered(p, fromStep, state) {
+  let s = fromStep;
+  while (s < QUESTIONS.length && fieldAnswered(QUESTIONS[s].key, p, state)) s++;
+  return s;
 }
 
 function applySlots(profileId, state, slots) {
@@ -217,7 +312,7 @@ function applySlots(profileId, state, slots) {
   if (slots.industry) { sets.push('industry=?'); args.push(slots.industry); state.answered.industry = true; }
   if (slots.experienceYears != null) { sets.push('experience_years=?'); args.push(slots.experienceYears); state.answered.experienceYears = true; }
   if (slots.location) { sets.push('location=?'); args.push(slots.location); state.answered.location = true; }
-  if (slots.workType) { sets.push('work_type=?'); args.push(slots.workType); state.answered.workType = true; }
+  if (slots.workType && slots.workType !== 'any') { sets.push('work_type=?'); args.push(slots.workType); state.answered.workType = true; }
   if (slots.salaryMin != null || slots.salaryMax != null) {
     sets.push('salary_min=?', 'salary_max=?');
     args.push(slots.salaryMin ?? null, slots.salaryMax ?? null);
@@ -225,164 +320,11 @@ function applySlots(profileId, state, slots) {
   }
   if (Array.isArray(slots.mustHaves)) { sets.push('must_haves=?'); args.push(JSON.stringify(slots.mustHaves)); state.answered.mustHaves = true; }
   if (Array.isArray(slots.dealbreakers)) { sets.push('dealbreakers=?'); args.push(JSON.stringify(slots.dealbreakers)); state.answered.dealbreakers = true; }
-  if (!sets.length) return d.prepare('SELECT * FROM profiles WHERE id=?').get(profileId);
+  if (!sets.length) return reloadProfile(profileId);
   sets.push('chat_state=?', 'updated_at=?');
   args.push(JSON.stringify(state), nowIso());
   d.prepare(`UPDATE profiles SET ${sets.join(', ')} WHERE id=?`).run(...args, profileId);
-  return d.prepare('SELECT * FROM profiles WHERE id=?').get(profileId);
-}
-
-function nextStepsReply(profile) {
-  const state = JSON.parse(profile.chat_state || '{}');
-  const step = state.step || 0;
-  const lines = [];
-  if (profile.role_title) {
-    lines.push(`I have you down for ${profile.role_title}${profile.work_type ? ` (${profile.work_type})` : ''}${profile.location ? ` — ${profile.location}` : ''}.`);
-  } else {
-    lines.push('Tell me the job in your own words, for example “find remote IT support jobs”.');
-  }
-  lines.push('Upload your resume in this chat or open Resume studio, then review matches on the Jobs tab.');
-  lines.push('When you apply, I prepare the packet and wait for your approval before anything is submitted. Each submission uses 5 credits.');
-  if (step < QUESTIONS.length) lines.push(QUESTIONS[Math.min(step, QUESTIONS.length - 1)].prompt);
-  return lines.join(' ');
-}
-
-/** One chat turn. Returns { reply, done, profile, jobs? }.
- * Free text is interpreted (LLM when a key is configured, otherwise a
- * local reader). A question such as "What should I do next?" is not stored
- * as a profile answer and does not run a job search. A search phrase updates
- * the role, location and work type it actually states. */
-async function chatTurn({ userId = null, guestId = null, message }) {
-  const d = getDb();
-  let profile = getProfileFor(userId, guestId);
-  const state = JSON.parse(profile.chat_state || '{}');
-  state.answered = state.answered || {};
-
-  const fieldAnswered = (key, p) => {
-    if (state.answered[key]) return true;
-    const v = {
-      roleTitle: p.role_title, industry: p.industry, experienceYears: p.experience_years,
-      location: p.location, workType: p.work_type, salary: p.salary_min,
-      mustHaves: JSON.parse(p.must_haves || '[]'), dealbreakers: JSON.parse(p.dealbreakers || '[]'),
-    }[key];
-    if (key === 'mustHaves' || key === 'dealbreakers') return Array.isArray(v) && v.length > 0;
-    return v !== null && v !== undefined && String(v).trim() !== '';
-  };
-  const skipAnswered = (p, fromStep) => {
-    let s = fromStep;
-    while (s < QUESTIONS.length && fieldAnswered(QUESTIONS[s].key, p)) s++;
-    return s;
-  };
-
-  const interpreted = await interpretMessage(message, profile);
-  const slots = interpreted.slots || {};
-
-  if (interpreted.intent === 'apply_all') {
-    return { reply: 'To bulk-apply, pick up to 10 jobs from your matches and confirm. I prepare each packet and wait for your approval before anything is submitted. I will never apply to the same job twice, and each submission uses 5 credits.', done: true, profile: publicProfile(profile), intent: 'apply_all' };
-  }
-  if (interpreted.intent === 'upload_resume') {
-    return { reply: 'Drop your resume in the upload box here (PDF or Word), or open Resume studio. I will use it when you tailor or apply.', done: false, profile: publicProfile(profile), intent: 'upload_resume' };
-  }
-  if (interpreted.intent === 'tailor') {
-    const role = slots.roleTitle || profile.role_title;
-    return { reply: role ? `Open Resume studio and tailor for ${role}. I will name that version for the role you type, and show you a preview before anything is saved over your original.` : 'Open Resume studio, upload your resume, and type the role you want it tailored for.', done: false, profile: publicProfile(profile), intent: 'tailor' };
-  }
-  if (interpreted.intent === 'applications') {
-    let reply = 'Open Job History to see Submitted and Tracking separately. Submitted is only what was actually sent.';
-    if (userId) {
-      const rows = d.prepare('SELECT status FROM applications WHERE user_id=?').all(userId);
-      const submitted = rows.filter((r) => r.status === 'submitted').length;
-      const tracking = rows.length - submitted;
-      reply = `You have ${submitted} submitted application${submitted === 1 ? '' : 's'} and ${tracking} in tracking. Job History lists those separately so the counts match.`;
-    }
-    return { reply, done: true, profile: publicProfile(profile), intent: 'applications' };
-  }
-  if (interpreted.intent === 'next_steps') {
-    return { reply: interpreted.reply && interpreted.reply.length > 40 ? interpreted.reply : nextStepsReply(profile), done: skipAnswered(profile, state.step || 0) >= QUESTIONS.length, profile: publicProfile(profile), intent: 'next_steps' };
-  }
-
-  if (Object.keys(slots).length) profile = applySlots(profile.id, state, slots);
-
-  if (interpreted.intent === 'search' || (slots.roleTitle && /\bjobs?\b/i.test(message || ''))) {
-    const updated = d.prepare('SELECT * FROM profiles WHERE id=?').get(profile.id);
-    state.step = skipAnswered(updated, state.step || 0);
-    d.prepare('UPDATE profiles SET chat_state=?, updated_at=? WHERE id=?').run(JSON.stringify(state), nowIso(), profile.id);
-    const fresh = d.prepare('SELECT * FROM profiles WHERE id=?').get(profile.id);
-    const query = slots.roleTitle || fresh.role_title || queryFromIndustry(fresh.industry) || '';
-    const location = slots.location || fresh.location || '';
-    const workType = slots.workType || fresh.work_type || 'any';
-    const jobs = await scanJobs({ query, location, workType }, profileForScoring(fresh));
-    const where = workType === 'remote' ? 'remote ' : '';
-    const place = location && !/^remote$/i.test(location) ? ` in ${location}` : '';
-    const reply = jobs.length
-      ? `Looking for ${where}${query || 'jobs'}${place}. I found ${jobs.length} matching job${jobs.length === 1 ? '' : 's'}.`
-      : `Looking for ${where}${query || 'jobs'}${place}. I couldn't find matching jobs right now — try a different title or location, or check the Jobs tab.`;
-    return { reply, done: true, jobs, profile: publicProfile(fresh), intent: 'search' };
-  }
-
-  let step = skipAnswered(profile, state.step || 0);
-  state.step = step;
-  if (step >= QUESTIONS.length) {
-    const query = profile.role_title || queryFromIndustry(profile.industry) || String(message || '').trim();
-    const jobs = await scanJobs({ query, location: profile.location || '', workType: profile.work_type || 'any' }, profileForScoring(profile));
-    const reply = jobs.length
-      ? `I searched for ${query}. I found ${jobs.length} matching job${jobs.length === 1 ? '' : 's'}.`
-      : `I couldn't find matching jobs for "${query}" right now — try a different title or location, or check the Jobs tab.`;
-    return { reply, done: true, jobs, profile: publicProfile(profile), intent: 'search' };
-  }
-
-  const q = QUESTIONS[step];
-  if (q.key === 'roleTitle' && isVagueRole(message) && !slots.roleTitle) {
-    if (!state.roleClarified) {
-      state.roleClarified = true;
-      d.prepare('UPDATE profiles SET chat_state=?, updated_at=? WHERE id=?').run(JSON.stringify(state), nowIso(), profile.id);
-      return { reply: 'Got it — which job title should I look for? For example: Cybersecurity Analyst, Registered Nurse, or Data Analyst. Just the title is enough.', done: false, profile: publicProfile(profile) };
-    }
-    state.answered.roleTitle = true;
-  }
-
-  // Only the current unanswered question consumes a plain answer. A
-  // question, or a sentence we already turned into slots, is not stored raw.
-  if (!slots[q.key] && !looksLikeQuestion(message)) {
-    const answer = parseAnswer(q.key, message || '');
-    const updates = [];
-    const args = [];
-    if (q.key === 'salary' && answer && typeof answer === 'object') {
-      updates.push('salary_min=?', 'salary_max=?'); args.push(answer.min ?? null, answer.max ?? null);
-    } else if (q.key === 'mustHaves' || q.key === 'dealbreakers') {
-      const col = q.key === 'mustHaves' ? 'must_haves' : 'dealbreakers';
-      updates.push(`${col}=?`); args.push(JSON.stringify(answer || []));
-    } else if (COLUMN[q.key]) {
-      updates.push(`${COLUMN[q.key]}=?`); args.push(q.key === 'roleTitle' && isVagueRole(message) ? null : answer);
-    }
-    state.answered[q.key] = true;
-    if (updates.length) {
-      updates.push('updated_at=?'); args.push(nowIso());
-      d.prepare(`UPDATE profiles SET ${updates.join(', ')} WHERE id=?`).run(...args, profile.id);
-    }
-  }
-  profile = d.prepare('SELECT * FROM profiles WHERE id=?').get(profile.id);
-  const inferred = [];
-  const iargs = [];
-  if (!profile.work_type && /remote/i.test(profile.location || '')) { inferred.push('work_type=?'); iargs.push('remote'); state.answered.workType = true; }
-  if (!profile.location && profile.work_type === 'remote') { inferred.push('location=?'); iargs.push('Remote'); state.answered.location = true; }
-  state.step = skipAnswered(profile, step + (state.answered[q.key] ? 1 : 0));
-  inferred.push('chat_state=?', 'updated_at=?');
-  iargs.push(JSON.stringify(state), nowIso());
-  d.prepare(`UPDATE profiles SET ${inferred.join(', ')} WHERE id=?`).run(...iargs, profile.id);
-  profile = d.prepare('SELECT * FROM profiles WHERE id=?').get(profile.id);
-
-  if (state.step >= QUESTIONS.length) {
-    const query = profile.role_title || queryFromIndustry(profile.industry) || '';
-    const jobs = await scanJobs({ query, location: profile.location || '', workType: profile.work_type || 'any' }, profileForScoring(profile));
-    return {
-      reply: jobs.length
-        ? `Thanks — that's everything I need. I found ${jobs.length} matching job${jobs.length === 1 ? '' : 's'} for ${query || 'you'}. Review them, then I can prepare applications for your approval.`
-        : `Thanks — that's everything I need. I couldn't find matching jobs for "${query || 'that search'}" right now — try a different title or location, or check the Jobs tab.`,
-      done: true, jobs, profile: publicProfile(profile),
-    };
-  }
-  return { reply: QUESTIONS[state.step].prompt, done: false, profile: publicProfile(profile) };
+  return reloadProfile(profileId);
 }
 
 function profileForScoring(p) {
@@ -403,6 +345,624 @@ function publicProfile(p) {
   };
 }
 
+function resumeRow(userId, guestId) {
+  const d = getDb();
+  if (userId) return d.prepare('SELECT * FROM resumes WHERE user_id=? ORDER BY created_at DESC LIMIT 1').get(userId);
+  if (guestId) return d.prepare('SELECT * FROM resumes WHERE guest_id=? ORDER BY created_at DESC LIMIT 1').get(guestId);
+  return null;
+}
+
+function resumeSummary(userId, guestId) {
+  const row = resumeRow(userId, guestId);
+  if (!row) return null;
+  const text = String(row.text_content || '').replace(/\s+/g, ' ').trim();
+  return { name: row.original_name, excerpt: text.slice(0, 700) };
+}
+
+function userName(userId) {
+  if (!userId) return '';
+  const row = getDb().prepare('SELECT name FROM users WHERE id=?').get(userId);
+  return (row && row.name) ? String(row.name).trim().split(/\s+/)[0] : '';
+}
+
+async function runSearch(ctx, slots) {
+  const { state, profile } = ctx;
+  const thread = threadOf(state);
+  let query = slots.roleTitle || '';
+  if (!query || /^\d+$/.test(query)) {
+    return { reply: clarifyReply(query || 'empty'), intent: 'clarify', done: false, jobs: [], jobsPage: null };
+  }
+  const seniority = slots.seniority || null;
+  const workType = slots.workType || profile.work_type || 'any';
+  const location = slots.location || (workType === 'remote' ? 'Remote' : (profile.location || ''));
+  const salaryMin = slots.salaryMin != null ? slots.salaryMin : null;
+
+  applySlots(profile.id, state, {
+    roleTitle: query,
+    workType,
+    location: location || undefined,
+    salaryMin: slots.salaryMin,
+    salaryMax: slots.salaryMax,
+    experienceYears: slots.experienceYears,
+  });
+  const fresh = reloadProfile(profile.id);
+  let found = [];
+  try {
+    const scanLocation = location && !/^remote$/i.test(location) ? location : (workType === 'remote' ? 'Remote' : '');
+    found = await scanJobs({
+      query, location: scanLocation, workType: workType || 'any', limit: 25,
+    }, profileForScoring(fresh));
+  } catch (err) {
+    console.error('[agent] scan failed:', err && err.message ? err.message : err);
+    return {
+      reply: `I couldn’t reach the job boards for ${query}. Try again in a moment.`,
+      intent: 'search', done: true, jobs: [], jobsPage: null,
+    };
+  }
+  thread.query = query;
+  thread.seniority = seniority;
+  thread.workType = workType;
+  thread.location = location;
+  thread.salaryMin = salaryMin;
+  thread.allIds = found.map((j) => j.id);
+  const view = found.filter((job) => jobMatchesFilters(job, thread));
+  thread.resultIds = view.map((j) => j.id);
+  thread.page = 0;
+  const page = slicePage(view, 0);
+  let reply = searchReply({
+    query, seniority, workType, location, salaryMin, shown: page.items.length, total: view.length, seed: ctx.message,
+  });
+  if (!view.length && found.length && seniority) {
+    reply += ` ${found.length} posting${found.length === 1 ? '' : 's'} came back, but the titles didn’t match ${seniorityLabel(seniority)}. Say “any level” to see them.`;
+  }
+  const updated = reloadProfile(profile.id);
+  state.step = skipAnswered(updated, state.step || 0, state);
+  return { reply, intent: 'search', done: true, jobs: page.items, jobsPage: page.meta };
+}
+
+function runShow(ctx, slots) {
+  const thread = threadOf(ctx.state);
+  const ids = thread.resultIds || [];
+  if (!ids.length) {
+    const q = thread.query ? ` for ${describeSearch(thread)}` : '';
+    return {
+      reply: thread.query
+        ? `I don’t have listings to show from the last search${q}. Try a broader title, or say “any level” if a seniority filter removed them.`
+        : 'I haven’t run a search in this chat yet. Try “find mid-level cybersecurity jobs”.',
+      intent: 'show_results', done: true, jobs: [], jobsPage: null,
+    };
+  }
+  const jobs = viewJobs(thread);
+  const maxPage = Math.max(0, Math.ceil(jobs.length / PAGE_SIZE) - 1);
+  if (slots.page === 'more') {
+    const next = (thread.page || 0) + 1;
+    if (next > maxPage) {
+      const page = slicePage(jobs, thread.page || 0);
+      return {
+        reply: `That’s the full list — ${jobs.length} job${jobs.length === 1 ? '' : 's'} for ${describeSearch(thread)}.`,
+        intent: 'show_results', done: true, jobs: page.items, jobsPage: { ...page.meta, hasMore: false },
+      };
+    }
+    thread.page = next;
+  } else {
+    thread.page = 0;
+  }
+  const page = slicePage(jobs, thread.page || 0);
+  const start = page.meta.offset + 1;
+  const end = page.meta.offset + page.items.length;
+  const reply = pick(ctx.message, [
+    `Showing ${start}–${end} of ${jobs.length} for ${describeSearch(thread)}.`,
+    `Here are jobs ${start}–${end} from your search for ${describeSearch(thread)}.`,
+  ]);
+  return { reply, intent: 'show_results', done: true, jobs: page.items, jobsPage: page.meta };
+}
+
+function runDetails(ctx, slots) {
+  const thread = threadOf(ctx.state);
+  const jobs = viewJobs(thread);
+  if (!jobs.length) {
+    return {
+      reply: slots.numberOnly
+        ? 'A number by itself isn’t a search. Tell me a role, or ask about a job after I list some.'
+        : 'Search for a role first, then ask about job 1, job 2, and so on.',
+      intent: 'clarify', done: false, jobs: [], jobsPage: null,
+    };
+  }
+  const index = Number(slots.index);
+  if (!index || index < 1 || index > jobs.length) {
+    return {
+      reply: `That number isn’t in this list. Ask for a job from 1 to ${jobs.length}, for example “tell me about job 1”.`,
+      intent: 'clarify', done: true, jobs: [], jobsPage: null,
+    };
+  }
+  const job = { ...jobs[index - 1], listIndex: index };
+  const pay = salaryText(job);
+  const blurb = String(job.description || '').replace(/\s+/g, ' ').trim().slice(0, 220);
+  const reply = `${index}. ${job.title} at ${job.company}${job.location ? ` — ${job.location}` : ''}${pay ? `. Pay listed: ${pay}` : ''}. Source: ${job.source}.${blurb ? ` ${blurb}` : ''} Open the posting to read the full description, or say “prepare application for job ${index}” and I’ll build a packet for your approval.`;
+  return {
+    reply, intent: 'job_details', done: true, jobs: [job],
+    jobsPage: { offset: index - 1, limit: 1, total: jobs.length, hasMore: false },
+  };
+}
+
+function higherFloor(jobs, current) {
+  const tops = jobs.map((j) => j.salaryMax || j.salaryMin).filter((n) => n > 0);
+  if (!tops.length) return null;
+  const sorted = [...tops].sort((a, b) => a - b);
+  const median = sorted[Math.floor(sorted.length / 2)];
+  const base = Math.max(Number(current) || 0, median);
+  return Math.round(base + Math.max(5000, base * 0.1));
+}
+
+function runRefine(ctx, slots) {
+  const thread = threadOf(ctx.state);
+  if (!thread.allIds.length) {
+    return {
+      reply: 'I don’t have a search to narrow yet. Try “find mid-level cybersecurity jobs”.',
+      intent: 'refine', done: false, jobs: [], jobsPage: null,
+    };
+  }
+  if (slots.workType) {
+    thread.workType = slots.workType;
+    applySlots(ctx.profile.id, ctx.state, { workType: slots.workType, location: slots.workType === 'remote' ? (thread.location || 'Remote') : undefined });
+  }
+  if (slots.seniority === 'any') thread.seniority = null;
+  else if (slots.seniority) thread.seniority = normalizeSeniority(slots.seniority);
+  if (slots.salaryDirection === 'higher') {
+    const all = jobsByIds(thread.allIds);
+    const floor = higherFloor(all, thread.salaryMin);
+    if (floor == null) {
+      return {
+        reply: 'The jobs from your last search don’t list pay, so I can’t raise the salary filter. Tell me a minimum, for example “at least $90,000”.',
+        intent: 'refine', done: true, jobs: [], jobsPage: null,
+      };
+    }
+    thread.salaryMin = floor;
+  }
+  if (slots.salaryMin) thread.salaryMin = slots.salaryMin;
+  const view = viewJobs(thread);
+  thread.resultIds = view.map((j) => j.id);
+  thread.page = 0;
+  const page = slicePage(view, 0);
+  const reply = page.items.length
+    ? `Updated that search to ${describeSearch(thread)}. Showing ${page.items.length} of ${view.length}.`
+    : `None of the current results match ${describeSearch(thread)}. Say “any level” or give a different floor if you want me to widen it.`;
+  return { reply, intent: 'refine', done: true, jobs: page.items, jobsPage: page.meta };
+}
+
+function runPrepare(ctx, slots) {
+  const thread = threadOf(ctx.state);
+  const jobs = viewJobs(thread);
+  if (!ctx.userId) {
+    return {
+      reply: 'Sign in to prepare applications. I won’t submit anything until you approve, and I never apply to the same job twice.',
+      intent: 'prepare_applications', done: false, jobs: [], jobsPage: null,
+    };
+  }
+  if (!jobs.length) {
+    return {
+      reply: 'There aren’t any jobs in this chat to apply to yet. Search first, then say “apply to the first 5”.',
+      intent: 'prepare_applications', done: true, jobs: [], jobsPage: null,
+    };
+  }
+  let picked;
+  if (Array.isArray(slots.indexes) && slots.indexes.length) {
+    picked = slots.indexes.map((i) => jobs[Number(i) - 1]).filter(Boolean).slice(0, 10);
+  } else {
+    const n = Math.min(10, Math.max(1, Number(slots.count) || 1));
+    picked = jobs.slice(0, n);
+  }
+  const ready = [];
+  const skipped = [];
+  for (const job of picked) {
+    const existing = getApplication(ctx.userId, job.id);
+    if (existing && existing.status === 'submitted') {
+      skipped.push(`${job.title} at ${job.company} (already submitted)`);
+      continue;
+    }
+    try {
+      prepareApplication(ctx.userId, job.id, 'manual');
+      ready.push(job);
+    } catch (err) {
+      skipped.push(`${job.title}: ${err.message || 'could not prepare'}`);
+    }
+  }
+  const shown = ready.map((job, i) => ({ ...job, listIndex: job.listIndex || i + 1 }));
+  let reply;
+  if (ready.length) {
+    const names = ready.map((j) => `${j.title} at ${j.company}`).join('; ');
+    reply = `I prepared ${ready.length} application packet${ready.length === 1 ? '' : 's'} for your review: ${names}. Nothing has been submitted and no credits were charged. Approve them from the Jobs tab when you want them sent. Each submission uses 5 credits, and I won’t apply to a job that’s already submitted.`;
+  } else {
+    reply = 'I didn’t prepare a new packet.';
+  }
+  if (skipped.length) reply += ` Skipped: ${skipped.join('; ')}.`;
+  return {
+    reply, intent: 'prepare_applications', done: true, jobs: shown,
+    jobsPage: shown.length ? { offset: 0, limit: shown.length, total: jobs.length, hasMore: false } : null,
+    tool: { prepared: ready.length, skipped, submitted: false, creditsCharged: 0 },
+  };
+}
+
+function runStatus(ctx) {
+  if (!ctx.userId) {
+    return {
+      reply: 'Sign in and I’ll tell you which applications were actually submitted. Until you approve a packet, nothing is sent.',
+      intent: 'applications', done: false,
+    };
+  }
+  const rows = getDb().prepare('SELECT status FROM applications WHERE user_id=?').all(ctx.userId);
+  const submitted = rows.filter((r) => r.status === 'submitted').length;
+  const tracking = rows.length - submitted;
+  const reply = pick(String(submitted) + tracking, [
+    `You have ${submitted} submitted application${submitted === 1 ? '' : 's'} and ${tracking} still in tracking. Submitted means it was actually sent. Open Job History to review them.`,
+    `${submitted} sent, ${tracking} still in tracking. I only count a job as submitted after you approve it, and I won’t send the same one twice.`,
+  ]);
+  return { reply, intent: 'applications', done: true, tool: { submitted, tracking } };
+}
+
+function runTailor(ctx, slots) {
+  if (!ctx.userId) {
+    return { reply: 'Sign in and upload a resume, then I can tailor it. I won’t change anything until you ask.', intent: 'tailor', done: false };
+  }
+  const resume = resumeRow(ctx.userId, null);
+  if (!resume) {
+    return { reply: 'I don’t have a resume on file yet. Drop a PDF or Word file in the upload box, then ask me to tailor it.', intent: 'upload_resume', done: false };
+  }
+  const thread = threadOf(ctx.state);
+  const jobs = viewJobs(thread);
+  const index = Number(slots.index);
+  const job = index ? jobs[index - 1] : null;
+  const role = slots.roleTitle || slots.role || (job && job.title) || thread.query || ctx.profile.role_title;
+  if (!role && !job) {
+    return { reply: 'Tell me which role to tailor for, or say “tailor my resume for job 1”.', intent: 'tailor', done: false };
+  }
+  try {
+    const tailored = tailorResume(ctx.userId, resume.id, { role, jobId: job ? job.id : null });
+    return {
+      reply: `I tailored a copy of your resume for ${tailored.tailored_label || role}. Your original file is unchanged. Open Resume studio to preview it and download PDF or Word.`,
+      intent: 'tailor', done: false,
+      tool: { label: tailored.tailored_label, saved: true },
+    };
+  } catch (err) {
+    return { reply: err.message || 'I couldn’t tailor that resume.', intent: 'tailor', done: false };
+  }
+}
+
+function nextStepsReply(profile) {
+  const lines = [];
+  if (profile.role_title) {
+    lines.push(`I have you down for ${profile.role_title}${profile.work_type ? ` (${profile.work_type})` : ''}${profile.location ? ` — ${profile.location}` : ''}.`);
+  } else {
+    lines.push('Tell me the job in your own words, for example “find remote IT support jobs”.');
+  }
+  lines.push('I’ll list matches in this chat. You can say “show more”, “only remote”, or “tell me about job 1”.');
+  lines.push('When you want to apply, I prepare the packet and wait for your approval. Each submission uses 5 credits, and I never submit the same job twice.');
+  return lines.join(' ');
+}
+
+function creditsReply(userId) {
+  const balance = userId != null ? ` You have ${getBalance(userId)} credits.` : '';
+  return pick(String(userId || 'guest'), [
+    `Scanning and tailoring are included. Each application you approve uses 5 credits, and new accounts start with 15.${balance} Top-ups are in US dollars: Starter 50 credits for $19, Pro 150 for $49, Max 400 for $99. Open Credits to pay with Stripe.`,
+    `Applications are 5 credits each after you approve them. Signup includes 15 free credits.${balance} Packs: Starter $19 (50), Pro $49 (150), Max $99 (400). Nothing is charged for looking at jobs.`,
+  ]);
+}
+
+function careerReply(message, profile) {
+  const t = String(message || '').toLowerCase();
+  if (/interview/.test(t)) {
+    return 'For interviews, pick two projects that match the posting and be ready to say what you personally did. I can tailor your resume to a listed job if you say “tailor my resume for job 1”.';
+  }
+  if (/negotiat|offer|salary/.test(t)) {
+    return 'Pay in the US varies by city and level, and I won’t invent a number. Give me a floor like “at least $90,000” and I’ll keep jobs from this search that list pay at or above it.';
+  }
+  if (/cover letter/.test(t)) {
+    return 'A useful cover letter names the company, the role, and one result from your resume that matches the posting. When you approve an application I draft one for that job — I don’t send it until you say so.';
+  }
+  if (/resume/.test(t)) {
+    return 'Upload a PDF or Word resume in this chat. I can tailor a copy for a role without replacing the original. Say “tailor my resume for cybersecurity” or “for job 2”.';
+  }
+  const role = profile && profile.role_title ? ` I can keep looking for ${profile.role_title}.` : '';
+  return `I can search roles, explain a job in the list, tailor your resume, or check application status.${role} Try “find mid-level cybersecurity jobs”.`;
+}
+
+function greetingReply(userId) {
+  const name = userName(userId);
+  const who = name ? ` ${name}` : '';
+  return pick(name || 'hi', [
+    `Hi${who}. Tell me a role and I’ll list matching jobs here — for example, “find mid-level cybersecurity jobs”.`,
+    `Hello${who}. What kind of job should I look for?`,
+  ]);
+}
+
+function thanksReply() {
+  return pick('thanks', [
+    'You’re welcome. I can show the jobs again, tailor your resume, or prepare applications for your approval.',
+    'Anytime. Say “show me the jobs”, or tell me the next role to search.',
+  ]);
+}
+
+function resumeReply(userId, guestId) {
+  const row = resumeRow(userId, guestId);
+  if (!row) return 'I don’t have a resume on file yet. Drop a PDF or Word file in the upload box and I’ll use it when you tailor or apply.';
+  return `I have ${row.original_name} on file. I can tailor a copy for a role — say “tailor my resume for job 1” — and your original stays as uploaded.`;
+}
+
+function handleIntent(ctx, interpreted) {
+  const { intent, slots = {}, vagueRole } = interpreted;
+  if (intent === 'greeting') return { reply: greetingReply(ctx.userId), intent, done: false };
+  if (intent === 'thanks') return { reply: thanksReply(), intent, done: false };
+  if (intent === 'show_results') return runShow(ctx, slots);
+  if (intent === 'job_details') return runDetails(ctx, slots);
+  if (intent === 'refine') return runRefine(ctx, slots);
+  if (intent === 'prepare_applications') return runPrepare(ctx, slots);
+  if (intent === 'apply_all') {
+    return {
+      reply: 'To bulk-apply, pick up to 10 jobs from your matches and confirm. I prepare each packet and wait for your approval before anything is submitted. I will never apply to the same job twice, and each submission uses 5 credits.',
+      intent, done: true,
+    };
+  }
+  if (intent === 'upload_resume') {
+    return { reply: 'Drop your resume in the upload box here (PDF or Word), or open Resume studio. I’ll use it when you tailor or apply.', intent, done: false };
+  }
+  if (intent === 'resume') return { reply: resumeReply(ctx.userId, ctx.guestId), intent, done: false };
+  if (intent === 'tailor') return runTailor(ctx, slots);
+  if (intent === 'applications') return runStatus(ctx);
+  if (intent === 'credits') return { reply: creditsReply(ctx.userId), intent, done: true };
+  if (intent === 'next_steps') return { reply: nextStepsReply(ctx.profile), intent, done: false };
+  if (intent === 'career') return { reply: careerReply(ctx.message, ctx.profile), intent, done: false };
+  if (intent === 'search') return runSearch(ctx, slots);
+  if (vagueRole || intent === 'clarify') {
+    return {
+      reply: vagueRole
+        ? 'Which job title should I look for? For example: Cybersecurity Analyst, Registered Nurse, or Data Analyst.'
+        : clarifyReply(ctx.message),
+      intent: 'clarify', done: false,
+    };
+  }
+  return null;
+}
+
+function answerIntake(ctx) {
+  const { profile, state, message } = ctx;
+  let step = skipAnswered(profile, state.step || 0, state);
+  state.step = step;
+  if (step >= QUESTIONS.length) {
+    return { reply: clarifyReply(message), intent: 'clarify', done: true };
+  }
+  const q = QUESTIONS[step];
+  if (q.key === 'roleTitle' && (/^\d+$/.test(String(message || '').trim()) || isVagueRole(message))) {
+    if (!state.roleClarified) {
+      state.roleClarified = true;
+      return {
+        reply: 'Got it — which job title should I look for? For example: Cybersecurity Analyst, Registered Nurse, or Data Analyst. Just the title is enough.',
+        intent: 'clarify', done: false,
+      };
+    }
+    state.answered.roleTitle = true;
+  }
+  if (!(q.key === 'roleTitle' && isVagueRole(message))) {
+    const answer = parseAnswer(q.key, message || '');
+    const updates = [];
+    const args = [];
+    if (q.key === 'salary' && answer && typeof answer === 'object') {
+      updates.push('salary_min=?', 'salary_max=?'); args.push(answer.min ?? null, answer.max ?? null);
+    } else if (q.key === 'mustHaves' || q.key === 'dealbreakers') {
+      const col = q.key === 'mustHaves' ? 'must_haves' : 'dealbreakers';
+      updates.push(`${col}=?`); args.push(JSON.stringify(answer || []));
+    } else if (COLUMN[q.key]) {
+      const value = q.key === 'roleTitle' && (isVagueRole(message) || /^\d+$/.test(String(message || '').trim())) ? null : answer;
+      if (value !== null && value !== '') {
+        updates.push(`${COLUMN[q.key]}=?`);
+        args.push(value);
+      }
+    }
+    state.answered[q.key] = true;
+    if (updates.length) {
+      updates.push('updated_at=?');
+      args.push(nowIso());
+      getDb().prepare(`UPDATE profiles SET ${updates.join(', ')} WHERE id=?`).run(...args, profile.id);
+    }
+  }
+  let updated = reloadProfile(profile.id);
+  if (!updated.work_type && /remote/i.test(updated.location || '')) {
+    getDb().prepare('UPDATE profiles SET work_type=? WHERE id=?').run('remote', profile.id);
+    state.answered.workType = true;
+    updated = reloadProfile(profile.id);
+  }
+  if (!updated.location && updated.work_type === 'remote') {
+    getDb().prepare('UPDATE profiles SET location=? WHERE id=?').run('Remote', profile.id);
+    state.answered.location = true;
+    updated = reloadProfile(profile.id);
+  }
+  state.step = skipAnswered(updated, step + (state.answered[q.key] ? 1 : 0), state);
+  ctx.profile = updated;
+  if (state.step >= QUESTIONS.length) {
+    const query = updated.role_title || queryFromIndustry(updated.industry) || '';
+    if (!query || isVagueRole(query)) {
+      return {
+        reply: 'Thanks — that’s everything I need. Tell me a job title whenever you want me to search, for example “find remote nurse jobs”.',
+        intent: 'next_steps', done: true,
+      };
+    }
+    return runSearch({ ...ctx, profile: updated }, {
+      roleTitle: updated.role_title || query,
+      workType: updated.work_type || undefined,
+      location: updated.location || undefined,
+    });
+  }
+  return { reply: QUESTIONS[state.step].prompt, intent: 'answer', done: false };
+}
+
+async function runRulesTurn(ctx) {
+  const interpreted = interpretLocally(ctx.message);
+  const direct = await handleIntent(ctx, interpreted);
+  if (direct) return direct;
+  // Once a search is in this conversation, a sentence we cannot classify
+  // is not an answer to the next profile question.
+  if (interpreted.intent === 'answer' && threadOf(ctx.state).query) {
+    return { reply: clarifyReply(ctx.message), intent: 'clarify', done: true };
+  }
+  return answerIntake(ctx);
+}
+
+function compactJob(job) {
+  return {
+    index: job.listIndex, id: job.id, title: job.title, company: job.company,
+    location: job.location, workType: job.workType, salaryMin: job.salaryMin, salaryMax: job.salaryMax,
+    source: job.source, url: job.url,
+  };
+}
+
+function systemPrompt(profile, resume, thread) {
+  const last = jobsByIds(thread.resultIds).slice(0, 8).map((job, i) => ({
+    index: i + 1 + (thread.page || 0) * PAGE_SIZE,
+    title: job.title, company: job.company, location: job.location, source: job.source,
+  }));
+  return [
+    'You are the Jobfinda AI job-search assistant for people looking in the United States.',
+    'Use the tools to search, list results, explain one job, tailor a resume, prepare applications, or check status.',
+    'Answer in your own words after a tool returns. Do not invent job listings.',
+    'Never submit an application. prepare_applications only builds a packet for the user to approve. Never apply twice. Credits are 5 per approved submission, 15 free at signup. Prices are US dollars via Stripe, not any other currency.',
+    'If the user is following up (“show them”, “the first one”, “only remote”, “job 3”), use the last results instead of starting a new keyword search. A bare number is never a search query.',
+    `Profile: ${JSON.stringify(publicProfile(profile))}`,
+    resume ? `Resume on file: ${resume.name}. Excerpt: ${resume.excerpt}` : 'No resume on file.',
+    `Last search: ${thread.query ? describeSearch(thread) : 'none'}. Results in view: ${(thread.resultIds || []).length}.`,
+    last.length ? `First results: ${JSON.stringify(last)}` : '',
+  ].filter(Boolean).join('\n');
+}
+
+function slotsFromTool(name, args) {
+  const a = args || {};
+  if (name === 'search_jobs') {
+    const cleaned = extractSearch(String(a.query || ''));
+    const seniority = normalizeSeniority(a.seniority) || cleaned.seniority;
+    return {
+      intent: 'search',
+      slots: {
+        roleTitle: cleaned.query || undefined,
+        seniority: seniority === 'any' ? null : seniority,
+        workType: a.workType || cleaned.workType,
+        location: a.location || cleaned.location,
+        salaryMin: a.salaryMin != null ? Number(a.salaryMin) : cleaned.salaryMin,
+      },
+    };
+  }
+  if (name === 'show_results') return { intent: 'show_results', slots: { page: a.page === 'more' ? 'more' : undefined } };
+  if (name === 'job_details') return { intent: 'job_details', slots: { index: Number(a.index) } };
+  if (name === 'tailor_resume') return { intent: 'tailor', slots: { index: a.index ? Number(a.index) : undefined, role: a.role, roleTitle: a.role } };
+  if (name === 'prepare_applications') {
+    return {
+      intent: 'prepare_applications',
+      slots: {
+        count: a.count != null ? Number(a.count) : undefined,
+        indexes: Array.isArray(a.indexes) ? a.indexes.map(Number) : undefined,
+      },
+    };
+  }
+  if (name === 'application_status') return { intent: 'applications', slots: {} };
+  return null;
+}
+
+async function runLlmTurn(ctx) {
+  const thread = threadOf(ctx.state);
+  const resume = resumeSummary(ctx.userId, ctx.guestId);
+  const messages = [
+    { role: 'system', content: systemPrompt(ctx.profile, resume, thread) },
+    ...(ctx.state.history || []).slice(-10).map((m) => ({ role: m.role, content: m.content })),
+    { role: 'user', content: ctx.message },
+  ];
+  let last = null;
+  for (let round = 0; round < 3; round++) {
+    const assistant = await completeChat({ messages, tools: TOOLS });
+    // Null content (and a transport error) is a failed model turn. If a
+    // tool already ran, keep that result; otherwise the caller uses the
+    // rules reader.
+    if (!assistant) return last;
+    messages.push(assistant);
+    const calls = Array.isArray(assistant.tool_calls) ? assistant.tool_calls : [];
+    if (!calls.length) {
+      let text = messageText(assistant);
+      // Empty text here means the model returned no answer. completeChat
+      // already turns a null-content reply with no tool call into a
+      // failure; if we still have no words, drop the turn so the rules
+      // reader answers instead of showing a blank.
+      if (!text) return last ? last : null;
+      if (last && last.intent === 'prepare_applications' && !/approve|not submitted|nothing has been submitted|has not been submitted/i.test(text)) {
+        text += ' Nothing has been submitted — approve the packet before I send it.';
+      }
+      return {
+        reply: text,
+        intent: (last && last.intent) || 'chat',
+        done: true,
+        jobs: (last && last.jobs) || [],
+        jobsPage: last && last.jobsPage,
+      };
+    }
+    for (const call of calls) {
+      const fn = call.function || {};
+      let args = {};
+      try { args = typeof fn.arguments === 'string' ? JSON.parse(fn.arguments || '{}') : (fn.arguments || {}); }
+      catch { args = {}; }
+      const mapped = slotsFromTool(fn.name, args);
+      let result;
+      if (!mapped) result = { reply: 'That action is not available.', intent: 'clarify', tool: { error: 'unknown tool' } };
+      else {
+        ctx.profile = reloadProfile(ctx.profile.id);
+        result = await handleIntent(ctx, mapped);
+      }
+      if (result && (result.jobs || result.intent)) last = result;
+      const toolBody = {
+        intent: result && result.intent,
+        reply: result && result.reply,
+        total: result && result.jobsPage ? result.jobsPage.total : (result && result.jobs ? result.jobs.length : 0),
+        jobs: ((result && result.jobs) || []).map(compactJob),
+        submitted: false,
+        ...(result && result.tool ? result.tool : {}),
+      };
+      messages.push({
+        role: 'tool',
+        tool_call_id: call.id,
+        content: JSON.stringify(toolBody),
+      });
+    }
+  }
+  return last;
+}
+
+/** One chat turn. Returns { reply, done, profile, jobs?, jobsPage?, intent }. */
+async function chatTurn({ userId = null, guestId = null, message }) {
+  let profile = getProfileFor(userId, guestId);
+  const state = JSON.parse(profile.chat_state || '{}');
+  threadOf(state);
+  const ctx = { userId, guestId, message, profile, state };
+  let result = null;
+  if (llmEnabled()) {
+    try {
+      result = await runLlmTurn(ctx);
+    } catch (err) {
+      console.error('[agent] llm turn failed:', err && err.message ? err.message : err);
+      result = null;
+    }
+  }
+  if (!result) {
+    profile = reloadProfile(profile.id);
+    ctx.profile = profile;
+    result = await runRulesTurn(ctx);
+  }
+  pushHistory(state, message, result.reply);
+  saveState(profile.id, state);
+  const fresh = reloadProfile(profile.id);
+  return {
+    reply: result.reply,
+    done: !!result.done,
+    intent: result.intent || 'chat',
+    jobs: result.jobs || [],
+    jobsPage: result.jobsPage || null,
+    profile: publicProfile(fresh),
+  };
+}
+
 function startChat({ userId = null, guestId = null }) {
   const profile = getProfileFor(userId, guestId);
   const state = JSON.parse(profile.chat_state || '{}');
@@ -415,4 +975,21 @@ function startChat({ userId = null, guestId = null }) {
   };
 }
 
-module.exports = { QUESTIONS, chatTurn, startChat, getProfileFor, publicProfile, profileForScoring, isVagueRole, interpretLocally, extractSlots };
+/** Back-compat for callers that read slots off a message. */
+function extractSlots(message) {
+  const s = extractSearch(message);
+  const slots = {};
+  if (s.query) slots.roleTitle = s.query;
+  if (s.seniority) slots.seniority = s.seniority;
+  if (s.workType) slots.workType = s.workType;
+  if (s.location) slots.location = s.location;
+  if (s.salaryMin != null) slots.salaryMin = s.salaryMin;
+  if (s.salaryMax != null) slots.salaryMax = s.salaryMax;
+  if (s.experienceYears != null) slots.experienceYears = s.experienceYears;
+  return slots;
+}
+
+module.exports = {
+  QUESTIONS, chatTurn, startChat, getProfileFor, publicProfile, profileForScoring,
+  isVagueRole, interpretLocally, extractSlots, extractSearch, PAGE_SIZE,
+};

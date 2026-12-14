@@ -41,8 +41,8 @@ client build it runs API-only.
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS` | no | SMTP for real email. If unset, emails are recorded in the `emails` outbox table (status `queued`) and **never claimed as delivered**. |
 | `EMAIL_FROM` or `SMTP_FROM` | no | From address. Either name works. |
 | `EMAIL_MODE` | no | `test` forces the outbox path even if SMTP is set. |
-| `LLM_API_KEY` / `OPENAI_API_KEY` / `XAI_API_KEY` | no | Optional. Free-text chat works without a key. |
-| `LLM_BASE_URL`, `LLM_MODEL` | no | OpenAI-compatible endpoint and model. |
+| `LLM_API_KEY` / `MODEL_API_KEY` / `OPENAI_API_KEY` / `XAI_API_KEY` | no | Optional. First match wins. Free-text chat works without a key. `MODEL_API_KEY` is an alias for `LLM_API_KEY`. Muse Spark keys look like `LLM_<digits>_<secret>`. |
+| `LLM_BASE_URL`, `LLM_MODEL` | no | OpenAI-compatible Chat Completions (tool calling). Muse Spark: `LLM_BASE_URL=https://api.meta.ai/v1` and `LLM_MODEL=muse-spark-1.3` (a reasoning model — the client waits 45s and does not set a small `max_tokens`; null content falls back to the rules reader). xAI: `https://api.x.ai/v1`, default model `grok-4` when the base URL is xAI and `LLM_MODEL` is unset. |
 | `GREENHOUSE_BOARDS`, `LEVER_BOARDS`, `ASHBY_BOARDS` | no | Comma-separated public ATS board names. No key required. |
 | `JSEARCH_API_KEY`, `THEIRSTACK_API_KEY` | no | Optional US job aggregators. |
 | `ALLOW_BOARD_PASSWORDS` | no | Leave unset. LinkedIn and Indeed passwords are always refused. |
@@ -73,7 +73,7 @@ server-side session; 12h idle expiry; explicit logout revokes).
 | POST | `/api/auth/close-account` | Authed, password check |
 | GET | `/api/auth/me` | Authed |
 | POST | `/api/agent/start` | First prompt (guest or authed) |
-| POST | `/api/agent/chat` | `{message, guestId?}` — role → industry → experience → location → work type → salary → must-haves → dealbreakers, then matches |
+| POST | `/api/agent/chat` | `{message, guestId?}` — reads the message (search, follow-ups, resume, applications). Returns `{ reply, jobs, jobsPage, intent, profile }`. Does not submit applications. |
 | GET/PUT | `/api/profile` | Authed |
 | GET | `/api/jobs?q=&location=&workType=&minMatch=` | Scan + match (dealbreakers exclude) |
 | GET | `/api/jobs/:id` | One posting |
