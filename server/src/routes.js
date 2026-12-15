@@ -322,6 +322,16 @@ router.post('/board-logins', auth.requireAuth, asyncHandler(async (req, res) => 
 router.delete('/board-logins/:board', auth.requireAuth, (req, res) => {
   res.json(boardLogins.deleteBoardLogin(req.user.id, req.params.board));
 });
+router.post('/applications/:id/reopen', auth.requireAuth, asyncHandler(async (req, res) => {
+  const db = getDb();
+  const row = db.prepare('SELECT * FROM applications WHERE id=? AND user_id=?').get(req.params.id, req.user.id);
+  if (!row) return res.status(404).json({error:'Application not found.'});
+  const job = db.prepare('SELECT * FROM jobs WHERE id=?').get(row.job_id);
+  if (!job || require('./apply').historyReview(row, job) !== 'reopen')
+    return res.status(409).json({error:'This form cannot be reopened. Check Job History and employer receipts.'});
+  // Reuse the per-user submission lock and require the browser to stop for review.
+  res.json(await submitApplication(req.user.id, row.job_id, { reviewFirst:true }));
+}));
 router.post('/applications/:id/retry-draft', auth.requireAuth, asyncHandler(async (req,res) => {
   const row = getDb().prepare(`SELECT * FROM applications WHERE user_id=? AND id=?
     AND status IN ('failed','cancelled') AND archived_at IS NULL AND submitted_at IS NULL
@@ -481,4 +491,5 @@ router.get('/admin/audit', auth.requireAuth, admin.requireSuperAdmin, (req, res)
 });
 
 module.exports = router;
+
 
