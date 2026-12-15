@@ -413,6 +413,16 @@ const MIGRATIONS = [
       job_id TEXT NOT NULL, started_at TEXT NOT NULL
     );
   `],
+  ['history_archive_v1', `
+    ALTER TABLE applications ADD COLUMN archived_at TEXT;
+    ALTER TABLE applications ADD COLUMN history_activity TEXT;
+    -- Give existing drafts seven days from upgrade since earlier edits were not dated.
+    UPDATE applications SET history_activity=datetime('now');
+    CREATE TRIGGER application_history_touch AFTER UPDATE OF status,stage,packet_json,cover_letter,failure_reason ON applications
+    BEGIN
+      UPDATE applications SET history_activity=datetime('now'), archived_at=NULL WHERE id=NEW.id;
+    END;
+  `],
 ];
 
 function getDb() {
@@ -460,3 +470,4 @@ function withTransaction(d, fn) {
 }
 
 module.exports = { getDb, initDb, uid, nowIso, withTransaction, DB_PATH, DATA_DIR, GRANDFATHER_VERIFIED_SQL };
+
