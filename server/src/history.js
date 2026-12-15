@@ -22,3 +22,24 @@ function expireDrafts(db,userId) {
     AND ${eligible}`).run(userId).changes;
 }
 module.exports = {archive,expireDrafts};
+
+
+// Only reopen attempts that stopped before submission. A missing receipt
+// after a possible click needs reconciliation, even on older packets.
+function reviewState(row, supported) {
+  if (!row || row.status !== 'needs_click' || row.archived_at || row.submitted_at ||
+      row.credits_charged || (row.stage && row.stage !== 'Ready')) return null;
+  let packet;
+  try { packet = JSON.parse(row.packet_json || '{}') || {}; } catch { return 'verify'; }
+  const reason = row.failure_reason || '';
+  const diag = packet.atsDiagnostics || {};
+  if (packet.confirmation || diag.stage === 'confirmation' ||
+      ['not_confirmed','confirmed','submit_failed'].includes(diag.reason) ||
+      /unconfirmed|check for a receipt|could not be recorded|after the captcha/i.test(reason)) return 'verify';
+  if (/The live step is no longer open|form had a step the agent could not complete/i.test(reason) && !['navigation_failed','form_timeout','submit_button_missing','unmapped_required'].includes(diag.reason)) return 'verify';
+  if (!supported) return null;
+  if (/The live step (was closed|expired after).*nothing was submitted|Direct submit is off|browser is not available on the server/i.test(reason) ||
+      ['browser_unavailable','navigation_failed','form_timeout','submit_button_missing','unmapped_required'].includes(diag.reason)) return 'reopen';
+  return null;
+}
+module.exports.reviewState = reviewState;

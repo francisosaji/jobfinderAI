@@ -455,16 +455,22 @@ async function submitWithBoardLogin(userId, jobId) {
   return { application: serializeApplication(d.prepare('SELECT * FROM applications WHERE user_id=? AND job_id=?').get(userId, jobId)), needsAccount: true, needsInteractive: !!attempt.needsInteractive, explanation: reason, loginSaved: true };
 }
 
+function historyReview(row, job) {
+  const { readAts, autoSubmitEnabled } = require('./ats/submit');
+  return require('./history').reviewState(row, autoSubmitEnabled() && readAts(job)?.canAutoSubmit);
+}
+
 function listJobHistory(userId, { limit = 50, offset = 0 } = {}) {
   const rows = getDb().prepare(
-    `SELECT a.*, j.title AS job_title, j.company AS job_company, j.source AS job_source, j.url AS job_url
+    `SELECT a.*, j.title AS job_title, j.company AS job_company, j.source AS job_source, j.url AS job_url, j.raw_json AS job_raw
      FROM applications a JOIN jobs j ON j.id = a.job_id
      WHERE a.user_id=? ORDER BY a.created_at DESC, a.id DESC LIMIT ? OFFSET ?`).all(userId, limit, offset);
-  return rows.map((r) => ({ ...serializeApplication(r), job: { title: r.job_title, company: r.job_company, source: r.job_source, url: r.job_url } }));
+  return rows.map((r) => ({ ...serializeApplication(r), reviewState: historyReview(r, {source:r.job_source,raw_json:r.job_raw}), job: { title: r.job_title, company: r.job_company, source: r.job_source, url: r.job_url } }));
 }
 
 const liveSessions = require('./ats/live');
 liveSessions.setSettleHook(settleLiveSession);
 
-module.exports = { STEPS, buildCoverLetter, buildPacket, prepareApplication, prepareApplicationAsync, submitApplication, submitWithBoardLogin, submitViaBoardLogin, getApplication, listJobHistory, serializeApplication, submitViaChannel, settleLiveSession };
+module.exports = { historyReview, STEPS, buildCoverLetter, buildPacket, prepareApplication, prepareApplicationAsync, submitApplication, submitWithBoardLogin, submitViaBoardLogin, getApplication, listJobHistory, serializeApplication, submitViaChannel, settleLiveSession };
+
 

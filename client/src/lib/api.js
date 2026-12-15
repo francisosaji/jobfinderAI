@@ -182,6 +182,7 @@ export const api = {
       if (page.applications.length < 100) return { applications: [...new Map(applications.map(a => [a.id,a])).values()] };
     }
   },
+  reopenForm: id => request('/applications/'+encodeURIComponent(id)+'/reopen',{method:'POST'}),
   retryDraft: id => request('/applications/'+encodeURIComponent(id)+'/retry-draft',{method:'POST'}),
   archiveHistory: (ids, archived) => request('/applications/archive', {method:'PUT',body:{ids, archived}}),
   setApplicationStage: (id, stage) => request(`/applications/${id}/stage`, { method: 'PUT', body: { stage } }),
@@ -223,4 +224,5 @@ export const api = {
 };
 
 export default api;
+
 

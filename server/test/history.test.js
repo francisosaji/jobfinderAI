@@ -35,3 +35,17 @@ test('checks delayed receipts once without a submit or an open dashboard', async
   assert.equal(settled,1);
   assert.equal(sent,0);
 });
+
+
+test('only eligible incomplete browser attempts can reopen for review', () => {
+  const {reviewState} = require('../src/history');
+  const row = {status:'needs_click',failure_reason:'The live step was closed, so nothing was submitted.'};
+  assert.equal(reviewState(row,true),'reopen');
+  assert.equal(reviewState(row,false),null);
+  for (const extra of [{stage:'Applied'},{credits_charged:5},{submitted_at:'today'},{archived_at:'today'},
+    {status:'submitted'},{status:'needs_account'},{status:'needs_live'}])
+    assert.equal(reviewState({...row,...extra},true),null);
+  for (const extra of [{failure_reason:'The live step is no longer open'},{failure_reason:'Submission unconfirmed'},{packet_json:'{"atsDiagnostics":{"reason":"not_confirmed"}}'},
+    {packet_json:'{"confirmation":{"text":"Received"}}'},{failure_reason:'Not accepted after the captcha'}])
+    assert.equal(reviewState({...row,...extra},true),'verify');
+});
