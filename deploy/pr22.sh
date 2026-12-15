@@ -30,7 +30,7 @@ assert a["image"]=="jobfinda-release:"+os.environ["RELEASE"]
 assert a["environment"]["DATABASE_PATH"]==d+"/jobfinda.db"
 assert any(v.get("source")==d==v["target"] for v in a["volumes"])' "$data"
 health http://127.0.0.1:3001
-gitapp archive "$new" | docker build -t "jobfinda-release:$new" -
+gitapp archive "$new" | docker build -f deploy/Dockerfile -t "jobfinda-release:$new" -
 docker run --rm --network none --entrypoint node "jobfinda-release:$new" --test server/test/browser-review.test.js
 mkdir -p /root/jobfinda-backups
 backup=$(mktemp -d /root/jobfinda-backups/pr22-XXXXXXXX)
