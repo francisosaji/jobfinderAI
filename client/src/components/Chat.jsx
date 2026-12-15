@@ -129,7 +129,7 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
         if (typeof data.profile.step === 'number') setPromptIndex(Math.min(data.profile.step, PROMPTS.length));
       }
       const jobs = Array.isArray(data.jobs) ? data.jobs : [];
-      push('agent', data.reply || data.message || 'Got it.', jobs.length ? { jobs, summary: ['prepare_applications', 'job_details'].includes(data.intent), jobsPage: data.jobsPage || null } : null);
+      push('agent', data.reply || data.message || 'Got it.', jobs.length ? { jobs, prepared: data.intent === 'prepare_applications', summary: ['prepare_applications', 'job_details'].includes(data.intent), jobsPage: data.jobsPage || null } : null);
       if (data.intent === 'upload_resume' || /drop your resume|upload your resume/i.test(data.reply || '')) setShowUpload(true);
     } catch {
       push('agent', 'I could not reach the agent just now. Try that again in a moment.');
@@ -247,6 +247,14 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
                               Prepare draft
                             </button>
                             </>}
+                            {m.prepared && user && (
+                              <a className="btn btn-sm" href={'/dashboard/history?review=' + encodeURIComponent(job.id)}>
+                                Review application
+                              </a>
+                            )}
+                            {m.prepared && !(job.autoSubmitEnabled && job.canAutoSubmit) && (
+                              <span className="small">Auto-apply unavailable. Finish on the employer site.</span>
+                            )}
                             {job.url && (
                               <a className="btn btn-outline btn-sm" href={job.url} target="_blank" rel="noopener noreferrer">View posting</a>
                             )}
