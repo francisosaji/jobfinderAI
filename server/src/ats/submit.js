@@ -197,6 +197,49 @@ async function questionsFor(ats, packet, meta) {
   };
 }
 
+/**
+ * Real step telemetry for a browser submit result (Phase 2).
+ * Steps are recorded only for what actually happened — never from a
+ * timer. `clicked` is true only when the submit button was actually
+ * pressed; a result with no click is provably safe to retry, while a
+ * click with no receipt is not (needs_verification, never a retry).
+ */
+function telemetryFor(browserResult) {
+  const steps = [];
+  const result = browserResult || {};
+  const diag = result.diagnostics || {};
+  const fillFailed = Array.isArray(result.missed) && result.missed.length > 0;
+  const clicked = !!result.confirmed
+    || (diag.stage === 'confirmation' && diag.reason === 'not_confirmed')
+    || (typeof result.notice === 'string' && /clicked Submit but have not confirmed/i.test(result.notice));
+  const submitted = !!result.confirmed;
+  // Fill happened whenever the browser got as far as the form (i.e. it
+  // was not blocked before loading it). A live hold means the form was
+  // filled and handed to the user; a login wall / robots block / missing
+  // browser means it was never filled.
+  const fillAttempted = !result.browserUnavailable && !result.robotsBlocked && !result.loginWall;
+  steps.push({ key: 'fill', status: fillAttempted ? (fillFailed ? 'failed' : 'completed') : 'skipped' });
+  if (result.live) {
+    steps.push({ key: 'submit', status: 'skipped' });
+    steps.push({ key: 'confirm', status: 'skipped' });
+  } else if (submitted) {
+    steps.push({ key: 'submit', status: 'completed' });
+    steps.push({ key: 'confirm', status: 'completed' });
+  } else if (clicked) {
+    // The button was pressed but no receipt was seen: the submission
+    // may have happened. Never mark this confirmed, never retry blindly.
+    steps.push({ key: 'submit', status: 'completed' });
+    steps.push({ key: 'confirm', status: 'failed', reasonCode: 'not_confirmed' });
+  } else if (result.submitButtonMissing) {
+    steps.push({ key: 'submit', status: 'failed', reasonCode: 'submit_button_missing' });
+    steps.push({ key: 'confirm', status: 'skipped' });
+  } else {
+    steps.push({ key: 'submit', status: 'skipped' });
+    steps.push({ key: 'confirm', status: 'skipped' });
+  }
+  return { steps, clicked, confirmed: submitted };
+}
+
 function decideAtsOutcome({ atsType, enabled, browserResult, unknownRequired }) {
   if (unknownRequired && unknownRequired.length) {
     const first = unknownRequired[0];
@@ -352,7 +395,19 @@ async function resolveAtsSubmission({ userId, user, job, existing, applicationId
   if (!plan) return null;
   const manualQuestions = reviewFirst && plan.outcome.action === 'ask' && plan.ats.canAutoSubmit && autoSubmitEnabled();
   if (!manualQuestions && plan.outcome.action !== 'ready_to_submit') {
-    return { ...plan.outcome, packet: plan.packet };
+    return {
+      ...plan.outcome,
+      telemetry: {
+        steps: [
+          { key: 'map_fields', status: plan.mapped.unknownRequired.length ? 'failed' : 'completed' },
+          { key: 'fill', status: 'skipped' },
+          { key: 'submit', status: 'skipped' },
+          { key: 'confirm', status: 'skipped' },
+        ],
+        clicked: false, confirmed: false,
+      },
+      packet: plan.packet,
+    };
   }
   if (!user || user.credits < 5) {
     return {
@@ -406,6 +461,15 @@ async function resolveAtsSubmission({ userId, user, job, existing, applicationId
     const outcome = decideAtsOutcome({ atsType: plan.ats.atsType, enabled: true, unknownRequired });
     return {
       ...outcome,
+      telemetry: {
+        steps: [
+          { key: 'map_fields', status: 'failed', reasonCode: 'unmapped_required' },
+          { key: 'fill', status: 'skipped' },
+          { key: 'submit', status: 'skipped' },
+          { key: 'confirm', status: 'skipped' },
+        ],
+        clicked: false, confirmed: false,
+      },
       packet: { ...plan.packet, unknownQuestions: unknownRequired, atsDiagnostics: diagnostics },
     };
   }
@@ -415,11 +479,12 @@ async function resolveAtsSubmission({ userId, user, job, existing, applicationId
     browserResult,
     unknownRequired: [],
   });
-  return { ...outcome, packet: { ...plan.packet, atsDiagnostics: diagnostics } };
+  const telemetry = telemetryFor(browserResult);
+  return { ...outcome, telemetry, packet: { ...plan.packet, atsDiagnostics: diagnostics } };
 }
 
 module.exports = {
   autoSubmitEnabled, setBrowserSubmitter, readAts, isAtsJob, decideAtsOutcome,
-  attachAtsToPacket, resolveAtsSubmission, planApplication,
+  attachAtsToPacket, resolveAtsSubmission, planApplication, telemetryFor,
   makeAtsDiagnostics, diagnosticsFromBrowserResult,
 };

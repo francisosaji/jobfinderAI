@@ -14,7 +14,7 @@ test('history protects owned, live, claimed and submitted records and restores i
     db.prepare("INSERT INTO jobs(id,title,company,source,url) VALUES (?,'Role','Example','test',?)").run(id,id);
     db.prepare("INSERT INTO applications(id,job_id,user_id,status,created_at) VALUES (?,?,?,?,datetime('now','-8 days'))").run(id,id,id==='f'?'v':'u',status);
   }
-  db.exec("UPDATE applications SET failure_reason='Submission unconfirmed' WHERE id='e'; INSERT INTO submission_claims VALUES('u','g','today')");
+  db.exec("UPDATE applications SET failure_reason='Submission unconfirmed' WHERE id='e'; INSERT INTO submission_claims (user_id, job_id, started_at, expires_at) VALUES('u','g','today', datetime('now','+15 minutes'))");
   assert.equal(expireDrafts(db,'u'),2);
   assert.equal(archive(db,'u',['d'],false),1);
   assert.equal(expireDrafts(db,'u'),0);

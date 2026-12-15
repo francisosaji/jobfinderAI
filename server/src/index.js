@@ -25,6 +25,7 @@ const routes = require('./routes');
 const stripeMod = require('./stripe');
 const { runDueAutomations } = require('./automation');
 const { recoverInterruptedRuns } = require('./bulkApply');
+const { cleanupExpiredClaims } = require('./apply');
 const { emailDeliveryStatus } = require('./email');
 const { rateLimitKey } = require('./auth');
 
@@ -123,6 +124,11 @@ if (require.main === module) {
   setInterval(() => {
     runDueAutomations().catch((err) => console.error('automation checker failed:', err));
   }, 60 * 1000).unref();
+  // Submission claims expire after 15 minutes; sweep the stale ones
+  // every 5 minutes so a crashed submit never locks a user out.
+  setInterval(() => {
+    try { cleanupExpiredClaims(); } catch (err) { console.error('claims sweep failed:', err && err.message ? err.message : err); }
+  }, 5 * 60 * 1000).unref();
 }
 
 module.exports = app;

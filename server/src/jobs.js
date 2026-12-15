@@ -7,7 +7,8 @@
  * the interface. Production connectors need the applicant's own board
  * accounts and/or official APIs — boards do not allow third-party
  * credential-less submission, which is exactly why board postings return
- * `needs_account` at apply time (see apply.js).
+ * `needs_account` at apply time (see apply.js) — now needs_click with
+ * reason_code='board_login_required'.
  *
  * Out of the box the server scans the live public boards (LinkedIn guest
  * search, Dice, SimplyHired — see LIVE_PROVIDERS below) with no keys. If

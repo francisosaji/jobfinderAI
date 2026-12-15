@@ -413,6 +413,76 @@ const MIGRATIONS = [
       job_id TEXT NOT NULL, started_at TEXT NOT NULL
     );
   `],
+  // 0031 submission claims: one claim per (user, job) with a 15-minute
+  // expiry, so a crash can never block a user forever (Dec 15, 2026:
+  // PK was user_id only, no expiry, and recoverInterruptedRuns never
+  // cleared it — "Another submission is pending verification" forever).
+  [`0031_submission_claims_expiry`, `
+    CREATE TABLE submission_claims_v2 (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      job_id TEXT NOT NULL,
+      started_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, job_id)
+    );
+    INSERT INTO submission_claims_v2 (user_id, job_id, started_at, expires_at)
+      SELECT user_id, job_id, started_at,
+        COALESCE(datetime(started_at, '+15 minutes'), datetime('now', '+15 minutes'))
+      FROM submission_claims;
+    DROP TABLE submission_claims;
+    ALTER TABLE submission_claims_v2 RENAME TO submission_claims;
+    CREATE INDEX IF NOT EXISTS idx_submission_claims_expiry ON submission_claims(expires_at);
+  `],
+  // 0032 structured profile & resume parsing (Phase 1). Education and
+  // employment are typed rows with dates — the flat application_answers
+  // store could never hold them, so Greenhouse education/employment
+  // questions always paused a submission. Consents live in their own
+  // table so consent text can never land in a contact field again.
+  // Resumes gain a parsed structure + confidence + warnings.
+  [`0032_structured_profile`, `
+    CREATE TABLE IF NOT EXISTS education (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      school TEXT NOT NULL,
+      degree TEXT,
+      field TEXT,
+      start_date TEXT,
+      end_date TEXT,
+      current INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_education_user ON education(user_id);
+    CREATE TABLE IF NOT EXISTS employment (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      employer TEXT NOT NULL,
+      title TEXT,
+      location TEXT,
+      start_date TEXT,
+      end_date TEXT,
+      current INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_employment_user ON employment(user_id);
+    CREATE TABLE IF NOT EXISTS applicant_consents (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      consent_key TEXT NOT NULL,
+      granted INTEGER NOT NULL DEFAULT 0,
+      granted_at TEXT,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (user_id, consent_key)
+    );
+    ALTER TABLE resumes ADD COLUMN parsed_json TEXT;
+    ALTER TABLE resumes ADD COLUMN parse_confidence REAL;
+    ALTER TABLE resumes ADD COLUMN parse_warnings TEXT DEFAULT '[]';
+    ALTER TABLE profiles ADD COLUMN preferred_name TEXT;
+    ALTER TABLE profiles ADD COLUMN relocation_willing TEXT;
+    ALTER TABLE profiles ADD COLUMN work_authorization TEXT;
+    ALTER TABLE profiles ADD COLUMN sponsorship TEXT;
+    ALTER TABLE application_answers ADD COLUMN field_type TEXT;
+  `],
   ['history_archive_v1', `
     ALTER TABLE applications ADD COLUMN archived_at TEXT;
     ALTER TABLE applications ADD COLUMN history_activity TEXT;
@@ -422,6 +492,95 @@ const MIGRATIONS = [
     BEGIN
       UPDATE applications SET history_activity=datetime('now'), archived_at=NULL WHERE id=NEW.id;
     END;
+  `],
+  // 0033 Phase 2 — the §4.1 status machine + attempt audit trail.
+  // applications CHECK is rebuilt to the single machine:
+  // draft, in_review, needs_answers, needs_live, needs_click,
+  // needs_captcha, submitted, needs_verification, failed, cancelled.
+  // needs_account is retired: old rows become needs_click with
+  // reason_code='board_login_required'. The two Dec 15 Block rows are
+  // 'submitted' and are left untouched by this migration.
+  // New columns: confirmation_json, reason_code, attempt_count,
+  // last_attempt_at, ats_type, apply_url. Confirmation / ATS type /
+  // apply URL are lifted out of packet_json where present.
+  // bulk_run_items is rebuilt the same way (needs_account -> needs_click,
+  // plus needs_answers / needs_verification / needs_click statuses).
+  // New application_attempts table: one row per attempt.
+  [`0033_phase2_status_machine`, `
+    CREATE TABLE applications_p2 (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      job_id TEXT NOT NULL REFERENCES jobs(id),
+      status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','in_review','needs_answers','needs_live','needs_click','needs_captcha','submitted','needs_verification','failed','cancelled')),
+      origin TEXT NOT NULL DEFAULT 'manual' CHECK (origin IN ('manual','scheduled','bulk')),
+      credits_charged INTEGER NOT NULL DEFAULT 0,
+      packet_json TEXT, cover_letter TEXT, tailored_resume_id TEXT,
+      submitted_at TEXT, failure_reason TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      stage TEXT, archived_at TEXT, history_activity TEXT,
+      confirmation_json TEXT, reason_code TEXT,
+      attempt_count INTEGER NOT NULL DEFAULT 0, last_attempt_at TEXT,
+      ats_type TEXT, apply_url TEXT
+    );
+    INSERT INTO applications_p2 (id, user_id, job_id, status, origin, credits_charged, packet_json, cover_letter, tailored_resume_id, submitted_at, failure_reason, created_at, stage, archived_at, history_activity, confirmation_json, reason_code, attempt_count, last_attempt_at, ats_type, apply_url)
+      SELECT id, user_id, job_id,
+        CASE WHEN status='needs_account' THEN 'needs_click' ELSE status END,
+        origin, credits_charged, packet_json, cover_letter, tailored_resume_id, submitted_at, failure_reason, created_at, stage, archived_at, history_activity,
+        json_extract(packet_json, '$.confirmation'),
+        CASE WHEN status='needs_account' THEN 'board_login_required' ELSE NULL END,
+        0, NULL,
+        json_extract(packet_json, '$.atsType'),
+        json_extract(packet_json, '$.applyUrl')
+      FROM applications;
+    DROP TABLE applications;
+    ALTER TABLE applications_p2 RENAME TO applications;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_apps_user_job ON applications(user_id, job_id);
+    CREATE INDEX IF NOT EXISTS idx_apps_user ON applications(user_id);
+    CREATE TRIGGER application_history_touch AFTER UPDATE OF status,stage,packet_json,cover_letter,failure_reason ON applications
+    BEGIN
+      UPDATE applications SET history_activity=datetime('now'), archived_at=NULL WHERE id=NEW.id;
+    END;
+
+    CREATE TABLE bulk_run_items_p2 (
+      id TEXT PRIMARY KEY,
+      run_id TEXT NOT NULL REFERENCES bulk_runs(id) ON DELETE CASCADE,
+      job_id TEXT NOT NULL,
+      position INTEGER NOT NULL DEFAULT 0,
+      step TEXT NOT NULL DEFAULT '',
+      step_index INTEGER NOT NULL DEFAULT -1,
+      status TEXT NOT NULL DEFAULT 'queued'
+        CHECK (status IN ('queued','working','submitted','needs_click','needs_answers','needs_captcha','needs_live','needs_verification','failed','skipped')),
+      reason TEXT,
+      credits_charged INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    INSERT INTO bulk_run_items_p2 (id, run_id, job_id, position, step, step_index, status, reason, credits_charged, created_at, updated_at)
+      SELECT id, run_id, job_id, position, step, step_index,
+        CASE WHEN status='needs_account' THEN 'needs_click' ELSE status END,
+        reason, credits_charged, created_at, updated_at FROM bulk_run_items;
+    DROP TABLE bulk_run_items;
+    ALTER TABLE bulk_run_items_p2 RENAME TO bulk_run_items;
+    CREATE INDEX IF NOT EXISTS idx_bulk_items_run ON bulk_run_items(run_id);
+
+    CREATE TABLE IF NOT EXISTS application_attempts (
+      id TEXT PRIMARY KEY,
+      -- No FK on application_id: a submit attempt starts before the
+      -- application row is written (hold/submit inserts it afterwards).
+      application_id TEXT,
+      user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+      job_id TEXT,
+      kind TEXT NOT NULL DEFAULT 'submit',
+      stage TEXT, step TEXT, step_index INTEGER NOT NULL DEFAULT -1,
+      steps_json TEXT NOT NULL DEFAULT '[]',
+      outcome TEXT, reason_code TEXT,
+      diagnostics_json TEXT, confirmation_json TEXT,
+      credits_charged INTEGER NOT NULL DEFAULT 0,
+      started_at TEXT NOT NULL DEFAULT (datetime('now')),
+      ended_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_attempts_application ON application_attempts(application_id);
+    CREATE INDEX IF NOT EXISTS idx_attempts_user ON application_attempts(user_id);
   `],
 ];
 
@@ -443,7 +602,7 @@ function initDb() {
     } catch (err) {
       // Idempotent ALTERs throw "duplicate column name" on a DB that
       // already has the column; record them applied and continue.
-      const alterOk = new Set(['0011_application_stage', '0016_resume_label', '0017_bulk_run_phase', '0018_jobs_dedupe_key', '0020_email_verified_at', '0023_password_reset_token', '0025_email_ref_id']);
+      const alterOk = new Set(['0011_application_stage', '0016_resume_label', '0017_bulk_run_phase', '0018_jobs_dedupe_key', '0020_email_verified_at', '0023_password_reset_token', '0025_email_ref_id', '0032_structured_profile']);
       if (!alterOk.has(id)) throw err;
     }
     d.prepare('INSERT INTO migrations (id) VALUES (?)').run(id);

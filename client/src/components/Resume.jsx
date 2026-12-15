@@ -20,7 +20,26 @@ export default function Resume({ user }) {
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState('');
   const [previewId, setPreviewId] = useState(null);
+  const [parsing, setParsing] = useState(false);
   const fileRef = useRef(null);
+
+  const reparse = async () => {
+    if (!latest) return;
+    setParsing(true);
+    setNotice('');
+    setError('');
+    try {
+      const { resume } = await api.parseResume(latest.id);
+      const warnings = resume?.parseWarnings || [];
+      const edu = resume?.parsed?.education?.length || 0;
+      const jobs = resume?.parsed?.employment?.length || 0;
+      setNotice(warnings.includes('dates_unreadable')
+        ? `Resume read: ${edu} education and ${jobs} jobs found, but the dates could not be extracted from this file. Add them once in Settings → Education & employment.`
+        : `Resume read: ${edu} education and ${jobs} jobs found. Check them in Settings → Education & employment.`);
+      load();
+    } catch (err) { setError(err.message || 'Could not read this resume.'); }
+    finally { setParsing(false); }
+  };
 
   const load = () => {
     api.getResumes()
@@ -188,7 +207,13 @@ export default function Resume({ user }) {
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 16 }}>
               <button type="button" className="btn btn-outline btn-sm" disabled={!latest} title={latest ? '' : 'Upload a resume first'} onClick={() => download('pdf')}><DownloadIcon size={15} /> Download as PDF</button>
               <button type="button" className="btn btn-outline btn-sm" disabled={!latest} title={latest ? '' : 'Upload a resume first'} onClick={() => download('docx')}><DownloadIcon size={15} /> Download as Word (.docx)</button>
+              <button type="button" className="btn btn-outline btn-sm" disabled={!latest || parsing} title={latest ? 'Read education and employment history with dates' : 'Upload a resume first'} onClick={reparse}>{parsing ? 'Reading…' : 'Read education & jobs'}</button>
             </div>
+            {latest?.parseWarnings?.includes('dates_unreadable') && (
+              <p className="small" style={{ marginTop: 10 }}>
+                The dates in this resume could not be extracted — add them once in Settings → Education &amp; employment so the agent can fill employer forms.
+              </p>
+            )}
           </div>
 
           <div className="card">

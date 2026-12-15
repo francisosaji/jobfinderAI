@@ -6,6 +6,90 @@
  */
 const { getDb, nowIso } = require('../db');
 
+/**
+ * Phrases that belong to a consent/agreement answer, never to a contact
+ * field. Dec 15, 2026: "Yes - I consent to receiving text messages" was
+ * stored as the phone number and "I agree to these expectations" as the
+ * city, because consent replies were saved under whatever question was
+ * pending. Any value matching these phrases is quarantined, never
+ * auto-filled into an employer form, and surfaced as "needs correction".
+ */
+const CONSENT_TEXT = /(i\s+consent|consent\s+to|i\s+agree|agree\s+to|these\s+expectations|terms\s+and\s+conditions|opt[\s-]?in)/i;
+
+function isConsentText(value) {
+  return CONSENT_TEXT.test(String(value || '').trim());
+}
+
+/** E.164-ish: optional leading +, 7–15 digits, no letters, no consent text. */
+function isValidPhone(value) {
+  const v = String(value || '').trim();
+  if (!v || isConsentText(v) || /[a-z]/i.test(v)) return false;
+  const digits = v.replace(/[^\d]/g, '');
+  if (digits.length < 7 || digits.length > 15) return false;
+  return /^\+?[\d\s().-]+$/.test(v);
+}
+
+/** A location is free text with at least one letter — never consent text. */
+function isValidLocation(value) {
+  const v = String(value || '').trim();
+  if (!v || isConsentText(v) || !/[a-z]/i.test(v)) return false;
+  return true;
+}
+
+function isValidEmail(value) {
+  return /^[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(String(value || '').trim());
+}
+
+/** Returns a human reason when a stored answer is corrupt, else null. */
+function needsCorrection(key, value) {
+  if (key === 'phone' && !isValidPhone(value)) {
+    return isConsentText(value)
+      ? 'This holds a consent reply, not a phone number.'
+      : 'Enter a phone number with country code, e.g. +1 317 389 3134.';
+  }
+  if (key === 'location' && !isValidLocation(value)) {
+    return isConsentText(value)
+      ? 'This holds an agreement reply, not a city.'
+      : 'Enter a city and region, e.g. Indianapolis, IN.';
+  }
+  return null;
+}
+
+/** Stored phone/location rows that fail validation — quarantined, never used. */
+function quarantinedAnswers(userId) {
+  if (!userId) return [];
+  return listAnswers(userId)
+    .filter((row) => ['phone', 'location'].includes(row.key))
+    .map((row) => ({ ...row, reason: needsCorrection(row.key, row.answer) }))
+    .filter((row) => row.reason);
+}
+
+/**
+ * Keys the profile is allowed to store. Anything else must arrive as a
+ * scoped employer question (`q:<slug>`) or it is rejected — the Settings
+ * and Jobs forms used to accept any key, which is how consent text landed
+ * in the phone/location fields.
+ */
+const ANSWER_KEYS = new Set([
+  'first_name', 'last_name', 'full_name', 'preferred_name', 'email', 'phone',
+  'location', 'linkedin', 'website', 'resume', 'cover_letter',
+  'work_authorization', 'sponsorship', 'prior_employment', 'relocation',
+  'salary_expectation', 'notice_period', 'how_heard',
+  'eeo_gender', 'eeo_race', 'eeo_veteran', 'eeo_disability',
+]);
+
+function baseKey(key) {
+  const k = String(key || '').trim();
+  // Scoped keys are `job/<jobId>/<key>`; validate the key inside.
+  const scoped = k.match(/^job\/[^/]+\/(.+)$/);
+  return scoped ? scoped[1] : k;
+}
+
+function isAllowedKey(key) {
+  const k = baseKey(key);
+  return ANSWER_KEYS.has(k) || k.startsWith('q:');
+}
+
 function listAnswers(userId) {
   if (!userId) return [];
   return getDb().prepare(
@@ -37,13 +121,35 @@ function verificationOnly(key) {
 function validAnswer(key, value) {
   if (verificationOnly(key)) return false;
   if (!value || /^(how are my applications doing|what should i do next|find me fresh jobs|apply all jobs|tailor my resume|upload my resume)\??$/i.test(value.trim())) return false;
-  return !['sponsorship', 'work_authorization'].includes(key) || /^(yes|no)$/i.test(value.trim());
+  const k = baseKey(key);
+  if (!isAllowedKey(key)) return false;
+  // Typed validation: a consent reply or free text must never be stored
+  // as a phone number or a city again (Dec 15, 2026 corruption).
+  if (k === 'phone') return isValidPhone(value);
+  if (k === 'location') return isValidLocation(value);
+  if (k === 'email') return isValidEmail(value);
+  if (k === 'linkedin' || k === 'website') return !isConsentText(value) && /^(https?:\/\/)?[\w.-]+\.[a-z]{2,}(\/\S*)?$/i.test(value.trim());
+  return !['sponsorship', 'work_authorization'].includes(k) || /^(yes|no)$/i.test(value.trim());
+}
+
+/** Field-specific 400 message so the client can show it next to the field. */
+function validationError(key, value) {
+  const k = baseKey(key);
+  if (!isAllowedKey(key)) return { status: 400, field: k, message: `“${k}” is not a recognised application field.` };
+  const reason = needsCorrection(k, value);
+  if (reason) return { status: 400, field: k, message: reason };
+  if (k === 'email') return { status: 400, field: k, message: 'Enter a valid email address.' };
+  if (['sponsorship', 'work_authorization'].includes(k)) return { status: 400, field: k, message: 'Answer Yes or No.' };
+  return { status: 400, field: k, message: 'Please provide a valid screening answer.' };
 }
 
 function saveAnswer(userId, key, answer) {
   const k = String(key || '').trim().slice(0, 120);
   const v = String(answer || '').trim().slice(0, 4000);
-  if (!validAnswer(k, v)) throw Object.assign(new Error('Please provide a valid screening answer.'), { status: 400 });
+  if (!validAnswer(k, v)) {
+    const err = validationError(k, v);
+    throw Object.assign(new Error(err.message), { status: err.status, field: err.field });
+  }
   if (!userId || !k || !v) throw Object.assign(new Error('question and answer are required'), { status: 400 });
   getDb().prepare(`INSERT INTO application_answers (user_id, question_key, answer, updated_at)
     VALUES (?,?,?,?)
@@ -99,5 +205,7 @@ function takePendingAnswer(state, message) {
 
 module.exports = {
   scopedKey, listAnswers, answersMap, saveAnswer, saveAnswers, requireAnswers, isAnswerableQuestion,
-  takePendingAnswer, looksLikeNewRequest,
+  takePendingAnswer, looksLikeNewRequest, validAnswer,
+  isConsentText, isValidPhone, isValidLocation, isValidEmail, needsCorrection,
+  quarantinedAnswers, isAllowedKey, ANSWER_KEYS, validationError,
 };

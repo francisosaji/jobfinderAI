@@ -1054,7 +1054,20 @@ async function chatTurn({ userId = null, guestId = null, message }) {
   }
   const pendingQ = takePendingAnswer(state, message);
   if (pendingQ && userId) {
-    saveAnswer(userId, scopedKey(pendingQ.key, pendingQ.jobId), text.replace(/^answer:\s*/i, ''));
+    // The pending question's key is the only key chat may write, and
+    // the answer must pass the same validation as Settings (a consent
+    // reply must never be stored as a phone number or city again).
+    // A rejected answer does not crash the turn — ask for it again.
+    let saved = null;
+    try {
+      saved = saveAnswer(userId, scopedKey(pendingQ.key, pendingQ.jobId), text.replace(/^answer:\s*/i, ''));
+    } catch (err) {
+      const reply = (err && err.message) || 'I could not save that answer — please give it in the format the question asks for.';
+      pushHistory(state, message, reply);
+      saveState(profile.id, state);
+      return { reply, done: false, intent: 'ats_pending', jobs: [], profile: publicProfile(reloadProfile(profile.id)) };
+    }
+    void saved;
     const questions = state.pendingAts.questions;
     const next = (state.pendingAts.index || 0) + 1;
     let reply;
