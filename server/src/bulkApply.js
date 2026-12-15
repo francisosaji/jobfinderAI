@@ -15,13 +15,14 @@
  * Rules kept: 5 credits per confirmed submission only, never apply to
  * the same job twice, exactly one email per submitted job (all in
  * submitApplication). Board jobs (apply_type 'board') run through the
- * packet steps, then end as needs_account: packet prepared and saved,
- * Job History records "Needs account", NO credits charged, and the
- * item is flagged prominently so the user notices it needs their own
- * board login. Skipped/failed jobs show their reason live, no charge.
+ * packet steps, then end as needs_click with reason_code
+ * 'board_login_required': packet prepared and saved, NO credits charged,
+ * and the item is flagged prominently so the user notices it needs their
+ * own board login. Skipped/failed jobs show their reason live, no charge.
  *
- * The per-step pause is deliberate: the packet steps are otherwise
- * instant, and without it the steps would flash past too fast to see.
+ * Steps are real telemetry (Phase 2): prepareApplicationAsync records
+ * each stage as it actually completes, and the item's step/step_index
+ * mirrors the latest recorded step. There is no timed step loop.
  */
 const { getDb, uid, nowIso } = require('./db');
 const { STEPS, prepareApplicationAsync, submitApplication, getApplication } = require('./apply');
@@ -31,14 +32,14 @@ const { requireAnswers, isAnswerableQuestion, saveAnswers } = require('./ats/ans
 const { setPendingAts, clearPendingAts } = require('./agent');
 const live = require('./ats/live');
 
+const { listAttempts } = require('./attempts');
+
 const LIVE_STEPS = [...STEPS, 'Submitting application'];
-const STEP_DELAY_MS = process.env.BULK_STEP_DELAY_MS != null && process.env.BULK_STEP_DELAY_MS !== ''
-  ? Number(process.env.BULK_STEP_DELAY_MS)
-  : 650;
 const BOARD_LABELS = { linkedin: 'LinkedIn', indeed: 'Indeed', ziprecruiter: 'ZipRecruiter', glassdoor: 'Glassdoor', monster: 'Monster', simplyhired: 'SimplyHired', snagajob: 'Snagajob', careerbuilder: 'CareerBuilder', dice: 'Dice', usajobs: 'USAJOBS', company: 'Company pages' };
 const boardLabel = (s) => BOARD_LABELS[String(s || '').toLowerCase()] || String(s || 'the board');
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Item statuses that count as finished for the run header. */
+const DONE_ITEM_STATUSES = ['submitted', 'needs_click', 'needs_answers', 'needs_verification', 'failed', 'skipped'];
 const resumingApplications = new Set();
 
 function serializeRun(row) {
@@ -62,7 +63,7 @@ function publicQuestion(q) {
 }
 
 function questionsForItem(row) {
-  if (!row || row.status !== 'needs_account' || row.application_status !== 'in_review') return [];
+  if (!row || row.status !== 'needs_answers' || row.application_status !== 'needs_answers') return [];
   let packet = {};
   try { packet = JSON.parse(row.packet_json || '{}'); } catch { packet = {}; }
   return (packet.unknownQuestions || []).filter(isAnswerableQuestion).map(publicQuestion);
@@ -89,12 +90,13 @@ function serializeItem(row) {
     resumeId: packet.resumeId || null,
     liveKind: packet.liveKind || (row.status === 'needs_captcha' ? 'captcha' : null),
     applyUrl: packet.applyUrl || null,
-    // Phase 0: which gate stopped this item, and whether the employer
-    // actually confirmed it — the client shows these, not just a pill.
-    reasonCode: (packet.atsDiagnostics && packet.atsDiagnostics.reason) || null,
+    // Phase 2: the gate that stopped this item, from the application's
+    // machine-readable reason_code (never a substring of the reason).
+    reasonCode: row.application_reason_code || (packet.atsDiagnostics && packet.atsDiagnostics.reason) || null,
     diagnostics: packet.atsDiagnostics || null,
     confirmation: packet.confirmation || null,
     hasConfirmation: !!(packet.confirmation),
+    attempts: row.application_id ? listAttempts(row.application_id) : [],
     createdAt: row.created_at, updatedAt: row.updated_at,
   };
 }
@@ -106,7 +108,7 @@ function getRun(userId, runId) {
   const items = d.prepare(
     `SELECT i.*, j.title AS job_title, j.company AS job_company, j.source AS job_source,
             j.url AS job_url, j.apply_type AS job_apply_type, a.cover_letter,
-            a.id AS application_id, a.status AS application_status,
+            a.id AS application_id, a.status AS application_status, a.reason_code AS application_reason_code,
             a.failure_reason AS application_failure_reason, a.packet_json
      FROM bulk_run_items i
      LEFT JOIN jobs j ON j.id = i.job_id
@@ -133,7 +135,7 @@ function updateItem(itemId, patch) {
 
 function bumpRun(runId) {
   const d = getDb();
-  d.prepare(`UPDATE bulk_runs SET done = (SELECT COUNT(*) FROM bulk_run_items WHERE run_id=? AND status IN ('submitted','needs_account','failed','skipped')), updated_at=? WHERE id=?`)
+  d.prepare(`UPDATE bulk_runs SET done = (SELECT COUNT(*) FROM bulk_run_items WHERE run_id=? AND status IN ('submitted','needs_click','needs_answers','needs_verification','failed','skipped')), updated_at=? WHERE id=?`)
     .run(runId, nowIso(), runId);
 }
 
@@ -162,7 +164,7 @@ async function processBulkRun(runId, userId, { submit = false, reviewFirst = fal
   for (const item of items) {
     const runNow = d.prepare('SELECT phase FROM bulk_runs WHERE id=?').get(runId);
     if (runNow && runNow.phase === 'cancelled') return;
-    if (['submitted', 'needs_account', 'failed', 'skipped'].includes(item.status)) continue;
+    if (DONE_ITEM_STATUSES.includes(item.status)) continue;
     const job = d.prepare('SELECT * FROM jobs WHERE id=?').get(item.job_id);
     if (['needs_captcha', 'needs_live'].includes(item.status)) {
       const held = getApplication(userId, item.job_id);
@@ -189,14 +191,20 @@ async function processBulkRun(runId, userId, { submit = false, reviewFirst = fal
       bumpRun(runId);
       continue;
     }
+    if (existing && existing.status === 'needs_verification') {
+      updateItem(item.id, { status: 'needs_verification', step: 'Submitting application', step_index: STEPS.length, reason: 'Check with the employer before retrying — a click may already have submitted this application.' });
+      bumpRun(runId);
+      continue;
+    }
     try {
       if (!submit) {
+        // Real step telemetry: prepareApplicationAsync records each
+        // stage as it actually completes, and the item mirrors the
+        // latest recorded step. No timed loop — steps never check off
+        // before the work happens.
         updateItem(item.id, { status: 'working', step: LIVE_STEPS[0], step_index: 0, reason: '' });
-        for (let i = 0; i < STEPS.length; i++) {
-          updateItem(item.id, { step: STEPS[i], step_index: i, status: 'working' });
-          await sleep(STEP_DELAY_MS);
-        }
-        await prepareApplicationAsync(userId, item.job_id, 'bulk');
+        const prepared = await prepareApplicationAsync(userId, item.job_id, 'bulk');
+        void prepared;
         updateItem(item.id, {
           status: 'working', step: 'Review your application packet', step_index: STEPS.length - 1, reason: WAITING,
         });
@@ -206,7 +214,6 @@ async function processBulkRun(runId, userId, { submit = false, reviewFirst = fal
         await prepareApplicationAsync(userId, item.job_id, 'bulk');
       }
       updateItem(item.id, { step: reviewFirst ? 'Opening browser for review' : 'Submitting application', step_index: STEPS.length, status: 'working', reason: '' });
-      await sleep(STEP_DELAY_MS);
       if (d.prepare('SELECT phase FROM bulk_runs WHERE id=?').get(runId)?.phase === 'cancelled') return;
       const result = await submitApplication(userId, item.job_id, { reviewFirst });
       await finishLiveIfHeld(userId, item, job, result);
@@ -295,15 +302,31 @@ async function finishLiveIfHeld(userId, item, job, result) {
   if (runRow && (runRow.phase === 'cancelled' || runRow.status === 'done')) return finished;
   recordSubmitResult(userId, item, job, {
     needsClick: true,
+    needsVerification: !!(finished && finished.needsVerification),
     explanation: (finished && finished.reason) || result.explanation,
   });
   return finished;
 }
 
 function recordSubmitResult(userId, item, job, result) {
-  if (result.needsClick || result.needsAnswers || result.needsAccount) {
+  // One status per outcome — no collapsing distinct holds into one
+  // bucket, and never a substring of the reason. Board-login need is
+  // needs_click + reason_code='board_login_required' on the application.
+  if (result.needsAnswers) {
     updateItem(item.id, {
-      status: 'needs_account', step: 'Submitting application', step_index: STEPS.length,
+      status: 'needs_answers', step: 'Submitting application', step_index: STEPS.length,
+      credits_charged: 0,
+      reason: result.explanation || 'More answers are needed before this can be submitted. Nothing was sent, and no credits were charged.',
+    });
+  } else if (result.needsVerification) {
+    updateItem(item.id, {
+      status: 'needs_verification', step: 'Submitting application', step_index: STEPS.length,
+      credits_charged: 0,
+      reason: result.explanation || 'A click may have submitted this application, but no receipt was seen. Check with the employer before retrying — no credits were charged.',
+    });
+  } else if (result.needsClick || result.needsAccount) {
+    updateItem(item.id, {
+      status: 'needs_click', step: 'Submitting application', step_index: STEPS.length,
       credits_charged: 0,
       reason: result.explanation || `Your packet is ready. Open it on ${boardLabel(job.source)} and submit it yourself. Nothing was sent, and no credits were charged.`,
     });
@@ -343,12 +366,7 @@ async function runResume(userId, row, item) {
   const job = d.prepare('SELECT * FROM jobs WHERE id=?').get(row.job_id);
   try {
     if (item) {
-      for (let i = 0; i < STEPS.length; i++) {
-        updateItem(item.id, { step: STEPS[i], step_index: i, status: 'working', reason: '' });
-        await sleep(STEP_DELAY_MS);
-      }
       updateItem(item.id, { step: 'Submitting application', step_index: STEPS.length, status: 'working', reason: '' });
-      await sleep(STEP_DELAY_MS);
     }
     const result = await completeAnsweredApplication(userId, row);
     await finishLiveIfHeld(userId, item, job, result);
@@ -384,6 +402,7 @@ async function resumeFromAnswers(userId, applicationId, answers) {
   const row = d.prepare('SELECT * FROM applications WHERE id=? AND user_id=?').get(applicationId, userId);
   if (!row) throw Object.assign(new Error('application not found'), { status: 404 });
   if (row.status === 'submitted') throw Object.assign(new Error('already applied to this job'), { status: 409 });
+  if (row.status === 'needs_verification') throw Object.assign(new Error('Check with the employer first — a click may already have submitted this application.'), { status: 409 });
   if (resumingApplications.has(row.id)) {
     throw Object.assign(new Error('application is already resuming'), { status: 409 });
   }
@@ -424,14 +443,16 @@ function recoverInterruptedRuns() {
   // (index.js): a crash must never leave a user locked out of applying.
   try { require('./apply').cleanupExpiredClaims(); } catch { /* table may predate the migration */ }
   const reason = live.handoffReason('lost');
-  d.prepare(`UPDATE applications SET status='needs_click', failure_reason=? WHERE status IN ('needs_captcha','needs_live')`).run(reason);
+  // A live session that died mid-flight may already have clicked
+  // Submit: reconcile as needs_verification, never a silent retry.
+  d.prepare(`UPDATE applications SET status='needs_verification', reason_code='not_confirmed', failure_reason=? WHERE status IN ('needs_captcha','needs_live')`).run(reason);
   const runs = d.prepare(`SELECT * FROM bulk_runs WHERE status IN ('running','queued')`).all();
   for (const run of runs) {
     if (run.phase === 'awaiting_approval') continue;
-    d.prepare(`UPDATE bulk_run_items SET status='needs_account', reason=?, updated_at=? WHERE run_id=? AND status IN ('needs_captcha','needs_live')`).run(reason, nowIso(), run.id);
+    d.prepare(`UPDATE bulk_run_items SET status='needs_verification', reason=?, updated_at=? WHERE run_id=? AND status IN ('needs_captcha','needs_live')`).run(reason, nowIso(), run.id);
     d.prepare(`UPDATE bulk_run_items SET status='skipped', reason=?, updated_at=? WHERE run_id=? AND status IN ('working','queued')`).run('The server restarted before this step finished. Nothing was submitted and no credits were charged.', nowIso(), run.id);
     const charged = d.prepare(`SELECT COALESCE(SUM(credits_charged),0) AS c FROM bulk_run_items WHERE run_id=?`).get(run.id).c;
-    const done = d.prepare(`SELECT COUNT(*) AS n FROM bulk_run_items WHERE run_id=? AND status IN ('submitted','needs_account','failed','skipped')`).get(run.id).n;
+    const done = d.prepare(`SELECT COUNT(*) AS n FROM bulk_run_items WHERE run_id=? AND status IN ('submitted','needs_click','needs_answers','needs_verification','failed','skipped')`).get(run.id).n;
     d.prepare(`UPDATE bulk_runs SET status='done', phase='done', done=?, credits_charged=?, updated_at=? WHERE id=?`).run(done, charged, nowIso(), run.id);
   }
 }

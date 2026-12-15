@@ -10,7 +10,7 @@ const auth = require('./auth');
 const { asyncHandler } = require('./middleware');
 const { chatTurn, startChat, publicProfile, getProfileFor } = require('./agent');
 const { BOARDS, scanJobs, listJobs, serializeJob, getLastScanStatus, rankStoredJobs } = require('./jobs');
-const { prepareApplicationAsync, submitApplication, listJobHistory } = require('./apply');
+const { prepareApplicationAsync, submitApplication, listJobHistory, getApplicationDetail, verifyApplication } = require('./apply');
 const { listAnswers, saveAnswers, quarantinedAnswers } = require('./ats/answers');
 const { checkAutosubmitReady, getAutosubmitStatus } = require('./ats/readiness');
 const { listStructuredProfile, saveStructuredProfile } = require('./structuredProfile');
@@ -277,13 +277,36 @@ router.post('/applications/:jobId/prepare', auth.requireAuth, asyncHandler(async
 router.post('/applications/:jobId/submit', auth.requireAuth, asyncHandler(async (req, res) => {
   res.json(await submitApplication(req.user.id, req.params.jobId));
 }));
+// Single application with the full attempt audit trail (§4.7): full
+// atsDiagnostics, attempts[], unknownQuestions and packet.
+router.get('/applications/:id', auth.requireAuth, (req, res) => {
+  try {
+    res.json(getApplicationDetail(req.user.id, req.params.id, { isAdmin: ['admin', 'super_admin'].includes(req.user.role) }));
+  } catch (err) {
+    return res.status(err.status || 404).json({ error: err.message || 'application not found' });
+  }
+});
+// Reconcile a needs_verification row: the user checked with the employer.
+// received=true -> submitted (user-attested, no charge change);
+// received=false -> failed (safe to retry). Owner or admin only.
+router.post('/applications/:id/verify', auth.requireAuth, (req, res) => {
+  try {
+    res.json(verifyApplication(req.user.id, req.params.id, {
+      received: req.body?.received,
+      confirmationText: req.body?.confirmationText,
+      isAdmin: ['admin', 'super_admin'].includes(req.user.role),
+    }));
+  } catch (err) {
+    return res.status(err.status || 400).json({ error: err.message || 'Could not verify this application.' });
+  }
+});
 router.put('/applications/:id/letter', auth.requireAuth, (req, res) => {
   const letter = typeof req.body?.letter === 'string' ? req.body.letter.trim() : '';
   if (!letter || letter.length > 10000) return res.status(400).json({ error: 'Enter a letter of up to 10,000 characters.' });
   const db = getDb();
   const result = db.prepare(`UPDATE applications SET cover_letter=?,
     packet_json=json_set(COALESCE(packet_json,'{}'),'$.coverLetter',?,'$.coverLetterEdited',1)
-    WHERE id=? AND user_id=? AND status IN ('in_review','needs_click','needs_account')
+    WHERE id=? AND user_id=? AND status IN ('in_review','needs_click','needs_answers')
     AND NOT EXISTS (SELECT 1 FROM submission_claims c WHERE c.user_id=applications.user_id AND c.job_id=applications.job_id)`)
     .run(letter, letter, req.params.id, req.user.id);
   if (!result.changes) return res.status(409).json({ error: 'This draft is unavailable for editing. Refresh Job History.' });

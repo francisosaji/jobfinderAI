@@ -192,8 +192,8 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
           const items = data.items || [];
           const submitted = items.filter((i) => i.status === 'submitted').length;
           const needsAnswer = items.filter((i) => (i.questions || []).length).length;
-          const needsClick = items.filter((i) => i.status === 'needs_account' && /needs your click/i.test(i.reason || '')).length;
-          const needsLogin = items.filter((i) => i.status === 'needs_account' && !/needs your click/i.test(i.reason || '') && !(i.questions || []).length).length;
+          const needsClick = items.filter((i) => i.status === 'needs_click' && i.reasonCode !== 'board_login_required').length;
+          const needsLogin = items.filter((i) => i.status === 'needs_click' && i.reasonCode === 'board_login_required' && !(i.questions || []).length).length;
           const failed = items.filter((i) => i.status === 'failed').length;
           const skipped = items.filter((i) => i.status === 'skipped').length;
           setNotice(`${submitted} application(s) submitted${needsAnswer ? `, ${needsAnswer} need your answer` : ''}${needsClick ? `, ${needsClick} need your click` : ''}${needsLogin ? `, ${needsLogin} need your board login` : ''}${failed ? `, ${failed} failed` : ''}${skipped ? `, ${skipped} already applied` : ''}. ${data.run.creditsCharged || 0} credits used — one confirmation email per submitted job.`);
@@ -424,8 +424,8 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
   const selectedJobs = visible.filter((j) => selected.has(j.id));
   const needsAccount = selectedJobs.filter(j => !eligible(j) && (j.applyType || '') === 'board');
   const autoJobs = selectedJobs.filter(j => !needsAccount.includes(j));
-  const needsClickCount = runItems.filter((i) => i.status === 'needs_account' && /needs your click/i.test(i.reason || '')).length;
-  const selfSubmitCount = runItems.filter((i) => i.status === 'needs_account' && !/needs your click/i.test(i.reason || '') && !(i.questions || []).length).length;
+  const needsClickCount = runItems.filter((i) => i.status === 'needs_click' && i.reasonCode !== 'board_login_required').length;
+  const selfSubmitCount = runItems.filter((i) => i.status === 'needs_click' && i.reasonCode === 'board_login_required' && !(i.questions || []).length).length;
 
   return (
     <div>
@@ -626,7 +626,8 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
             {runItems.map((item) => {
               const job = item.job || jobs.find((j) => j.id === item.jobId) || {};
               const board = sourceLabel(job.source || item.job?.source);
-              const isNeedsLogin = item.status === 'needs_account';
+              const isNeedsLogin = item.status === 'needs_click' && item.reasonCode === 'board_login_required';
+              const isNeedsClick = item.status === 'needs_click' && item.reasonCode !== 'board_login_required';
               const isLiveForm = item.status === 'needs_captcha' || item.status === 'needs_live';
               const isAsking = (item.questions || []).length > 0;
               const awaitingItem = /approval/i.test(item.reason || '');
@@ -644,7 +645,9 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
                     {isDone && <span className="pill pill-green"><CheckIcon size={13} /> Submitted</span>}
                     {isAsking && <span className="pill pill-amber"><AlertIcon size={13} /> Needs your answer</span>}
                     {isLiveForm && <span className="pill pill-amber"><AlertIcon size={13} /> {item.status === 'needs_captcha' ? 'Solve the captcha' : 'Finish the form'}</span>}
-                    {isNeedsLogin && !isAsking && <span className="pill pill-amber"><AlertIcon size={13} /> {/needs your click/i.test(item.reason || '') ? 'Ready — needs your click' : 'Submit it yourself'}</span>}
+                    {isNeedsLogin && !isAsking && <span className="pill pill-amber"><AlertIcon size={13} /> Submit it yourself</span>}
+                    {isNeedsClick && !isAsking && <span className="pill pill-amber"><AlertIcon size={13} /> Ready — needs your click</span>}
+                    {item.status === 'needs_verification' && <span className="pill pill-amber"><AlertIcon size={13} /> Check with employer</span>}
                     {awaitingItem && <span className="pill pill-amber">Waiting for approval</span>}
                     {isCurrent && <span className="pill pill-blue">Preparing…</span>}
                     {item.status === 'queued' && <span className="pill">Waiting</span>}
@@ -653,7 +656,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
                   </div>
                   <ol className="live-steps">
                     {LIVE_STEPS.map((step, idx) => {
-                      const doneStep = isDone || (item.stepIndex ?? -1) > idx || ((isNeedsLogin || isLiveForm) && idx < LIVE_STEPS.length - 1);
+                      const doneStep = isDone || (item.stepIndex ?? -1) > idx || ((isNeedsLogin || isNeedsClick || isLiveForm) && idx < LIVE_STEPS.length - 1);
                       const activeStep = isCurrent && (item.stepIndex ?? -1) === idx;
                       return (
                         <li key={step} className={doneStep ? 'done' : activeStep ? 'active' : ''}>
@@ -695,17 +698,17 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
                       onDone={() => api.getBulkRun(run.id).then((data) => { setRun(data.run); setRunItems(data.items || []); }).catch(() => {})}
                     />
                   )}
-                  {(isNeedsLogin || awaitingItem) && !isLiveForm && item.coverLetter && (
+                  {(isNeedsLogin || isNeedsClick || awaitingItem) && !isLiveForm && item.coverLetter && (
                     <LetterEditor id={item.applicationId} letter={item.coverLetter} onDirty={setDirty} locked={approving || !!answering}
                       onSaved={coverLetter => setRunItems(old => old.map(i => i.applicationId === item.applicationId ? { ...i, coverLetter } : i))} />
                   )}
-                  {isNeedsLogin && !isAsking && /needs your click/i.test(item.reason || '') && (
+                  {isNeedsClick && !isAsking && (
                     <AnswerCopies fields={item.fields} resumeId={item.resumeId} reason={item.reason} />
                   )}
-                  {isNeedsLogin && !isAsking && (item.applyUrl || job.url) && (
+                  {(isNeedsLogin || isNeedsClick) && !isAsking && (item.applyUrl || job.url) && (
                     <div className="needs-login-actions">
                       <a className="btn btn-outline btn-sm" href={item.applyUrl || job.url} target="_blank" rel="noreferrer">
-                        {/needs your click/i.test(item.reason || '') ? 'Open application form' : 'Open posting and submit yourself'} <ExternalIcon size={14} />
+                        {isNeedsClick ? 'Open application form' : 'Open posting and submit yourself'} <ExternalIcon size={14} />
                       </a>
                     </div>
                   )}

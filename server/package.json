@@ -32,7 +32,7 @@
     "migrate": "node -e \"require('./src/db').initDb(); console.log('migrations applied')\"",
     "smoke": "node scripts/smoke.js",
     "start": "node src/index.js",
-    "test": "node scripts/check-src.js && node scripts/agent-intent.test.js && node scripts/search-expand.test.js && node --test test/ats.test.js test/ats-match.test.js test/ats-ashby.test.js test/ats-answers.test.js test/ats-live.test.js test/auto-apply-phase0.test.js test/auth-client.test.js && node --test ../client/src/lib/markdown.test.js && echo OK"
+    "test": "node scripts/check-src.js && node scripts/agent-intent.test.js && node scripts/search-expand.test.js && node --test test/ats.test.js test/ats-match.test.js test/ats-ashby.test.js test/ats-answers.test.js test/ats-live.test.js test/auto-apply-phase0.test.js test/auto-apply-phase2.test.js test/auth-client.test.js && node --test ../client/src/lib/markdown.test.js && echo OK"
   },
   "type": "commonjs",
   "version": "1.0.0"

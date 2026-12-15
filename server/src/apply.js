@@ -5,14 +5,20 @@
  * Writing your cover letter -> Filling in your application fields ->
  * Review your application packet -> submit.
  *
- * Submit rules:
+ * Submit rules (Phase 2 status machine, audit §4.1):
  * - company / ATS / email-apply postings: submitted automatically after review.
  * - board postings (LinkedIn, Indeed, ...): the applicant's own board account
- *   is required, so the result is `needs_account` with a clear explanation —
- *   never a fake submission.
+ *   is required, so the result is `needs_click` with
+ *   reason_code='board_login_required' — never a fake submission, and
+ *   `needs_account` is retired as a status.
+ * - `submitted` is entered only by confirmSubmitted(), only with an employer
+ *   confirmation. A click with no receipt is `needs_verification` (blocks
+ *   any retry, no charge); a failure before any click is `failed` (safe to
+ *   retry). `needs_verification` is resolved only by verifyApplication(),
+ *   where the user attests what the employer told them — never by a retry.
  * - Dedupe: never apply to the same job twice (UNIQUE(user_id, job_id)).
  * - Credits: 5 per application, deducted only on a confirmed submission;
- *   balance < 5 blocks applying. needs_account charges nothing.
+ *   balance < 5 blocks applying. needs_click / needs_verification charge nothing.
  * - Exactly one email per submitted job.
  */
 const { getDb, uid, nowIso, withTransaction } = require('./db');
@@ -21,6 +27,7 @@ const { sendEmail, notify, TEMPLATES, publicBase, formatWhen } = require('./emai
 const { assertEmailVerified } = require('./auth');
 const { serializeJob } = require('./jobs');
 const { isAtsJob, resolveAtsSubmission, attachAtsToPacket } = require('./ats/submit');
+const { startAttempt, recordStep, recordSteps, finishAttempt, recordAttempt, listAttempts } = require('./attempts');
 
 const SOURCE_LABELS = {
   linkedin: 'LinkedIn', indeed: 'Indeed', ziprecruiter: 'ZipRecruiter', glassdoor: 'Glassdoor',
@@ -95,7 +102,10 @@ function serializeApplication(row) {
   if (!row) return null;
   const packet = row.packet_json ? JSON.parse(row.packet_json) : null;
   const diagnostics = (packet && packet.atsDiagnostics) || null;
-  const confirmation = (packet && packet.confirmation) || null;
+  let storedConfirmation = null;
+  try { storedConfirmation = row.confirmation_json ? JSON.parse(row.confirmation_json) : null; } catch { storedConfirmation = null; }
+  const confirmation = storedConfirmation || (packet && packet.confirmation) || null;
+  const reasonCode = row.reason_code || (diagnostics && diagnostics.reason) || null;
   return {
     id: row.id, userId: row.user_id, jobId: row.job_id, status: row.status,
     stage: row.stage || null,
@@ -105,15 +115,38 @@ function serializeApplication(row) {
     coverLetter: row.cover_letter, submittedAt: row.submitted_at,
     failureReason: row.failure_reason, createdAt: row.created_at,
     resumeId: (packet && packet.resumeId) || row.tailored_resume_id || null,
-    // Phase 0: a held submit must say which gate stopped it, and a
-    // "submitted" row only counts as confirmed when it carries an
-    // employer confirmation. Clients read these, not the status alone.
-    reasonCode: (diagnostics && diagnostics.reason) || null,
+    // Phase 2: the single status machine (§4.1). reasonCode is the
+    // machine-readable gate; confirmation is the employer receipt.
+    // Clients read these, not failure_reason substrings.
+    reasonCode,
     diagnostics,
     confirmation,
     hasConfirmation: !!confirmation,
+    confirmationJson: confirmation,
+    attemptCount: row.attempt_count ?? 0,
+    lastAttemptAt: row.last_attempt_at || null,
+    atsType: row.ats_type || (packet && packet.atsType) || null,
+    applyUrl: row.apply_url || (packet && packet.applyUrl) || null,
+    unknownQuestions: (packet && packet.unknownQuestions) || [],
     packet,
   };
+}
+
+/** The statuses that may never be retried automatically. */
+const NO_RETRY_STATUSES = ['submitted', 'needs_verification'];
+
+/** Write the machine-readable columns alongside a status change. */
+function setApplicationStatus(d, appId, { status, reasonCode, atsType, applyUrl, confirmation, failureReason }) {
+  const sets = [];
+  const vals = [];
+  if (status !== undefined) { sets.push('status=?'); vals.push(status); }
+  if (reasonCode !== undefined) { sets.push('reason_code=?'); vals.push(reasonCode || null); }
+  if (atsType !== undefined) { sets.push('ats_type=?'); vals.push(atsType || null); }
+  if (applyUrl !== undefined) { sets.push('apply_url=?'); vals.push(applyUrl || null); }
+  if (confirmation !== undefined) { sets.push('confirmation_json=?'); vals.push(confirmation ? JSON.stringify(confirmation) : null); }
+  if (failureReason !== undefined) { sets.push('failure_reason=?'); vals.push(failureReason || null); }
+  if (!sets.length) return;
+  d.prepare(`UPDATE applications SET ${sets.join(', ')} WHERE id=?`).run(...vals, appId);
 }
 
 /** Delete expired submission claims. Called on boot and every 5 minutes. */
@@ -134,6 +167,7 @@ function prepareApplication(userId, jobId, origin = 'manual') {
   const existing = getApplication(userId, jobId);
   if (existing && ['needs_live','needs_captcha'].includes(existing.status)) throw Object.assign(new Error('Finish the open application in Job History.'), {status:409});
   if (existing && existing.status === 'submitted') throw Object.assign(new Error('already applied to this job'), { status: 409 });
+  if (existing && existing.status === 'needs_verification') throw Object.assign(new Error('Check with the employer first — a click may already have submitted this application. Use "Check with employer" in Job History.'), { status: 409 });
   const profile = d.prepare('SELECT * FROM profiles WHERE user_id=? ORDER BY updated_at DESC LIMIT 1').get(userId);
   const user = d.prepare('SELECT * FROM users WHERE id=?').get(userId);
   const resume = d.prepare('SELECT * FROM resumes WHERE user_id=? AND tailored_label IS NULL ORDER BY created_at DESC, rowid DESC LIMIT 1').get(userId);
@@ -149,7 +183,7 @@ function prepareApplication(userId, jobId, origin = 'manual') {
   packet.applicant.email = user?.email || null;
   let appId = existing ? existing.id : uid('app_');
   if (existing) {
-    d.prepare(`UPDATE applications SET status='in_review', failure_reason=NULL, packet_json=?, cover_letter=?, origin=? WHERE id=?`)
+    d.prepare(`UPDATE applications SET status='in_review', failure_reason=NULL, reason_code=NULL, packet_json=?, cover_letter=?, origin=? WHERE id=?`)
       .run(JSON.stringify(packet), packet.coverLetter, origin, appId);
   } else {
     d.prepare(`INSERT INTO applications (id, user_id, job_id, status, origin, packet_json, cover_letter)
@@ -158,16 +192,38 @@ function prepareApplication(userId, jobId, origin = 'manual') {
   return { application: serializeApplication(d.prepare('SELECT * FROM applications WHERE id=?').get(appId)), packet };
 }
 
-/** Prepare the packet, then attach ATS questions and mapped answers when the posting is on a company board. */
+/** Prepare the packet, then attach ATS questions and mapped answers when the posting is on a company board.
+ * Records real step telemetry: read/tailor/cover are completed by
+ * buildPacket (they actually ran); map_fields completes only when the
+ * questions loaded and mapped, fails on unmapped_required, and is
+ * skipped for non-ATS postings (there is no form to map). Nothing is
+ * recorded from a timer. */
 async function prepareApplicationAsync(userId, jobId, origin = 'manual') {
   const prepared = prepareApplication(userId, jobId, origin);
+  const attemptId = startAttempt({ userId, jobId, applicationId: prepared.application.id, kind: 'prepare' });
+  // buildPacket already ran these three stages synchronously.
+  recordStep(attemptId, { key: 'read_posting', status: 'completed' });
+  recordStep(attemptId, { key: 'tailor', status: 'completed' });
+  recordStep(attemptId, { key: 'cover_letter', status: 'completed' });
   const extra = await attachAtsToPacket(userId, prepared);
-  if (!extra) return prepared;
+  if (!extra) {
+    recordStep(attemptId, { key: 'map_fields', status: 'skipped' });
+    finishAttempt(attemptId, { outcome: 'prepared' });
+    return { ...prepared, attemptId, steps: listAttempts(prepared.application.id).at(-1)?.steps || [] };
+  }
+  const diag = extra.packet && extra.packet.atsDiagnostics;
+  const unmapped = (extra.unknownQuestions || []).length;
+  recordStep(attemptId, {
+    key: 'map_fields',
+    status: unmapped ? 'failed' : 'completed',
+    reasonCode: unmapped ? 'unmapped_required' : undefined,
+  });
+  finishAttempt(attemptId, { outcome: 'prepared', reasonCode: diag && diag.reason, diagnostics: diag });
   const d = getDb();
   d.prepare('UPDATE applications SET packet_json=?, cover_letter=? WHERE id=?')
     .run(JSON.stringify(extra.packet), extra.packet.coverLetter || prepared.packet.coverLetter, prepared.application.id);
   const application = serializeApplication(d.prepare('SELECT * FROM applications WHERE id=?').get(prepared.application.id));
-  return { application, packet: extra.packet, unknownQuestions: extra.unknownQuestions || [] };
+  return { application, packet: extra.packet, unknownQuestions: extra.unknownQuestions || [], attemptId, steps: listAttempts(application.id).at(-1)?.steps || [] };
 }
 
 /**
@@ -223,7 +279,8 @@ async function confirmSubmitted(user, job, existing, origin, applicationId) {
 
 /**
  * Submit after review. Returns the application record.
- * Board postings -> status 'needs_account', no charge, no submission email.
+ * Board postings -> status 'needs_click' with reason_code
+ * 'board_login_required', no charge, no submission email.
  * Company/ATS/email -> status 'submitted', 5 credits, exactly one email.
  * Unverified accounts are rejected before anything is submitted.
  */
@@ -248,6 +305,7 @@ async function sendApplication(userId, jobId, reviewFirst) {
   if (!job) throw Object.assign(new Error('job not found'), { status: 404 });
   const existing = getApplication(userId, jobId);
   if (existing && existing.status === 'submitted') throw Object.assign(new Error('already applied to this job'), { status: 409 });
+  if (existing && NO_RETRY_STATUSES.includes(existing.status) && existing.status !== 'submitted') throw Object.assign(new Error('Check with the employer first — a click may already have submitted this application. Use "Check with employer" in Job History.'), { status: 409 });
   if (existing && ['needs_live','needs_captcha'].includes(existing.status)) throw Object.assign(new Error('Finish the open application in Job History.'), {status:409});
   const user = d.prepare('SELECT * FROM users WHERE id=?').get(userId);
   if (!user) throw Object.assign(new Error('user not found'), { status: 404 });
@@ -262,37 +320,54 @@ async function sendApplication(userId, jobId, reviewFirst) {
   let atsConfirmation = null;
   let atsPacket = null;
   let applicationId = existing ? existing.id : null;
+  if (!applicationId) applicationId = uid('app_');
+  const attemptId = startAttempt({ userId, jobId, applicationId, kind: 'submit' });
+  const finish = (outcome, reasonCode, diagnostics, confirmation, creditsCharged) => {
+    finishAttempt(attemptId, { outcome, reasonCode, diagnostics, confirmation, creditsCharged });
+  };
   if (isAtsJob(job)) {
-    if (!applicationId) applicationId = uid('app_');
     const outcome = await resolveAtsSubmission({ userId, user, job, existing, applicationId, reviewFirst });
     if (outcome && outcome.action === 'blocked') {
+      finish('blocked', outcome.diagnostics && outcome.diagnostics.reason, outcome.diagnostics);
       throw Object.assign(new Error(outcome.reason), { status: 402 });
     }
     if (!outcome || outcome.action !== 'submitted') {
+      if (outcome && outcome.telemetry) recordSteps(attemptId, outcome.telemetry.steps);
       return holdAtsApplication(userId, job, existing, outcome || {
         action: 'needs_click',
         reason: 'Ready — needs your click. Nothing was submitted and no credits were charged.',
         packet: null,
-      }, applicationId);
+      }, applicationId, attemptId);
     }
+    if (outcome.telemetry) recordSteps(attemptId, outcome.telemetry.steps);
     atsConfirmation = outcome.confirmation || null;
     atsPacket = outcome.packet || null;
   }
 
   const userSubmits = !isAtsJob(job) && (job.apply_type === 'board' || raw.submitMode === 'user');
   if (userSubmits) {
-    const appId = existing ? existing.id : uid('app_');
+    // Use the applicationId the submit attempt was started with, so
+    // the attempt row links to this application row.
+    const appId = existing ? existing.id : applicationId;
     const boardName = ({ linkedin: 'LinkedIn', indeed: 'Indeed', ziprecruiter: 'ZipRecruiter', glassdoor: 'Glassdoor', monster: 'Monster', simplyhired: 'SimplyHired', snagajob: 'Snagajob', careerbuilder: 'CareerBuilder', dice: 'Dice', usajobs: 'USAJOBS' })[String(job.source || '').toLowerCase()] || job.source;
     const reason = raw.submitMode === 'user'
       ? `Your packet for ${job.title} at ${job.company} is ready. Jobfinda does not submit this posting for you — open it and apply there yourself. Nothing was sent, and no credits were charged.`
       : `This posting is on ${boardName}. ${boardName} does not allow an agent to apply for you, so Jobfinda prepared your packet and will not ask for your ${boardName} password. Open the posting and submit it yourself. Nothing was sent, and no credits were charged.`;
+    const diagnostics = { stage: 'submit', reason: 'board_login_required', counts: {} };
+    recordSteps(attemptId, [
+      { key: 'map_fields', status: 'completed' },
+      { key: 'fill', status: 'skipped' },
+      { key: 'submit', status: 'skipped' },
+      { key: 'confirm', status: 'skipped' },
+    ]);
     if (existing) {
-      d.prepare(`UPDATE applications SET status='needs_account', failure_reason=? WHERE id=?`).run(reason, appId);
+      d.prepare(`UPDATE applications SET status='needs_click', reason_code='board_login_required', failure_reason=? WHERE id=?`).run(reason, appId);
     } else {
-      d.prepare(`INSERT INTO applications (id, user_id, job_id, status, origin, failure_reason) VALUES (?,?,?,'needs_account','manual',?)`)
+      d.prepare(`INSERT INTO applications (id, user_id, job_id, status, origin, failure_reason, reason_code) VALUES (?,?,?,'needs_click','manual',?,'board_login_required')`)
         .run(appId, userId, jobId, reason);
     }
-    return { application: serializeApplication(d.prepare('SELECT * FROM applications WHERE id=?').get(appId)), needsAccount: true, explanation: reason, reasonCode: 'board_login_required', diagnostics: { stage: 'submit', reason: 'board_login_required', counts: {} } };
+    finish('needs_click', 'board_login_required', diagnostics);
+    return { application: serializeApplication(d.prepare('SELECT * FROM applications WHERE id=?').get(appId)), needsAccount: true, needsClick: true, explanation: reason, reasonCode: 'board_login_required', diagnostics };
   }
 
   // Company/email channel, or a Greenhouse/Lever/Ashby submit that already
@@ -301,11 +376,22 @@ async function sendApplication(userId, jobId, reviewFirst) {
   if (!isAtsJob(job)) {
     const sent = await module.exports.submitViaChannel(job, user, existing);
     if (!sent?.ok || !sent.confirmation) {
+      recordSteps(attemptId, [
+        { key: 'fill', status: 'skipped' },
+        { key: 'submit', status: 'skipped' },
+        { key: 'confirm', status: 'failed', reasonCode: 'not_confirmed' },
+      ]);
       return holdAtsApplication(userId, job, existing, {
         action: 'needs_click', reason: sent?.error || 'Ready — needs your click. No submission confirmation received.',
-      }, applicationId);
+        diagnostics: { stage: 'submit', reason: 'email_unconfirmed', counts: {} },
+      }, applicationId, attemptId);
     }
     atsConfirmation = sent.confirmation;
+    recordSteps(attemptId, [
+      { key: 'fill', status: 'completed' },
+      { key: 'submit', status: 'completed' },
+      { key: 'confirm', status: 'completed' },
+    ]);
   }
   const result = await confirmSubmitted(user, job, existing, existing ? existing.origin : 'manual', applicationId);
   if (atsConfirmation || atsPacket) {
@@ -315,31 +401,56 @@ async function sendApplication(userId, jobId, reviewFirst) {
     const merged = { ...stored, ...(atsPacket || {}) };
     if (atsConfirmation) merged.confirmation = { ...atsConfirmation, at: nowIso() };
     d.prepare('UPDATE applications SET packet_json=? WHERE id=?').run(JSON.stringify(merged), appId);
+    if (atsConfirmation) {
+      setApplicationStatus(d, appId, {
+        confirmation: { ...atsConfirmation, at: nowIso() },
+        atsType: atsPacket && atsPacket.atsType,
+        applyUrl: atsPacket && atsPacket.applyUrl,
+      });
+    }
     result.application = serializeApplication(d.prepare('SELECT * FROM applications WHERE id=?').get(appId));
   }
+  finish('submitted', 'confirmed', atsPacket && atsPacket.atsDiagnostics, atsConfirmation, COST_PER_APPLICATION);
   return result;
 }
 
 function holdStatus(outcome) {
-  if (outcome && outcome.action === 'ask') return 'in_review';
+  // Diagnostics may live on the outcome itself or inside
+  // outcome.packet.atsDiagnostics (where resolveAtsSubmission puts them).
+  const diag = (outcome && outcome.diagnostics)
+    || (outcome && outcome.packet && outcome.packet.atsDiagnostics) || {};
+  const reason = diag.reason || null;
+  if (outcome && outcome.action === 'ask') return 'needs_answers';
   if (outcome && outcome.action === 'needs_live') return outcome.liveKind === 'captcha' ? 'needs_captcha' : 'needs_live';
+  // A click may have happened but no receipt was seen: block any retry.
+  if (diag.stage === 'confirmation' && reason === 'not_confirmed') return 'needs_verification';
+  // Provably no click happened (submit button missing, or the submit
+  // itself errored): safe to retry.
+  if (['submit_button_missing', 'submit_failed', 'browser_error'].includes(reason)) return 'failed';
   return 'needs_click';
 }
 
-function holdAtsApplication(userId, job, existing, outcome, applicationId) {
+function holdAtsApplication(userId, job, existing, outcome, applicationId, attemptId) {
   const d = getDb();
   const status = holdStatus(outcome);
   const reason = outcome.reason || 'Ready — needs your click. Nothing was submitted and no credits were charged.';
   const packet = outcome.packet ? { ...outcome.packet } : null;
   if (packet && outcome.action === 'needs_live') packet.liveKind = outcome.liveKind || 'review';
   const appId = (existing && existing.id) || applicationId || uid('app_');
+  const diagnostics = outcome.diagnostics || (packet && packet.atsDiagnostics) || null;
+  const reasonCode = (diagnostics && diagnostics.reason) || null;
+  const atsType = (packet && packet.atsType) || null;
+  const applyUrl = (packet && packet.applyUrl) || null;
   if (existing) {
-    d.prepare(`UPDATE applications SET status=?, failure_reason=?, packet_json=COALESCE(?, packet_json), credits_charged=0 WHERE id=?`)
-      .run(status, reason, packet ? JSON.stringify(packet) : null, appId);
+    d.prepare(`UPDATE applications SET status=?, failure_reason=?, packet_json=COALESCE(?, packet_json), credits_charged=0, reason_code=?, ats_type=?, apply_url=? WHERE id=?`)
+      .run(status, reason, packet ? JSON.stringify(packet) : null, reasonCode, atsType, applyUrl, appId);
   } else {
-    d.prepare(`INSERT INTO applications (id, user_id, job_id, status, origin, failure_reason, packet_json, credits_charged)
-      VALUES (?,?,?,?, 'manual', ?, ?, 0)`)
-      .run(appId, userId, job.id, status, reason, packet ? JSON.stringify(packet) : null);
+    d.prepare(`INSERT INTO applications (id, user_id, job_id, status, origin, failure_reason, packet_json, credits_charged, reason_code, ats_type, apply_url)
+      VALUES (?,?,?,?, 'manual', ?, ?, 0, ?, ?, ?)`)
+      .run(appId, userId, job.id, status, reason, packet ? JSON.stringify(packet) : null, reasonCode, atsType, applyUrl);
+  }
+  if (attemptId) {
+    finishAttempt(attemptId, { outcome: status, reasonCode, diagnostics, creditsCharged: 0 });
   }
   return {
     application: serializeApplication(d.prepare('SELECT * FROM applications WHERE id=?').get(appId)),
@@ -348,12 +459,10 @@ function holdAtsApplication(userId, job, existing, outcome, applicationId) {
     needsLive: status === 'needs_captcha' || status === 'needs_live',
     needsCaptcha: status === 'needs_captcha',
     needsAnswers: outcome.action === 'ask',
+    needsVerification: status === 'needs_verification',
     explanation: reason,
-    // Phase 0: surface the gate that stopped the submit so the client
-    // can show it instead of silently reloading History.
-    reasonCode: (outcome.diagnostics && outcome.diagnostics.reason)
-      || (packet && packet.atsDiagnostics && packet.atsDiagnostics.reason) || null,
-    diagnostics: outcome.diagnostics || (packet && packet.atsDiagnostics) || null,
+    reasonCode,
+    diagnostics,
     questions: outcome.questions || [],
   };
 }
@@ -383,11 +492,29 @@ async function settleLiveSession(session, result) {
       at: nowIso(),
     };
     d.prepare('UPDATE applications SET packet_json=? WHERE id=?').run(JSON.stringify(stored), row.id);
+    setApplicationStatus(d, row.id, { confirmation: stored.confirmation });
+    recordAttempt({
+      userId: session.userId, jobId: row.job_id, applicationId: row.id, kind: 'live',
+      outcome: 'submitted', reasonCode: 'confirmed',
+      confirmation: stored.confirmation, creditsCharged: COST_PER_APPLICATION,
+    });
     return { confirmed: true, confirmationText: result.confirmationText };
   }
   const reason = (result && result.reason) || 'Ready — needs your click. Nothing was submitted and no credits were charged. Your answers are below; the company site can\'t receive them automatically.';
-  d.prepare(`UPDATE applications SET status='needs_click', failure_reason=? WHERE id=? AND status IN ('needs_captcha','needs_live','in_review','needs_click')`).run(reason, row.id);
-  return { confirmed: false, reason };
+  // The live confirm path returns the pending notice when the submit
+  // button was clicked but no receipt appeared: the submission may
+  // have happened, so this becomes needs_verification (no retry, no
+  // charge) instead of a plain needs_click.
+  const mayHaveClicked = /clicked Submit but have not confirmed|Check for an existing receipt/i.test(reason);
+  const status = mayHaveClicked ? 'needs_verification' : 'needs_click';
+  const reasonCode = mayHaveClicked ? 'not_confirmed' : null;
+  d.prepare(`UPDATE applications SET status=?, failure_reason=?, reason_code=? WHERE id=? AND status IN ('needs_captcha','needs_live','in_review','needs_click','needs_verification')`).run(status, reason, reasonCode, row.id);
+  recordAttempt({
+    userId: session.userId, jobId: row.job_id, applicationId: row.id, kind: 'live',
+    outcome: status, reasonCode,
+    diagnostics: { stage: 'confirmation', reason: reasonCode || 'live_closed', counts: {} },
+  });
+  return { confirmed: false, reason, needsVerification: mayHaveClicked };
 }
 
 // Only send to explicitly approved employer addresses, never arbitrary scraped mailboxes.
@@ -444,11 +571,12 @@ async function submitViaBoardLogin(job, login) {
 }
 
 /**
- * Retry a needs-account job with the user's saved board login.
+ * Retry a board job with the user's saved board login.
  * Runs the packet preparation, then attempts the board submission.
  * On success (adapter confirms) it records submitted + 5 credits + one
  * email, exactly like a company submission. On failure it leaves the
- * application as needs_account with a clear reason — never submitted.
+ * application as needs_click with reason_code='board_login_required' —
+ * never submitted, and needs_account is retired as a status.
  */
 async function submitWithBoardLogin(userId, jobId) {
   const { getBoardLogin } = require('./boardLogins');
@@ -458,6 +586,7 @@ async function submitWithBoardLogin(userId, jobId) {
   if (job.apply_type !== 'board') return submitApplication(userId, jobId);
   const existingBefore = getApplication(userId, jobId);
   if (existingBefore && existingBefore.status === 'submitted') throw Object.assign(new Error('already applied to this job'), { status: 409 });
+  if (existingBefore && existingBefore.status === 'needs_verification') throw Object.assign(new Error('Check with the employer first — a click may already have submitted this application.'), { status: 409 });
   assertEmailVerified(userId, 'apply');
   const login = getBoardLogin(userId, job.source);
   if (!login) throw Object.assign(new Error(`Add your ${job.source} login first, then retry.`), { status: 400 });
@@ -469,13 +598,90 @@ async function submitWithBoardLogin(userId, jobId) {
     return confirmSubmitted(user, job, existing, 'manual');
   }
   const reason = attempt.error;
+  const appId = existing ? existing.id : uid('app_');
   if (existing) {
-    d.prepare(`UPDATE applications SET status='needs_account', failure_reason=? WHERE id=?`).run(reason, existing.id);
+    d.prepare(`UPDATE applications SET status='needs_click', reason_code='board_login_required', failure_reason=? WHERE id=?`).run(reason, existing.id);
   } else {
-    d.prepare(`INSERT INTO applications (id, user_id, job_id, status, origin, failure_reason) VALUES (?,?,?,'needs_account','manual',?)`)
-      .run(uid('app_'), userId, jobId, reason);
+    d.prepare(`INSERT INTO applications (id, user_id, job_id, status, origin, failure_reason, reason_code) VALUES (?,?,?,'needs_click','manual',?,'board_login_required')`)
+      .run(appId, userId, jobId, reason);
   }
-  return { application: serializeApplication(d.prepare('SELECT * FROM applications WHERE user_id=? AND job_id=?').get(userId, jobId)), needsAccount: true, needsInteractive: !!attempt.needsInteractive, explanation: reason, loginSaved: true };
+  recordAttempt({
+    userId, jobId, applicationId: appId, kind: 'board_login',
+    outcome: 'needs_click', reasonCode: 'board_login_required',
+    diagnostics: { stage: 'submit', reason: 'board_login_required', counts: {} },
+  });
+  return { application: serializeApplication(d.prepare('SELECT * FROM applications WHERE user_id=? AND job_id=?').get(userId, jobId)), needsAccount: true, needsClick: true, needsInteractive: !!attempt.needsInteractive, explanation: reason, reasonCode: 'board_login_required', loginSaved: true };
+}
+
+/**
+ * POST /applications/:id/verify — reconcile a needs_verification row.
+ * The user checked with the employer and reports what they found.
+ *
+ * received=true  -> submitted, with a user-attested confirmation
+ *                   (text + at + attestedBy). NO charge change: credits
+ *                   were never deducted for this attempt, and
+ *                   confirmSubmitted() / deductCredits() is NOT called.
+ *                   No application_submitted email is sent either.
+ * received=false -> failed (provably not received; safe to retry).
+ *
+ * Only the owning user (or an admin) may call it, and only from
+ * needs_verification. Every other status is a 409.
+ */
+function verifyApplication(userId, applicationId, { received, confirmationText, isAdmin = false } = {}) {
+  const d = getDb();
+  const row = d.prepare('SELECT * FROM applications WHERE id=?').get(applicationId);
+  if (!row) throw Object.assign(new Error('application not found'), { status: 404 });
+  if (row.user_id !== userId && !isAdmin) throw Object.assign(new Error('forbidden'), { status: 403 });
+  if (typeof received !== 'boolean') throw Object.assign(new Error('received must be true or false'), { status: 400 });
+  if (row.status !== 'needs_verification') {
+    throw Object.assign(new Error('Only an application awaiting verification can be verified.'), { status: 409 });
+  }
+  const at = nowIso();
+  if (received) {
+    const confirmation = {
+      text: (typeof confirmationText === 'string' && confirmationText.trim())
+        ? confirmationText.trim().slice(0, 500)
+        : 'Confirmed by the applicant with the employer',
+      at, attestedBy: 'user',
+    };
+    let stored = {};
+    try { stored = JSON.parse(row.packet_json || '{}'); } catch { stored = {}; }
+    stored.confirmation = confirmation;
+    d.prepare(`UPDATE applications SET status='submitted', submitted_at=?, packet_json=?, confirmation_json=?, failure_reason=NULL WHERE id=?`)
+      .run(at, JSON.stringify(stored), JSON.stringify(confirmation), applicationId);
+    recordAttempt({
+      userId: row.user_id, jobId: row.job_id, applicationId, kind: 'verify',
+      outcome: 'submitted', reasonCode: 'user_attested', confirmation, creditsCharged: 0,
+    });
+  } else {
+    const reason = 'Checked with the employer — the application was not received. Safe to retry.';
+    d.prepare(`UPDATE applications SET status='failed', failure_reason=?, reason_code='not_confirmed' WHERE id=?`)
+      .run(reason, applicationId);
+    recordAttempt({
+      userId: row.user_id, jobId: row.job_id, applicationId, kind: 'verify',
+      outcome: 'failed', reasonCode: 'not_confirmed',
+      diagnostics: { stage: 'confirmation', reason: 'not_confirmed', counts: {} },
+    });
+  }
+  return { application: serializeApplication(d.prepare('SELECT * FROM applications WHERE id=?').get(applicationId)) };
+}
+
+/** Single application with its full attempt audit trail (audit §4.7). */
+function getApplicationDetail(userId, applicationId, { isAdmin = false } = {}) {
+  const d = getDb();
+  const row = d.prepare('SELECT * FROM applications WHERE id=?').get(applicationId);
+  if (!row) throw Object.assign(new Error('application not found'), { status: 404 });
+  if (row.user_id !== userId && !isAdmin) throw Object.assign(new Error('forbidden'), { status: 403 });
+  const application = serializeApplication(row);
+  const job = d.prepare('SELECT * FROM jobs WHERE id=?').get(row.job_id);
+  return {
+    application,
+    attempts: listAttempts(applicationId),
+    unknownQuestions: application.unknownQuestions,
+    atsDiagnostics: application.diagnostics,
+    packet: application.packet,
+    job: job ? serializeJob(job) : null,
+  };
 }
 
 function historyReview(row, job) {
@@ -488,12 +694,12 @@ function listJobHistory(userId, { limit = 50, offset = 0 } = {}) {
     `SELECT a.*, j.title AS job_title, j.company AS job_company, j.source AS job_source, j.url AS job_url, j.raw_json AS job_raw
      FROM applications a JOIN jobs j ON j.id = a.job_id
      WHERE a.user_id=? ORDER BY a.created_at DESC, a.id DESC LIMIT ? OFFSET ?`).all(userId, limit, offset);
-  return rows.map((r) => ({ ...serializeApplication(r), reviewState: historyReview(r, {source:r.job_source,raw_json:r.job_raw}), job: { title: r.job_title, company: r.job_company, source: r.job_source, url: r.job_url } }));
+  return rows.map((r) => ({ ...serializeApplication(r), attempts: listAttempts(r.id), reviewState: historyReview(r, {source:r.job_source,raw_json:r.job_raw}), job: { title: r.job_title, company: r.job_company, source: r.job_source, url: r.job_url } }));
 }
 
 const liveSessions = require('./ats/live');
 liveSessions.setSettleHook(settleLiveSession);
 
-module.exports = { historyReview, STEPS, buildCoverLetter, buildPacket, prepareApplication, prepareApplicationAsync, submitApplication, submitWithBoardLogin, submitViaBoardLogin, getApplication, listJobHistory, serializeApplication, submitViaChannel, settleLiveSession, cleanupExpiredClaims };
+module.exports = { historyReview, STEPS, buildCoverLetter, buildPacket, prepareApplication, prepareApplicationAsync, submitApplication, submitWithBoardLogin, submitViaBoardLogin, getApplication, getApplicationDetail, verifyApplication, listJobHistory, serializeApplication, submitViaChannel, settleLiveSession, cleanupExpiredClaims, NO_RETRY_STATUSES };
 
 

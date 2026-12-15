@@ -9,7 +9,11 @@ import './history.css';
 
 const groups = ['Submitted','Ready to submit','Action required','Pending confirmation','Archived'];
 const live = a => ['needs_live','needs_captcha'].includes(a.status);
-const pending = a => a.reviewState === 'verify' || a.awaitingReceipt || /unconfirmed|check for a receipt/i.test(a.failureReason || '');
+// Pending confirmation = needs_verification (a click may have happened,
+// no receipt seen) or the server's reviewState='verify'. Decided by the
+// single status machine + reason_code — never by matching text in
+// failure_reason.
+const pending = a => a.status === 'needs_verification' || a.reviewState === 'verify' || a.awaitingReceipt;
 const supported = a => a.packet?.job?.autoSubmitEnabled && a.packet?.job?.canAutoSubmit;
 function group(a) {
   if (a.status === 'submitted') return groups[0];
@@ -24,8 +28,9 @@ const STAGES = ['Ready', 'Applied', 'Interviewing', 'Offer', 'Rejected'];
 
 function statusLabel(a) {
   if (a.status === 'submitted') return 'Applied';
-  if (a.status === 'needs_account') return 'Needs your account';
-  if (a.status === 'needs_click') return 'Ready — needs your click';
+  if (a.status === 'needs_verification') return 'Check with employer';
+  if (a.status === 'needs_answers') return 'Needs your answer';
+  if (a.status === 'needs_click') return a.reasonCode === 'board_login_required' ? 'Needs your board account' : 'Ready — needs your click';
   if (a.status === 'needs_captcha') return 'Solve the captcha';
   if (a.status === 'needs_live') return 'Finish in JobFinda';
   if (a.status === 'in_review') return 'Ready';
@@ -42,7 +47,9 @@ function nextStep(a) {
   if (live(a)) return 'Resume form';
   if (stageOf(a) !== 'Ready') return 'Check status';
   if (a.reviewState === 'reopen') return 'Reopen for review';
-  if (a.status === 'needs_account') return 'Job board';
+  if (a.status === 'needs_verification') return 'Check with employer';
+  if (a.status === 'needs_click' && a.reasonCode === 'board_login_required') return 'Job board';
+  if (a.status === 'needs_answers') return 'Answer questions';
   if (['failed','cancelled'].includes(a.status)) return 'Retry preparation';
   if (a.status === 'in_review' && a.packet?.unknownQuestions?.some(q=>q?.key && q.type!=='file' && q.key!=='resume')) return 'Answer questions';
   if (a.status === 'needs_click') return 'Check with employer';
@@ -179,6 +186,10 @@ export default function Applications({ refreshUser, onHistoryChange }) {
         announce('Form reopened — finish it below, then choose Continue to submit.');
       } else if (result?.needsAnswers) {
         announce('More answers are needed — see the questions below.');
+      } else if (result?.needsVerification || result?.application?.status === 'needs_verification') {
+        announce('A click may have submitted this application, but no receipt was seen. Check with the employer before trying again — it is in Pending confirmation.');
+      } else if (result?.application?.status === 'submitted' && result.application.hasConfirmation) {
+        announce(`Submitted — ${result.application.confirmation?.text || 'the employer confirmed receipt'}. 5 credits charged.`);
       } else if (result?.explanation) {
         setError(`${result.reasonCode ? `[${result.reasonCode}] ` : ''}${result.explanation}`);
       }
@@ -186,6 +197,33 @@ export default function Applications({ refreshUser, onHistoryChange }) {
     } catch (err) { setError(err.message); }
     finally { setAnswering(''); }
   };
+
+  // Verify a needs_verification row: the user checked with the employer.
+  // received=true -> submitted (user-attested, no extra charge);
+  // received=false -> failed (safe to retry).
+  const verify = async (app, received) => {
+    setAnswering(app.id);
+    setError('');
+    try {
+      const result = await api.verifyApplication(app.id, { received });
+      announce(received
+        ? 'Marked as submitted from your confirmation with the employer. No extra credits were charged.'
+        : 'Marked as not received — this application can be retried safely.');
+      await load(app.id);
+      void result;
+    } catch (err) { setError(err.message || 'Could not verify this application.'); }
+    finally { setAnswering(''); }
+  };
+
+  // Full attempt audit trail for the expanded row (steps actually
+  // completed, per attempt) — fetched on demand from GET /applications/:id.
+  const [detail, setDetail] = useState(null);
+  useEffect(() => {
+    if (!expanded) { setDetail(null); return; }
+    let cancelled = false;
+    api.getApplication(expanded).then((d) => { if (!cancelled) setDetail(d); }).catch(() => { if (!cancelled) setDetail(null); });
+    return () => { cancelled = true; };
+  }, [expanded]);
 
   const submitAnswers = async (app, answers) => {
     setAnswering(app.id);
@@ -284,15 +322,46 @@ export default function Applications({ refreshUser, onHistoryChange }) {
                 {['Job board','Check with employer','Review form'].includes(nextStep(a)) && (a.packet?.applyUrl || a.job?.url) &&
                   <a className="btn btn-outline btn-sm" href={a.packet?.applyUrl || a.job.url} target="_blank" rel="noreferrer">Open posting <ExternalIcon size={14}/></a>}
               </div>}
+              {a.status === 'needs_verification' && (
+                <div style={{background:'#fff7ed',padding:14,borderRadius:12,marginBottom:12}}>
+                  <strong>Check with the employer</strong>
+                  <p style={{margin:'6px 0 10px'}}>A click may have submitted this application, but no receipt was seen. Do not retry it until you have checked with the employer — it may already be in. No credits were charged.</p>
+                  <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+                    <button type="button" className="btn btn-sm" disabled={!!answering} onClick={()=>verify(a, true)}>
+                      {answering===a.id?'Saving…':'Employer received it'}
+                    </button>
+                    <button type="button" className="btn btn-outline btn-sm" disabled={!!answering} onClick={()=>verify(a, false)}>
+                      Not received
+                    </button>
+                  </div>
+                </div>
+              )}
               {!done && a.failureReason && <details><summary>Why did this stop?</summary><p>{a.failureReason}</p>
                 {a.diagnostics?.reason && <p className="small muted">Stopped at: {a.diagnostics.stage || 'submit'} — {a.diagnostics.reason}{a.diagnostics.error ? ` — ${a.diagnostics.error}` : ''}</p>}
               </details>}
+              {a.reasonCode && !done && <p className="small muted">Reason: {a.reasonCode}</p>}
+              {detail && detail.application?.id === a.id && (detail.attempts || []).length > 0 && (
+                <details><summary>Attempt history ({detail.attempts.length})</summary>
+                  {detail.attempts.map((att) => (
+                    <div key={att.id} className="small" style={{margin:'8px 0'}}>
+                      <strong>{att.kind}</strong> · {att.outcome || att.stage || 'in progress'}
+                      {att.reasonCode ? ` · ${att.reasonCode}` : ''}
+                      {att.creditsCharged ? ` · ${att.creditsCharged} credits` : ''}
+                      <ol style={{margin:'4px 0 0',paddingLeft:18}}>
+                        {(att.steps || []).map((s) => (
+                          <li key={s.key}>{s.label} — {s.status}{s.reasonCode ? ` (${s.reasonCode})` : ''}</li>
+                        ))}
+                      </ol>
+                    </div>
+                  ))}
+                </details>
+              )}
               {done && a.confirmation?.text && <p className="small">Employer confirmation: {a.confirmation.text}{a.confirmation.at ? ` · ${new Date(a.confirmation.at).toLocaleString()}` : ''}</p>}
               {done && !a.hasConfirmation && <p className="small">No employer confirmation was recorded for this application — check with the employer before applying again.</p>}
               {pending(a) && <p>Check for an employer receipt. Avoid sending the application twice.</p>}
               {!archived && !held && ['failed','cancelled'].includes(a.status) && <button className="btn btn-sm" disabled={!!answering} onClick={()=>retry(a)}>Retry preparation only</button>}
               {!archived && !held && <>
-                {a.coverLetter && ['in_review','needs_account','needs_click'].includes(a.status) && (
+                {a.coverLetter && ['in_review','needs_answers','needs_click'].includes(a.status) && (
                   <LetterEditor id={a.id} letter={a.coverLetter} onDirty={setDirty} locked={!!answering}
                     onSaved={coverLetter => setHistory(old => old.map(h => h.id === a.id ? { ...h, coverLetter } : h))} />
                 )}
@@ -314,7 +383,7 @@ export default function Applications({ refreshUser, onHistoryChange }) {
                     onDone={() => load(a.id)}
                   />
                 )}
-                {['needs_click','needs_account'].includes(a.status) && (
+                {['needs_click'].includes(a.status) && (
                   <AnswerCopies fields={a.packet?.fields} resumeId={a.resumeId || a.packet?.resumeId} reason={pending(a) ? 'Verify the employer receipt before proceeding.' : undefined} />
                 )}
                 {!held && questions.length > 0 && (
@@ -339,7 +408,7 @@ export default function Applications({ refreshUser, onHistoryChange }) {
                 </select>
               </div>
             </>}
-            {a.coverLetter && (archived || held || !['in_review','needs_account','needs_click'].includes(a.status)) && (
+            {a.coverLetter && (archived || held || !['in_review','needs_answers','needs_click'].includes(a.status)) && (
               <div style={{ marginTop: 12 }}>
                 <button type="button" className="btn-ghost btn-sm" onClick={() => setOpenCover((o) => ({ ...o, [a.id]: !o[a.id] }))}>
                   {openCover[a.id] ? 'Hide cover letter' : a.status === 'submitted' ? 'View application cover letter' : 'Preview draft cover letter'} {openCover[a.id] ? <ChevronUpIcon size={14} /> : <ChevronDownIcon size={14} />}

@@ -93,7 +93,7 @@ export default function Dashboard({ user }) {
       try {
         const h = await api.getHistory();
         const apps = h.applications || h.history || h || [];
-        next.attention = apps.filter(a => !a.archived && ['needs_captcha','needs_live','needs_click','needs_account','in_review'].includes(a.status)).length;
+        next.attention = apps.filter(a => !a.archived && ['needs_captcha','needs_live','needs_click','needs_answers','needs_verification','in_review'].includes(a.status)).length;
         next.history = apps.filter(a => !a.archived).length;
       } catch { /* leave count off */ }
       try {

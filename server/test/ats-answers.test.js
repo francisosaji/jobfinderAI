@@ -129,7 +129,7 @@ test('saving answers resumes the same application and does not charge until subm
     }, 'prepare did not finish');
     const approved = await approveBulkRun(user.id, run.id);
     const paused = approved.items[0];
-    assert.strictEqual(paused.status, 'needs_account');
+    assert.strictEqual(paused.status, 'needs_answers');
     assert.strictEqual(paused.creditsCharged, 0);
     assert.ok(paused.applicationId);
     assert.deepStrictEqual(paused.questions.map((q) => q.key), ['work_authorization', 'how_heard']);

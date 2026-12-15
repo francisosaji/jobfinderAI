@@ -1,6 +1,6 @@
 'use strict';
 
-const eligible = `status IN ('draft','in_review','failed','cancelled','needs_click','needs_account')
+const eligible = `status IN ('draft','in_review','failed','cancelled','needs_click','needs_answers','needs_verification')
   AND submitted_at IS NULL AND credits_charged=0
   AND lower(coalesce(failure_reason,'')) NOT LIKE '%unconfirmed%'
   AND lower(coalesce(failure_reason,'')) NOT LIKE '%check for a receipt%'
@@ -26,8 +26,11 @@ module.exports = {archive,expireDrafts};
 
 // Only reopen attempts that stopped before submission. A missing receipt
 // after a possible click needs reconciliation, even on older packets.
+// needs_verification rows are always 'verify' — never reopen/retry.
 function reviewState(row, supported) {
-  if (!row || row.status !== 'needs_click' || row.archived_at || row.submitted_at ||
+  if (!row) return null;
+  if (row.status === 'needs_verification') return 'verify';
+  if (row.status !== 'needs_click' || row.archived_at || row.submitted_at ||
       row.credits_charged || (row.stage && row.stage !== 'Ready')) return null;
   let packet;
   try { packet = JSON.parse(row.packet_json || '{}') || {}; } catch { return 'verify'; }

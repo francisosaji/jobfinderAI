@@ -143,6 +143,8 @@ export const api = {
   retryApplication: (jobId) => request(`/applications/${encodeURIComponent(jobId)}/retry`, { method: 'POST' }),
   approveBulkRun: (runId, reviewFirst = false) => request(`/applications/bulk/${encodeURIComponent(runId)}/approve`, { method: 'POST', body: { reviewFirst } }),
   submitDraft: (id) => request(`/applications/${encodeURIComponent(id)}/submit`, { method: 'POST' }),
+  getApplication: (id) => request(`/applications/${encodeURIComponent(id)}`),
+  verifyApplication: (id, body) => request(`/applications/${encodeURIComponent(id)}/verify`, { method: 'POST', body }),
   answerApplication: (id, answers) => request(`/applications/${encodeURIComponent(id)}/answers`, { method: 'POST', body: { answers } }),
   liveStatus: (id) => request(`/applications/${encodeURIComponent(id)}/live`),
   liveInput: (id, body) => request(`/applications/${encodeURIComponent(id)}/live/input`, { method: 'POST', body }),
