@@ -596,6 +596,32 @@ async function pageBlocked(page) {
   return null;
 }
 
+// Re-read controlled fields after the employer's change handlers run. Retry only
+// blank contact fields, never overwrite an employer or applicant correction.
+async function reconcileContact(page, answer) {
+  if (!['first_name','last_name','full_name','email','phone','linkedin','website'].includes(answer.key) ||
+      !answer.name || !answer.value || typeof page.locator !== 'function') return null;
+  const name = JSON.stringify(answer.name);
+  const input = page.locator(`input[name=${name}]:visible,input[id=${name}]:visible`);
+  if (await input.count() !== 1) return null;
+  if (!await input.evaluate(el => ['text','tel','email','url'].includes(el.type) && !el.readOnly && !el.disabled &&
+      !el.hasAttribute('role') && el.autocomplete !== 'one-time-code')) return null;
+  const norm = v => answer.key === 'phone' ? v.replace(/\D/g,'') : v.trim();
+  const expected = norm(String(answer.value));
+  if (!expected) return false;
+  const read = async () => input.evaluate(async el => {
+    await new Promise(resolve => setTimeout(resolve, 80));
+    return el.isConnected ? el.value : null;
+  });
+  let actual = await read();
+  if (actual === '') {
+    await input.fill(String(answer.value), {timeout:1500});
+    await input.blur({timeout:1500});
+    actual = await read();
+  }
+  return actual !== null && norm(actual) === expected;
+}
+
 async function fillAnswers(page, answers) {
   const missed = [];
   for (const answer of answers || []) {
@@ -704,7 +730,8 @@ async function fillAnswers(page, answers) {
       if (/g-recaptcha-response|h-captcha-response/i.test(`${el.getAttribute('name') || ''} ${el.id || ''}`)) return false;
       return setText(el, String(a.optionValue || a.value || ''));
     }, { name: answer.name, label: answer.label, value: answer.value, optionValue: answer.optionValue || '' });
-    if (!filled && answer.required) missed.push(answer.label);
+    const retained = await reconcileContact(page, answer).catch(() => false);
+    if (retained === false || (!filled && retained === null && answer.required)) missed.push(answer.label);
   }
   return missed;
 }
@@ -757,6 +784,13 @@ async function maybeHoldLive(page, browser, ctx, meta, kind) {
   const adopted = live.tryAdopt({
     notice: ctx.notice || (pendingPages.has(page) ? pendingNotice : undefined),
     checkOnly: () => pendingPages.has(page),
+    // A receipt may arrive after a manual employer verification. This callback never clicks.
+    readConfirmation: async () => {
+      if (!pendingPages.has(page)) return null;
+      const line = await readReceipt(page);
+      if (!line || line === initialReceipts.get(page)) return null;
+      return recordReceipt(page, meta, line);
+    },
     page: page.page ? page.page() : page,
     inputFrame: page.page ? page : null,
     browser,
@@ -824,6 +858,7 @@ async function clickSubmitAndConfirm(page, meta) {
   }
   if (pendingPages.has(page)) return { unrecognized: true, notice: await emailChallenge(page) ? emailNotice : pendingNotice };
   if (current) return { unrecognized: true, notice: 'Check for an existing receipt before applying again.' };
+  if (await emailChallenge(page)) return { unrecognized:true, notice:emailNotice };
   initialReceipts.set(page, current);
   const notice = await fieldPrompt(page);
   if (notice) return { unrecognized: true, notice };
@@ -904,9 +939,11 @@ async function submitHostedForm({ reviewFirst = false, applyUrl, answers, confir
       return { loginWall: true, diagnostics: makeAtsDiagnostics({ stage: 'submit', reason: 'login_wall' }) };
     }
     const missed = await fillAnswers(page, answers);
+    const notice = missed.length ? 'Please check ' + missed.slice(0, 3).join(', ').slice(0,180) +
+      (missed.length > 3 ? ' and ' + (missed.length - 3) + ' more fields.' : '.') : '';
     // Explicit applicant review must never fall through to the automatic click.
     if (reviewFirst) {
-      const held = await maybeHoldLive(page, browser, { liveHandoff: true, userId, applicationId, jobId, atsType }, meta, 'applicant');
+      const held = await maybeHoldLive(page, browser, { liveHandoff: true, userId, applicationId, jobId, atsType, notice }, meta, 'applicant');
       return held || { browserUnavailable: true, liveUnavailable: 'cap' };
     }
     const showCaptcha = await captchaTarget(page);
@@ -914,7 +951,7 @@ async function submitHostedForm({ reviewFirst = false, applyUrl, answers, confir
       logAts('error', {
         ...meta, stage: 'mapping', result: 'unmapped_required', counts: { requiredUnmapped: missed.length },
       });
-      const held = await maybeHoldLive(page, browser, { liveHandoff: true, userId, applicationId, jobId, atsType, confirmationId }, meta, 'unmapped');
+      const held = await maybeHoldLive(page, browser, { liveHandoff: true, userId, applicationId, jobId, atsType, confirmationId, notice }, meta, 'unmapped');
       if (held) return held;
       logAts('error', { ...meta, stage: 'submit', result: 'not_clicked', reason: 'unmapped_required' });
       return {

@@ -136,3 +136,35 @@ test('Block Apply reveals only the matching board frame and accepts applicant in
   assert.equal(await frame.locator('#last_name').inputValue(),'Example');
   assert.equal(await page.frame({url:/token=321$/}).locator('#first_name').inputValue(),'');
 });
+
+test('agent repairs a blank contact field and leaves a rejected response for review', async t => {
+  const { fillAnswers } = require('../src/ats/browser');
+  const browser = await require('playwright').chromium.launch();
+  t.after(()=>browser.close());
+  const page = await browser.newPage();
+  await page.setContent(`<input id="first_name" oninput="if(!this.dataset.tried){this.dataset.tried=1;this.value=''}">
+    <input id="last_name" oninput="this.value=''">`);
+  const missing = await fillAnswers(page, ['first_name','last_name'].map(key=>({key,name:key,label:key,value:'Alex',required:true})));
+  assert.deepEqual(missing,['last_name']);
+  assert.equal(await page.locator('#first_name').inputValue(),'Alex');
+});
+
+test('delayed confirmation settles a live session without a second click', async t => {
+  live.resetForTests();
+  t.after(()=>live.resetForTests());
+  let clicks = 0;
+  live.tryAdopt({userId:'owner',applicationId:'delayed',page:{screenshot:async()=>Buffer.from('ok')},
+    checkOnly:()=>true,readConfirmation:async()=>({confirmed:true,confirmationText:'Application received'}),
+    confirm:async()=>{clicks++;}});
+  const status = await live.frameFor('owner','delayed');
+  assert.equal(status.status,'submitted');
+  assert.equal(clicks,0);
+});
+
+test('saved contact aliases work while verification stays out of applicant memory', () => {
+  const { mapFields } = require('../src/ats/mapFields');
+  const { isAnswerableQuestion } = require('../src/ats/answers');
+  const result = mapFields([{label:'Given name'},{label:'Contact number'}],{name:'Alex Example',savedAnswers:{phone:'5550100'}});
+  assert.deepEqual(result.answers.map(a=>a.value),['Alex','5550100']);
+  assert.equal(isAnswerableQuestion({key:'q:email_verification_code',label:'Email verification code'}),false);
+});

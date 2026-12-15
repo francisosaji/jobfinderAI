@@ -30,7 +30,12 @@ function answersMap(userId, jobId) {
   return map;
 }
 
+function verificationOnly(key) {
+  return /(?:^|[^a-z])(?:otp|captcha|recaptcha|password|passcode|verification[ _-]*code|security[ _-]*code|one[ _-]*time[ _-]*(?:password|code)|2fa)(?:$|[^a-z])/i.test(key);
+}
+
 function validAnswer(key, value) {
+  if (verificationOnly(key)) return false;
   if (!value || /^(how are my applications doing|what should i do next|find me fresh jobs|apply all jobs|tailor my resume|upload my resume)\??$/i.test(value.trim())) return false;
   return !['sponsorship', 'work_authorization'].includes(key) || /^(yes|no)$/i.test(value.trim());
 }
@@ -57,7 +62,7 @@ function saveAnswers(userId, entries, jobId) {
 }
 
 function isAnswerableQuestion(q) {
-  if (!q || !q.key) return false;
+  if (!q || !q.key || verificationOnly(q.key) || verificationOnly(q.label)) return false;
   if (q.key === 'resume' || q.type === 'file') return false;
   return true;
 }

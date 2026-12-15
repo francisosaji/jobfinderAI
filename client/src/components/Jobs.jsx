@@ -53,11 +53,54 @@ function descriptionPoints(job) {
   return raw.split(/\n+|; /).map((s) => s.trim()).filter(Boolean).filter((s) => s.toLowerCase() !== title).slice(0, 3);
 }
 
+function AgentDetails() {
+  const [fields, setFields] = useState(null);
+  const [status, setStatus] = useState('');
+  const [busy, setBusy] = useState(false);
+  const names = { phone:'Phone', location:'Home city', linkedin:'LinkedIn URL', website:'Portfolio URL' };
+  async function open(e) {
+    if (!e.currentTarget.open || fields || busy) return;
+    setBusy(true);
+    setStatus('Loading saved details…');
+    try {
+      const {applicationAnswers} = await api.agentDetails();
+      setFields(Object.fromEntries(Object.keys(names).map(k => [k,applicationAnswers.find(a=>a.key===k)?.answer || ''])));
+      setStatus('');
+    } catch { setStatus('Close and reopen to retry loading your details.'); }
+    finally { setBusy(false); }
+  }
+  async function save(e) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await api.saveAgentDetails(fields);
+      setStatus('Saved for future applications.');
+    } catch (err) { setStatus(err.message || 'Could not save.'); }
+    finally { setBusy(false); }
+  }
+  return <details onToggle={open} style={{marginBottom:20}}>
+    <summary style={{cursor:'pointer'}}>Details the agent can reuse</summary>
+    <p className="small">Save contact details for matching employer fields. Clear a value and save to remove it. Keep verification codes in the employer form.</p>
+    {fields && <form onSubmit={save}>
+      {Object.entries(names).map(([key,label]) => <div key={key} className="field" style={{maxWidth:480}}>
+        <label htmlFor={'memory-'+key}>{label}</label>
+        <input id={'memory-'+key} value={fields[key]} disabled={busy} maxLength={256}
+          type={key==='phone'?'tel':key==='location'?'text':'url'}
+          onChange={e=>{setFields({...fields,[key]:e.target.value});setStatus('');}} />
+      </div>)}
+      <button className="btn btn-sm" disabled={busy}>Save reusable details</button>
+    </form>}
+    <span role="status" className="small">{status}</span>
+  </details>;
+}
+
 export default function Jobs({ user, onApplied, onSelectTab }) {
   const [title, setTitle] = useState('');
   const [location, setLocation] = useState('');
   const [workType, setWorkType] = useState('Any');
   const [keywords, setKeywords] = useState('');
+  const [goal, setGoal] = useState('');
+  const [planning, setPlanning] = useState(false);
   const [jobs, setJobs] = useState([]);
   const [selected, setSelected] = useState(new Set());
   const [saved, setSaved] = useState(new Set());
@@ -166,6 +209,23 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
     return () => { stopped = true; if (timer) clearTimeout(timer); };
   }, [run && run.id, run && run.status === 'done']);
 
+  const planSearch = async e => {
+    e.preventDefault();
+    if (planning || loading || !goal.trim()) return;
+    setPlanning(true);
+    setError('');
+    try {
+      const result = await api.interpretJob(goal);
+      setTitle(result.title);
+      setKeywords('');
+      setWorkType(result.workType);
+      setLocation(result.location);
+      setNotice('Review the search fields below, then scan. No applications have been sent.');
+    } catch (err) {
+      setError(err.message || 'Enter your search below.');
+    } finally { setPlanning(false); }
+  };
+
   const scan = (e) => {
     e.preventDefault();
     const query = [title, keywords].filter(Boolean).join(' ');
@@ -179,6 +239,10 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
     }
     setError('');
     const params = { query, location, workType: workType === 'Any' ? undefined : workType };
+    setFilter('all');
+    setBoardFilter('All boards');
+    setConfirming(false);
+    setSelected(new Set());
     setLastSearch(params);
     load(params, true);
   };
@@ -254,14 +318,19 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
   // 'dice', …) — compare by display label so the board chips and the
   // board filter actually match the jobs (a previous version compared the
   // raw id against the display name and hid every job).
+  const eligible = j => !!(j.autoSubmitEnabled && j.canAutoSubmit);
   const visible = jobs
     .filter((j) => activeBoards.has(sourceLabel(j.source)))
     .filter((j) => boardFilter === 'All boards' || sourceLabel(j.source) === boardFilter)
+    .filter(j => filter !== 'auto' || eligible(j))
     .filter((j) => (filter === 'strong' ? (j.matchScore ?? j.match ?? 0) >= 70 : filter === 'saved' ? saved.has(j.id) : true));
 
+  const selectedVisible = visible.filter(j => selected.has(j.id)).length;
+  const supported = visible.filter(eligible);
+  const confirmed = runItems.filter(i => i.status === 'submitted').length;
   const toggle = (id) => {
     setSelected((prev) => {
-      const next = new Set(prev);
+      const next = new Set(visible.filter(j => prev.has(j.id)).map(j=>j.id));
       if (next.has(id)) next.delete(id);
       else if (next.size < MAX_BULK) next.add(id);
       return next;
@@ -269,7 +338,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
   };
 
   const selectAll = () => {
-    if (selected.size >= Math.min(visible.length, MAX_BULK) && visible.length > 0) setSelected(new Set());
+    if (selectedVisible >= Math.min(visible.length, MAX_BULK) && visible.length > 0) setSelected(new Set());
     else setSelected(new Set(visible.slice(0, MAX_BULK).map((j) => j.id)));
   };
 
@@ -294,7 +363,8 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
   };
 
   const doApply = async () => {
-    const ids = [...selected];
+    const ids = selectedJobs.map(j => j.id);
+    if (!ids.length) return;
     setNotice('');
     setError('');
     setRunError('');
@@ -349,14 +419,25 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
   };
 
   const selectedJobs = visible.filter((j) => selected.has(j.id));
-  const needsAccount = selectedJobs.filter((j) => (j.applyType || '') === 'board');
-  const autoJobs = selectedJobs.filter((j) => (j.applyType || '') !== 'board');
+  const needsAccount = selectedJobs.filter(j => !eligible(j) && (j.applyType || '') === 'board');
+  const autoJobs = selectedJobs.filter(j => !needsAccount.includes(j));
   const needsClickCount = runItems.filter((i) => i.status === 'needs_account' && /needs your click/i.test(i.reason || '')).length;
   const selfSubmitCount = runItems.filter((i) => i.status === 'needs_account' && !/needs your click/i.test(i.reason || '') && !(i.questions || []).length).length;
 
   return (
     <div>
-      <h1>Scan all the job boards</h1>
+      <h1>Find jobs with your AI agent</h1>
+      {user && <AgentDetails key={user.id} />}
+      <form className="card" style={{marginBottom:16}} onSubmit={planSearch}>
+        <label htmlFor="job-goal"><strong>What work are you looking for?</strong></label>
+        <div style={{display:'flex',gap:10,flexWrap:'wrap',margin:'10px 0'}}>
+          <input id="job-goal" style={{flex:'1 1 260px',minWidth:0}} maxLength={500} value={goal}
+            placeholder="Find hybrid accounting jobs in Indianapolis" disabled={planning}
+            onChange={e => setGoal(e.target.value)} />
+          <button className="btn" disabled={planning || loading || !goal.trim()}>{planning ? 'Reading your request…' : 'Set search fields'}</button>
+        </div>
+        <small>Describe any role or use the fields below. Choose Auto-apply after scanning to see supported listings. Review your selections before sending. Employers may require your input.</small>
+      </form>
       <div className="card" style={{ marginBottom: 24 }}>
         <div className="chip-row" style={{ marginBottom: 16 }} role="group" aria-label="Job boards">
           {BOARDS.map((board) => (
@@ -396,7 +477,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
               <input id="jobs-keywords" type="text" value={keywords} onChange={(e) => setKeywords(e.target.value)} placeholder="e.g. ICU, night shift" />
             </div>
           </div>
-          <button type="submit" className="btn" disabled={loading}><SearchIcon size={16} /> {loading ? 'Scanning…' : 'Scan for jobs'}</button>
+          <button type="submit" className="btn" disabled={loading || planning}><SearchIcon size={16} /> {loading ? 'Scanning…' : 'Scan for jobs'}</button>
         </form>
       </div>
 
@@ -435,6 +516,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
 
       <div className="toolbar">
         <button type="button" className={`chip ${filter === 'all' ? 'selected' : ''}`} onClick={() => setFilter('all')}>All ({jobs.length})</button>
+        <button type="button" className={`chip ${filter === 'auto' ? 'selected' : ''}`} aria-pressed={filter === 'auto'} onClick={() => { setFilter('auto'); setSelected(new Set()); setConfirming(false); }}>Auto-apply ({jobs.filter(j => eligible(j) && activeBoards.has(sourceLabel(j.source)) && (boardFilter === 'All boards' || sourceLabel(j.source) === boardFilter)).length})</button>
         <button type="button" className={`chip ${filter === 'strong' ? 'selected' : ''}`} onClick={() => setFilter('strong')}>Strong matches 70%+ ({jobs.filter((j) => (j.matchScore ?? j.match ?? 0) >= 70).length})</button>
         <button type="button" className={`chip ${filter === 'saved' ? 'selected' : ''}`} onClick={() => setFilter('saved')}>Saved ({saved.size})</button>
         <button type="button" className="btn-ghost btn-sm" onClick={() => onSelectTab?.('saved')}>Open saved jobs</button>
@@ -453,30 +535,39 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
         <label style={{ display: 'inline-flex', gap: 8, alignItems: 'center', fontWeight: 600, color: 'var(--navy)' }}>
           <input
             type="checkbox"
-            checked={visible.length > 0 && selected.size >= Math.min(visible.length, MAX_BULK)}
+            checked={visible.length > 0 && selectedVisible >= Math.min(visible.length, MAX_BULK)}
             onChange={selectAll}
             aria-label="Select all"
           />
           Select all
         </label>
-        <span className="small muted">{selected.size} of up to {MAX_BULK} selected</span>
+        {supported.length > 0 && <button type="button" className="btn btn-outline btn-sm" onClick={() => {
+          const picks = [...supported].sort((a,b) => (b.matchScore ?? b.match ?? 0) - (a.matchScore ?? a.match ?? 0)).slice(0, MAX_BULK);
+          setSelected(new Set(picks.map(j=>j.id)));
+          setConfirming(true);
+        }}>Review top {Math.min(supported.length,MAX_BULK)} auto-apply matches</button>}
+        <span className="small muted">{selectedJobs.length} of up to {MAX_BULK} selected</span>
         <button type="button" className="btn-ghost btn-sm" disabled={selected.size === 0} onClick={() => setSelected(new Set())}>Clear selection</button>
         <span className="spacer" />
         <button
           type="button"
           className="btn btn-sm"
-          disabled={selected.size === 0}
+          disabled={selectedJobs.length === 0}
           onClick={() => setConfirming(true)}
         >
-          Prepare selected ({selected.size})
+          Prepare selected ({selectedJobs.length})
         </button>
       </div>
 
       {confirming && (
         <div className="card" style={{ marginBottom: 20 }} ref={confirmRef}>
           <h3>Review selection</h3>
+          <ul>{selectedJobs.map(job => <li key={job.id}>
+            <strong>{job.title}</strong> · {job.company} · {job.location} · {eligible(job) ? 'Auto-apply' : 'Review required'}
+            <button type="button" className="btn-ghost btn-sm" onClick={()=>toggle(job.id)}>Remove</button>
+          </li>)}</ul>
           <p>
-            Prepare <strong>{selected.size} job{selected.size === 1 ? '' : 's'}</strong>
+            Prepare <strong>{selectedJobs.length} job{selectedJobs.length === 1 ? '' : 's'}</strong>
             {autoJobs.length > 0 && <> — <strong>{autoJobs.length * CREDITS_PER_APPLICATION} credits</strong> maximum, charged only for confirmed submissions</>}
             {needsAccount.length > 0 && <> · {needsAccount.length} stay with you to submit on the posting (no charge, no board password)</>}
             {user ? ` (balance: ${user.credits ?? 0})` : ''}?
@@ -484,11 +575,11 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
           <p className="small">Jobfinda prepares each packet first. Nothing is submitted until you approve it on the next screen.</p>
           {needsAccount.length > 0 && (
             <p className="small">
-              <AlertIcon size={14} /> LinkedIn, Indeed and other boards do not allow an agent to apply. For those, you get the packet and open the posting yourself: {needsAccount.map((j) => j.title).join(', ')}
+              <AlertIcon size={14} /> Open these listings yourself to finish with the prepared materials. {needsAccount.map((j) => j.title).join(', ')}
             </p>
           )}
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-            <button type="button" className="btn" onClick={doApply}>Prepare packets</button>
+            <button type="button" className="btn" disabled={!selectedJobs.length} onClick={doApply}>Prepare packets</button>
             <button type="button" className="btn btn-outline" onClick={() => setConfirming(false)}>Cancel</button>
           </div>
         </div>
@@ -500,15 +591,15 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
         <div className="card live-progress" style={{ marginBottom: 20 }} aria-live="polite">
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
             <h3 style={{ margin: 0 }}>
-              {run.status === 'done' ? 'Application results' : run.phase === 'awaiting_approval' ? 'Review your packets — nothing is submitted yet' : run.phase === 'needs_live' ? 'Finish the open application' : `Preparing ${run.done || 0} of ${run.total}`}
+              {run.status === 'done' ? 'Application results' : run.phase === 'awaiting_approval' ? 'Review your packets — nothing is submitted yet' : run.phase === 'needs_live' ? 'Finish the open application' : `Processing ${run.total} selected`}
             </h3>
             {run.status !== 'done' && <span className="pill pill-blue">{run.phase === 'awaiting_approval' ? 'Needs approval' : run.phase === 'needs_live' ? 'Your turn' : 'Live'}</span>}
           </div>
           <div className="progress-track" style={{ marginTop: 12 }}>
-            <div className="progress-fill" style={{ width: `${run.total ? Math.round(((run.done || 0) / run.total) * 100) : 0}%` }} />
+            <div className="progress-fill" style={{ width: `${run.total ? Math.floor((confirmed / run.total) * 100) : 0}%` }} />
           </div>
           <p className="small muted" style={{ marginTop: 8 }}>
-            {run.done || 0} of {run.total} done · {run.creditsCharged || 0} credits used (5 per submitted application)
+            {confirmed} of {run.total} submissions confirmed · {run.creditsCharged || 0} credits used (5 per submitted application)
           </p>
           {needsClickCount > 0 && (
             <div className="needs-login-banner">
@@ -636,7 +727,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
         <p className="muted">Scanning LinkedIn, Indeed, ZipRecruiter and more…</p>
       ) : visible.length === 0 ? (
         <div className="card">
-          <p style={{ marginBottom: 4 }}><strong>{filter === 'saved' ? 'No saved jobs' : filter === 'strong' ? 'No jobs at 70% or above' : scanInfo ? 'No matching jobs found for that search' : 'No jobs scanned yet'}</strong></p>
+          <p style={{ marginBottom: 4 }}><strong>{filter === 'auto' ? 'No auto-apply listings in these results' : filter === 'saved' ? 'No saved jobs' : filter === 'strong' ? 'No jobs at 70% or above' : scanInfo ? 'No matching jobs found for that search' : 'No jobs scanned yet'}</strong></p>
           <p className="small muted" style={{ marginBottom: 0 }}>
             {scanInfo
               ? 'Try a different job title, location or keywords above, then tap “Scan for jobs”.'

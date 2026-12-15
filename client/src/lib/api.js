@@ -113,6 +113,9 @@ export const api = {
   resumeDownloadUrl: (resumeId, format) => `${API_BASE}/api/resumes/${resumeId}/download?format=${format}`,
 
   // Jobs — server scans when q/location/workType are present.
+  agentDetails: () => request('/profile/application-answers'),
+  saveAgentDetails: answers => request('/profile/application-answers',{method:'PUT',body:{answers,clearEmpty:true}}),
+  interpretJob: goal => request('/jobs/interpret', {method:'POST', body:{goal}}),
   getJobs: (params = {}) => {
     const q = new URLSearchParams();
     if (params.query) q.set('q', params.query);
