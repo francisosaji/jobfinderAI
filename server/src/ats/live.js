@@ -114,6 +114,7 @@ function tryAdopt(opts) {
     atsType: options.atsType || null,
     kind: options.kind || 'review',
     page: options.page,
+    inputFrame: options.inputFrame || null,
     checkOnly: options.checkOnly,
     browser: options.browser || null,
     confirm: typeof options.confirm === 'function' ? options.confirm : async () => ({ unrecognized: true }),
@@ -413,7 +414,9 @@ async function applyInput(userId, applicationId, body) {
       if (typeof text !== 'string' || !text || text.length > 10000) {
         throw Object.assign(new Error('Enter up to 10,000 characters.'), { status: 400 });
       }
-      const focused = await session.page.evaluate(() => {
+      const target = session.inputFrame || session.page;
+      const focused = await target.evaluate(() => {
+        if (!document.hasFocus()) return false;
         const el = document.activeElement;
         return !!el && !el.disabled && !el.readOnly && (el.isContentEditable ||
           el.matches('textarea, input:is([type="text"], [type="email"], [type="tel"], [type="number"], [type="url"], [type="search"], :not([type]))'));
