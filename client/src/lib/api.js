@@ -69,6 +69,9 @@ async function request(path, { method = 'GET', body, headers = {}, isForm = fals
     const err = new Error((data && data.error) || data?.message || `Request failed (${res.status})`);
     err.status = res.status;
     err.data = data;
+    // Per-field validation errors (e.g. a rejected phone number) travel
+    // on the error so the form can show them next to the field.
+    if (data && typeof data.field === 'string') err.field = data.field;
     throw err;
   }
   // Sliding session refresh: the server rotates long-used tokens on
@@ -90,6 +93,8 @@ export const api = {
   me: () => request('/auth/me'),
   getApplicantDetails: () => request('/profile/application-answers'),
   saveApplicantDetails: answers => request('/profile/application-answers', { method: 'PUT', body: { answers, clearEmpty: true } }),
+  getStructuredProfile: () => request('/profile/structured'),
+  saveStructuredProfile: (profile) => request('/profile/structured', { method: 'PUT', body: profile }),
   updateProfile: (payload) => request('/profile', { method: 'PUT', body: payload }),
   changePassword: (currentPassword, newPassword) => request('/auth/change-password', { method: 'POST', body: { currentPassword, newPassword } }),
   getPreferences: () => request('/preferences'),
@@ -109,6 +114,7 @@ export const api = {
   saveTextResume: (text) => request('/resumes/text', { method: 'POST', body: { text } }),
   saveLetter: (id, letter) => request('/applications/' + encodeURIComponent(id) + '/letter', { method: 'PUT', body: { letter } }),
   getResumes: () => request('/resumes'),
+  parseResume: (resumeId) => request(`/resumes/${encodeURIComponent(resumeId)}/parse`, { method: 'POST' }),
   tailorResume: (resumeId, body) => request(`/resumes/${resumeId}/tailor`, { method: 'POST', body: typeof body === 'string' ? { jobId: body } : body }),
   resumeDownloadUrl: (resumeId, format) => `${API_BASE}/api/resumes/${resumeId}/download?format=${format}`,
 

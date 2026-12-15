@@ -94,6 +94,8 @@ function getApplication(userId, jobId) {
 function serializeApplication(row) {
   if (!row) return null;
   const packet = row.packet_json ? JSON.parse(row.packet_json) : null;
+  const diagnostics = (packet && packet.atsDiagnostics) || null;
+  const confirmation = (packet && packet.confirmation) || null;
   return {
     id: row.id, userId: row.user_id, jobId: row.job_id, status: row.status,
     stage: row.stage || null,
@@ -103,8 +105,22 @@ function serializeApplication(row) {
     coverLetter: row.cover_letter, submittedAt: row.submitted_at,
     failureReason: row.failure_reason, createdAt: row.created_at,
     resumeId: (packet && packet.resumeId) || row.tailored_resume_id || null,
+    // Phase 0: a held submit must say which gate stopped it, and a
+    // "submitted" row only counts as confirmed when it carries an
+    // employer confirmation. Clients read these, not the status alone.
+    reasonCode: (diagnostics && diagnostics.reason) || null,
+    diagnostics,
+    confirmation,
+    hasConfirmation: !!confirmation,
     packet,
   };
+}
+
+/** Delete expired submission claims. Called on boot and every 5 minutes. */
+function cleanupExpiredClaims() {
+  const d = getDb();
+  const info = d.prepare('DELETE FROM submission_claims WHERE expires_at < ?').run(nowIso());
+  return info.changes || 0;
 }
 
 /**
@@ -213,9 +229,11 @@ async function confirmSubmitted(user, job, existing, origin, applicationId) {
  */
 async function submitApplication(userId, jobId, { reviewFirst = false } = {}) {
   const db = getDb();
-  // Serialize outbound work across workers. A crashed sender needs manual
-  // reconciliation before retry, since the employer may have received it.
-  const claim = db.prepare('INSERT OR IGNORE INTO submission_claims VALUES (?,?,?)').run(userId, jobId, nowIso());
+  // Serialize outbound work per (user, job). The claim expires after
+  // 15 minutes, so a crash between insert and delete can never block
+  // the user forever — expired claims are swept on boot and every 5 min.
+  const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+  const claim = db.prepare('INSERT OR IGNORE INTO submission_claims VALUES (?,?,?,?)').run(userId, jobId, nowIso(), expiresAt);
   if (!claim.changes) throw Object.assign(new Error('Another submission is pending verification.'), { status: 409 });
   try {
     return await sendApplication(userId, jobId, reviewFirst);
@@ -274,7 +292,7 @@ async function sendApplication(userId, jobId, reviewFirst) {
       d.prepare(`INSERT INTO applications (id, user_id, job_id, status, origin, failure_reason) VALUES (?,?,?,'needs_account','manual',?)`)
         .run(appId, userId, jobId, reason);
     }
-    return { application: serializeApplication(d.prepare('SELECT * FROM applications WHERE id=?').get(appId)), needsAccount: true, explanation: reason };
+    return { application: serializeApplication(d.prepare('SELECT * FROM applications WHERE id=?').get(appId)), needsAccount: true, explanation: reason, reasonCode: 'board_login_required', diagnostics: { stage: 'submit', reason: 'board_login_required', counts: {} } };
   }
 
   // Company/email channel, or a Greenhouse/Lever/Ashby submit that already
@@ -331,6 +349,11 @@ function holdAtsApplication(userId, job, existing, outcome, applicationId) {
     needsCaptcha: status === 'needs_captcha',
     needsAnswers: outcome.action === 'ask',
     explanation: reason,
+    // Phase 0: surface the gate that stopped the submit so the client
+    // can show it instead of silently reloading History.
+    reasonCode: (outcome.diagnostics && outcome.diagnostics.reason)
+      || (packet && packet.atsDiagnostics && packet.atsDiagnostics.reason) || null,
+    diagnostics: outcome.diagnostics || (packet && packet.atsDiagnostics) || null,
     questions: outcome.questions || [],
   };
 }
@@ -471,6 +494,6 @@ function listJobHistory(userId, { limit = 50, offset = 0 } = {}) {
 const liveSessions = require('./ats/live');
 liveSessions.setSettleHook(settleLiveSession);
 
-module.exports = { historyReview, STEPS, buildCoverLetter, buildPacket, prepareApplication, prepareApplicationAsync, submitApplication, submitWithBoardLogin, submitViaBoardLogin, getApplication, listJobHistory, serializeApplication, submitViaChannel, settleLiveSession };
+module.exports = { historyReview, STEPS, buildCoverLetter, buildPacket, prepareApplication, prepareApplicationAsync, submitApplication, submitWithBoardLogin, submitViaBoardLogin, getApplication, listJobHistory, serializeApplication, submitViaChannel, settleLiveSession, cleanupExpiredClaims };
 
 

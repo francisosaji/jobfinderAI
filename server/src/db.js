@@ -413,6 +413,76 @@ const MIGRATIONS = [
       job_id TEXT NOT NULL, started_at TEXT NOT NULL
     );
   `],
+  // 0031 submission claims: one claim per (user, job) with a 15-minute
+  // expiry, so a crash can never block a user forever (Dec 15, 2026:
+  // PK was user_id only, no expiry, and recoverInterruptedRuns never
+  // cleared it — "Another submission is pending verification" forever).
+  [`0031_submission_claims_expiry`, `
+    CREATE TABLE submission_claims_v2 (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      job_id TEXT NOT NULL,
+      started_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, job_id)
+    );
+    INSERT INTO submission_claims_v2 (user_id, job_id, started_at, expires_at)
+      SELECT user_id, job_id, started_at,
+        COALESCE(datetime(started_at, '+15 minutes'), datetime('now', '+15 minutes'))
+      FROM submission_claims;
+    DROP TABLE submission_claims;
+    ALTER TABLE submission_claims_v2 RENAME TO submission_claims;
+    CREATE INDEX IF NOT EXISTS idx_submission_claims_expiry ON submission_claims(expires_at);
+  `],
+  // 0032 structured profile & resume parsing (Phase 1). Education and
+  // employment are typed rows with dates — the flat application_answers
+  // store could never hold them, so Greenhouse education/employment
+  // questions always paused a submission. Consents live in their own
+  // table so consent text can never land in a contact field again.
+  // Resumes gain a parsed structure + confidence + warnings.
+  [`0032_structured_profile`, `
+    CREATE TABLE IF NOT EXISTS education (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      school TEXT NOT NULL,
+      degree TEXT,
+      field TEXT,
+      start_date TEXT,
+      end_date TEXT,
+      current INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_education_user ON education(user_id);
+    CREATE TABLE IF NOT EXISTS employment (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      employer TEXT NOT NULL,
+      title TEXT,
+      location TEXT,
+      start_date TEXT,
+      end_date TEXT,
+      current INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_employment_user ON employment(user_id);
+    CREATE TABLE IF NOT EXISTS applicant_consents (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      consent_key TEXT NOT NULL,
+      granted INTEGER NOT NULL DEFAULT 0,
+      granted_at TEXT,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (user_id, consent_key)
+    );
+    ALTER TABLE resumes ADD COLUMN parsed_json TEXT;
+    ALTER TABLE resumes ADD COLUMN parse_confidence REAL;
+    ALTER TABLE resumes ADD COLUMN parse_warnings TEXT DEFAULT '[]';
+    ALTER TABLE profiles ADD COLUMN preferred_name TEXT;
+    ALTER TABLE profiles ADD COLUMN relocation_willing TEXT;
+    ALTER TABLE profiles ADD COLUMN work_authorization TEXT;
+    ALTER TABLE profiles ADD COLUMN sponsorship TEXT;
+    ALTER TABLE application_answers ADD COLUMN field_type TEXT;
+  `],
   ['history_archive_v1', `
     ALTER TABLE applications ADD COLUMN archived_at TEXT;
     ALTER TABLE applications ADD COLUMN history_activity TEXT;
@@ -443,7 +513,7 @@ function initDb() {
     } catch (err) {
       // Idempotent ALTERs throw "duplicate column name" on a DB that
       // already has the column; record them applied and continue.
-      const alterOk = new Set(['0011_application_stage', '0016_resume_label', '0017_bulk_run_phase', '0018_jobs_dedupe_key', '0020_email_verified_at', '0023_password_reset_token', '0025_email_ref_id']);
+      const alterOk = new Set(['0011_application_stage', '0016_resume_label', '0017_bulk_run_phase', '0018_jobs_dedupe_key', '0020_email_verified_at', '0023_password_reset_token', '0025_email_ref_id', '0032_structured_profile']);
       if (!alterOk.has(id)) throw err;
     }
     d.prepare('INSERT INTO migrations (id) VALUES (?)').run(id);

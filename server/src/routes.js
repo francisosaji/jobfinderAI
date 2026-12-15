@@ -11,7 +11,10 @@ const { asyncHandler } = require('./middleware');
 const { chatTurn, startChat, publicProfile, getProfileFor } = require('./agent');
 const { BOARDS, scanJobs, listJobs, serializeJob, getLastScanStatus, rankStoredJobs } = require('./jobs');
 const { prepareApplicationAsync, submitApplication, listJobHistory } = require('./apply');
-const { listAnswers, saveAnswers } = require('./ats/answers');
+const { listAnswers, saveAnswers, quarantinedAnswers } = require('./ats/answers');
+const { checkAutosubmitReady, getAutosubmitStatus } = require('./ats/readiness');
+const { listStructuredProfile, saveStructuredProfile } = require('./structuredProfile');
+const { parseResumeRow, publicParsedResume } = require('./resumeParse');
 const { startBulkRun, getRun, approveBulkRun, cancelBulkRun, resumeFromAnswers } = require('./bulkApply');
 const live = require('./ats/live');
 const boardLogins = require('./boardLogins');
@@ -38,7 +41,18 @@ function guestId(req) { return req.body?.guestId || req.query?.guestId || req.he
 const router = express.Router();
 
 // ---- Health / meta ----
-router.get('/health', (_req, res) => res.json({ ok: true, service: 'jobfinda-ai', time: nowIso() }));
+// The ats field says, with evidence, whether this server can actually
+// submit — autosubmitReady is true only when ATS_AUTOSUBMIT is on AND
+// Chromium launches. The probe result is cached for 60 s; /api/health
+// itself never blocks on a browser launch (it kicks off a background
+// refresh and returns the last known status).
+router.get('/health', (_req, res) => {
+  const ats = getAutosubmitStatus();
+  if (ats.autosubmitEnabled && ats.reason === 'unknown') {
+    checkAutosubmitReady().catch(() => {});
+  }
+  res.json({ ok: true, service: 'jobfinda-ai', time: nowIso(), ats });
+});
 router.get('/boards', (_req, res) => res.json({ boards: BOARDS }));
 
 // ---- Auth ----
@@ -132,7 +146,10 @@ router.put('/profile', auth.requireAuth, asyncHandler(async (req, res) => {
   res.json({ profile: publicProfile(d.prepare('SELECT * FROM profiles WHERE id=?').get(p.id)), user: auth.publicUser(userRow) });
 }));
 router.get('/profile/application-answers', auth.requireAuth, (req, res) => {
-  res.json({ applicationAnswers: listAnswers(req.user.id) });
+  // needsCorrection lists quarantined phone/location rows (consent text
+  // stored as a phone number / city, Dec 15 2026) so Settings can ask
+  // the user to fix them instead of silently auto-filling a form.
+  res.json({ applicationAnswers: listAnswers(req.user.id), needsCorrection: quarantinedAnswers(req.user.id) });
 });
 router.put('/profile/application-answers', auth.requireAuth, (req, res) => {
   const body = req.body || {};
@@ -145,7 +162,26 @@ router.put('/profile/application-answers', auth.requireAuth, (req, res) => {
       }
     }
   }
-  res.json({ applicationAnswers: saveAnswers(req.user.id, entries), saved: listAnswers(req.user.id) });
+  try {
+    const saved = saveAnswers(req.user.id, entries);
+    res.json({ applicationAnswers: saved, saved: listAnswers(req.user.id), needsCorrection: quarantinedAnswers(req.user.id) });
+  } catch (err) {
+    // Invalid writes are rejected with a per-field 400, never stored.
+    return res.status(err.status || 400).json({ error: err.message || 'Invalid application answers.', field: err.field || null });
+  }
+});
+// Structured profile: education / employment with dates, typed
+// work-authorisation / sponsorship / relocation, and consents kept in
+// their own table — never free text in a contact field.
+router.get('/profile/structured', auth.requireAuth, (req, res) => {
+  res.json({ profile: listStructuredProfile(req.user.id) });
+});
+router.put('/profile/structured', auth.requireAuth, (req, res) => {
+  try {
+    res.json({ profile: saveStructuredProfile(req.user.id, req.body || {}) });
+  } catch (err) {
+    return res.status(err.status || 400).json({ error: err.message || 'Invalid structured profile.' });
+  }
 });
 
 function scoringProfileFor(userId) {
@@ -390,9 +426,17 @@ router.get('/resumes/:id/download', auth.requireAuth, asyncHandler(async (req, r
   res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
   res.send(buffer);
 }));
+router.post('/resumes/:id/parse', auth.requireAuth, asyncHandler(async (req, res) => {
+  const row = getDb().prepare('SELECT id FROM resumes WHERE id=? AND user_id=?').get(req.params.id, req.user.id);
+  if (!row) return res.status(404).json({ error: 'resume not found' });
+  const parsed = await parseResumeRow(req.params.id);
+  res.json({ resume: parsed });
+}));
 router.get('/resumes', auth.requireAuth, (req, res) => {
-  const rows = getDb().prepare('SELECT id, original_name, mime_type, size_bytes, tailored_for_job_id, tailored_label, tailored_text, created_at FROM resumes WHERE user_id=? ORDER BY created_at DESC, rowid DESC').all(req.user.id);
-  res.json({ resumes: rows });
+  const rows = getDb().prepare('SELECT id, original_name, mime_type, size_bytes, tailored_for_job_id, tailored_label, tailored_text, created_at, parsed_json, parse_confidence, parse_warnings FROM resumes WHERE user_id=? ORDER BY created_at DESC, rowid DESC').all(req.user.id);
+  // Keep the existing snake_case fields the Resume tab reads, and add
+  // the structured parse alongside them.
+  res.json({ resumes: rows.map((row) => ({ ...row, ...publicParsedResume(row) })) });
 });
 
 // ---- Credits & Stripe ----
@@ -430,7 +474,12 @@ router.post('/notifications/:id/read', auth.requireAuth, (req, res) => {
 });
 
 // ---- Automation ----
-router.get('/automations', auth.requireAuth, (req, res) => res.json({ autoSubmitEnabled: require('./ats/submit').autoSubmitEnabled(), automations: automation.listAutomations(req.user.id) }));
+router.get('/automations', auth.requireAuth, asyncHandler(async (req, res) => {
+  // autosubmitReady is a live Chromium launch check (cached 60 s);
+  // autosubmitEnabled alone only says the flag is on.
+  const ats = await checkAutosubmitReady();
+  res.json({ autoSubmitEnabled: ats.autosubmitEnabled, autosubmitReady: ats.autosubmitReady, browserAvailable: ats.browserAvailable, autosubmitReason: ats.reason, automations: automation.listAutomations(req.user.id) });
+}));
 router.post('/automations', auth.requireAuth, asyncHandler(async (req, res) => {
   if (req.body?.mode === 'auto' && !require('./ats/submit').autoSubmitEnabled()) {
     return res.status(409).json({ error: 'Automatic board submission is off. Choose review mode.' });

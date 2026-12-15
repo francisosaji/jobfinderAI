@@ -327,7 +327,10 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
 
   const selectedVisible = visible.filter(j => selected.has(j.id)).length;
   const supported = visible.filter(eligible);
-  const confirmed = runItems.filter(i => i.status === 'submitted').length;
+  // Confirmed means the employer confirmed receipt (confirmation stored
+  // on the item). A row that is merely "submitted" in Jobfinda without
+  // a confirmation does not count — Dec 15, 2026.
+  const confirmed = runItems.filter(i => i.status === 'submitted' && i.hasConfirmation).length;
   const toggle = (id) => {
     setSelected((prev) => {
       const next = new Set(visible.filter(j => prev.has(j.id)).map(j=>j.id));
@@ -599,7 +602,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
             <div className="progress-fill" style={{ width: `${run.total ? Math.floor((confirmed / run.total) * 100) : 0}%` }} />
           </div>
           <p className="small muted" style={{ marginTop: 8 }}>
-            {confirmed} of {run.total} submissions confirmed · {run.creditsCharged || 0} credits used (5 per submitted application)
+            {confirmed} of {run.total} confirmed by the employer · {run.creditsCharged || 0} credits used (5 per confirmed application)
           </p>
           {needsClickCount > 0 && (
             <div className="needs-login-banner">
@@ -663,6 +666,18 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
                   {item.reason && (
                     <p className={`small ${isNeedsLogin ? 'needs-login-text' : 'muted'}`} style={{ margin: '6px 0 0' }}>
                       {item.reason}
+                    </p>
+                  )}
+                  {item.diagnostics?.reason && (
+                    <p className="small muted" style={{ margin: '4px 0 0' }}>
+                      Stopped at: {item.diagnostics.stage || 'submit'} — {item.diagnostics.reason}
+                      {item.diagnostics.counts?.requiredUnmapped ? ` (${item.diagnostics.counts.requiredUnmapped} required question${item.diagnostics.counts.requiredUnmapped === 1 ? '' : 's'} unanswered)` : ''}
+                      {item.diagnostics.error ? ` — ${item.diagnostics.error}` : ''}
+                    </p>
+                  )}
+                  {isDone && item.confirmation?.text && (
+                    <p className="small" style={{ margin: '4px 0 0' }}>
+                      Employer confirmation: {item.confirmation.text}
                     </p>
                   )}
                   {isAsking && (

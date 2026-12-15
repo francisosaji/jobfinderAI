@@ -149,7 +149,10 @@ export default function Applications({ refreshUser, onHistoryChange }) {
     finally { setAnswering(''); }
   };
 
-  const submitted = history.filter((h) => h.status === 'submitted');
+  // Confirmed means the employer confirmed receipt (confirmation stored
+  // on the row). A row that is merely "submitted" in Jobfinda without
+  // a confirmation does not count — Dec 15, 2026.
+  const submitted = history.filter((h) => h.status === 'submitted' && h.hasConfirmation);
   const interviewing = history.filter((h) => stageOf(h) === 'Interviewing').length;
   const offers = history.filter((h) => stageOf(h) === 'Offer').length;
   const totalCredits = history.reduce((sum, h) => sum + (h.creditsCharged ?? h.creditsUsed ?? h.credits ?? 0), 0);
@@ -169,7 +172,16 @@ export default function Applications({ refreshUser, onHistoryChange }) {
     setAnswering(app.id);
     setError('');
     try {
-      await api.submitDraft(app.jobId);
+      // Branch on the decision the server returns instead of silently
+      // reloading History: a hold must tell the user which gate stopped it.
+      const result = await api.submitDraft(app.jobId);
+      if (result?.needsLive) {
+        announce('Form reopened — finish it below, then choose Continue to submit.');
+      } else if (result?.needsAnswers) {
+        announce('More answers are needed — see the questions below.');
+      } else if (result?.explanation) {
+        setError(`${result.reasonCode ? `[${result.reasonCode}] ` : ''}${result.explanation}`);
+      }
       await load(app.id);
     } catch (err) { setError(err.message); }
     finally { setAnswering(''); }
@@ -272,7 +284,11 @@ export default function Applications({ refreshUser, onHistoryChange }) {
                 {['Job board','Check with employer','Review form'].includes(nextStep(a)) && (a.packet?.applyUrl || a.job?.url) &&
                   <a className="btn btn-outline btn-sm" href={a.packet?.applyUrl || a.job.url} target="_blank" rel="noreferrer">Open posting <ExternalIcon size={14}/></a>}
               </div>}
-              {!done && a.failureReason && <details><summary>Why did this stop?</summary><p>{a.failureReason}</p></details>}
+              {!done && a.failureReason && <details><summary>Why did this stop?</summary><p>{a.failureReason}</p>
+                {a.diagnostics?.reason && <p className="small muted">Stopped at: {a.diagnostics.stage || 'submit'} — {a.diagnostics.reason}{a.diagnostics.error ? ` — ${a.diagnostics.error}` : ''}</p>}
+              </details>}
+              {done && a.confirmation?.text && <p className="small">Employer confirmation: {a.confirmation.text}{a.confirmation.at ? ` · ${new Date(a.confirmation.at).toLocaleString()}` : ''}</p>}
+              {done && !a.hasConfirmation && <p className="small">No employer confirmation was recorded for this application — check with the employer before applying again.</p>}
               {pending(a) && <p>Check for an employer receipt. Avoid sending the application twice.</p>}
               {!archived && !held && ['failed','cancelled'].includes(a.status) && <button className="btn btn-sm" disabled={!!answering} onClick={()=>retry(a)}>Retry preparation only</button>}
               {!archived && !held && <>

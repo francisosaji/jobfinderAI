@@ -89,6 +89,12 @@ function serializeItem(row) {
     resumeId: packet.resumeId || null,
     liveKind: packet.liveKind || (row.status === 'needs_captcha' ? 'captcha' : null),
     applyUrl: packet.applyUrl || null,
+    // Phase 0: which gate stopped this item, and whether the employer
+    // actually confirmed it — the client shows these, not just a pill.
+    reasonCode: (packet.atsDiagnostics && packet.atsDiagnostics.reason) || null,
+    diagnostics: packet.atsDiagnostics || null,
+    confirmation: packet.confirmation || null,
+    hasConfirmation: !!(packet.confirmation),
     createdAt: row.created_at, updatedAt: row.updated_at,
   };
 }
@@ -414,6 +420,9 @@ function cancelBulkRun(userId, runId) {
 
 function recoverInterruptedRuns() {
   const d = getDb();
+  // Expired submission claims are swept here and every 5 minutes
+  // (index.js): a crash must never leave a user locked out of applying.
+  try { require('./apply').cleanupExpiredClaims(); } catch { /* table may predate the migration */ }
   const reason = live.handoffReason('lost');
   d.prepare(`UPDATE applications SET status='needs_click', failure_reason=? WHERE status IN ('needs_captcha','needs_live')`).run(reason);
   const runs = d.prepare(`SELECT * FROM bulk_runs WHERE status IN ('running','queued')`).all();
