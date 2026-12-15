@@ -151,7 +151,7 @@ export default function LiveForm({ applicationId, kind, onDone }) {
         const result = await api.liveInput(applicationId, body);
         setField(result.field || null);
         setFeedback('');
-        if (body.type === 'insert') {
+        if (body.type === 'insert' || body.type === 'choose') {
           setDraft('');
           setInputError('');
           setFeedback('Input sent. Check the employer form before continuing.');
@@ -253,6 +253,7 @@ export default function LiveForm({ applicationId, kind, onDone }) {
       sendInput({ type: 'scroll', deltaX: -dx, deltaY: -dy });
       return;
     }
+    if (draft) { setFeedback('Insert or clear your draft before selecting another field.'); return; }
     const image = screenRef.current.querySelector('img');
     if (!image) return;
     const rect = image.getBoundingClientRect();
@@ -326,25 +327,35 @@ export default function LiveForm({ applicationId, kind, onDone }) {
           {['Shift+Tab','Tab'].map(key=><button key={key} type="button" className="btn btn-outline btn-sm" disabled={disabled || !!pending || !!draft}
             onClick={()=>sendInput({type:'key',key})}>{key==='Tab'?'Next field':'Previous field'}</button>)}
         </div>
-        <p className="small muted">Select a text box in the employer form or find the next required text field. Check menus and uploads separately. Never enter passwords.</p>
+        <p className="small muted">Select a text field or dropdown, or find the next blank required field. Check uploads and custom menus separately. Never enter passwords.</p>
         <label htmlFor={'live-type-' + applicationId} aria-live="polite">
-          {field ? field.label + (field.required?' · Required':'') : 'Select a text field'}
+          {field ? field.label + (field.required?' · Required':'') : 'Select a field'}
         </label>
+        {field?.choices && !draft ? <select ref={editor} id={'live-type-'+applicationId}
+          style={{width:'100%',padding:12,borderRadius:10,fontSize:16}} disabled={disabled || !!pending} value=""
+          onChange={event=>{
+            const option=field.choices.find(o=>String(o.index)===event.target.value);
+            if (option) sendInput({type:'choose',revision:field.revision,index:option.index,label:option.label});
+          }}>
+          <option value="" disabled>Choose an employer option</option>
+          {field.choices.map(o=><option key={o.index} value={o.index}>{o.label}</option>)}
+        </select> : <>
         {field?.filled && <small>This field already has text. Inserting adds text at the cursor.</small>}
         <textarea ref={editor} id={'live-type-' + applicationId} rows={3} maxLength={10000} readOnly={!!pending || busy || !field || offline}
           value={draft} placeholder={field?'Type your answer here':'Choose a field to start typing'} onChange={event=>{setDraft(event.target.value);setFeedback('');}} autoComplete="off" />
         <div className="guided-tools">
-          <button type="button" className="btn btn-sm" disabled={disabled || !!pending || !draft || !field}
+          <button type="button" className="btn btn-sm" disabled={disabled || !!pending || !draft || !field || !!field.choices}
             onClick={()=>sendInput({type:'insert',text:draft,revision:field.revision})}>Insert answer</button>
           <button type="button" className="btn-ghost btn-sm" disabled={!!pending || !draft} onClick={()=>setDraft('')}>Clear draft</button>
         </div>
+        </>}
         <p role="status" className="small">{pending?'Updating the form…':feedback || (draft?'Insert or clear this answer before continuing.':'')}</p>
         {inputError && <div role="alert">{inputError} <button type="button" onClick={()=>setInputError('')}>I checked the form</button></div>}
         <details>
           <summary>Keyboard and dropdown controls</summary>
           <div className="guided-tools">
             {Object.entries({ArrowUp:'↑ Option',ArrowDown:'↓ Option',Space:'Toggle',Escape:'Esc',Backspace:'Backspace'}).map(([key,label]) =>
-              <button key={key} type="button" className="btn btn-outline btn-sm" disabled={disabled || !!pending} onClick={()=>sendInput({type:'key',key})}>{label}</button>)}
+              <button key={key} type="button" className="btn btn-outline btn-sm" disabled={disabled || !!pending || !!draft} onClick={()=>sendInput({type:'key',key})}>{label}</button>)}
           </div>
         </details>
         <footer>
@@ -359,3 +370,4 @@ export default function LiveForm({ applicationId, kind, onDone }) {
     </dialog>
   );
 }
+
