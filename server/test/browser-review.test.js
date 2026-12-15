@@ -131,8 +131,18 @@ test('Block Apply reveals only the matching board frame and accepts applicant in
   assert.deepEqual(await fillAnswers(frame,[{name:'first_name',label:'First Name',value:'Alex',required:true}]),[]);
   assert.equal(await frame.locator('#first_name').inputValue(),'Alex');
   live.tryAdopt({page,inputFrame:frame,applicationId:'embed',userId:'candidate'});
-  await frame.locator('#last_name').click();
-  await live.applyInput('candidate','embed',{type:'insert',text:'Example'});
+  const input = body => live.applyInput('candidate','embed',body);
+  const { field } = await input({type:'nextBlank'});
+  assert.equal(field.label,'last name');
+  assert.equal(field.required,true);
+  await frame.locator('#first_name').click();
+  await assert.rejects(input({type:'insert',text:'Wrong',revision:field.revision}),{status:409});
+  assert.equal(await frame.locator('#first_name').inputValue(),'Alex');
+  const next = await input({type:'nextBlank'});
+  const updated = await input({type:'insert',text:'Example',revision:next.field.revision});
+  assert.equal(updated.field.filled,true);
+  assert.equal(JSON.stringify(updated.field).includes('Example'),false);
+  await assert.rejects(input({type:'nextBlank'}),{status:409});
   assert.equal(await frame.locator('#last_name').inputValue(),'Example');
   assert.equal(await page.frame({url:/token=321$/}).locator('#first_name').inputValue(),'');
 });
@@ -168,3 +178,4 @@ test('saved contact aliases work while verification stays out of applicant memor
   assert.deepEqual(result.answers.map(a=>a.value),['Alex','5550100']);
   assert.equal(isAnswerableQuestion({key:'q:email_verification_code',label:'Email verification code'}),false);
 });
+
