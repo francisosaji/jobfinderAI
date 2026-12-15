@@ -290,9 +290,9 @@ export default function LiveForm({ applicationId, kind, onDone }) {
         <p role="status" className="small">{pending ? 'Sending input…' : draft ? 'Insert or clear your answer before continuing.' : 'Check your answers in the form. Use Continue below to hand it back to Jobfinda for submission.'}</p>
         {inputError && <div role="alert">{inputError} <button type="button" onClick={() => setInputError('')}>I checked the form</button></div>}
       </div>
-      {notice && <p className="small needs-login-text">{notice}</p>}
+      {notice && <p role="status" className="small needs-login-text">{notice}</p>}
       <div className="needs-login-actions">
-        <button type="button" className="btn btn-sm" disabled={disabled || !!pending || !!draft || !!inputError} onClick={() => finish('continue')}>{busy ? 'Checking…' : 'Continue to submit'}</button>
+        <button type="button" className="btn btn-sm" disabled={disabled || !!pending || !!draft || !!inputError} onClick={() => finish('continue')}>{busy ? 'Checking…' : /without resubmitting/.test(notice) ? 'Check receipt' : 'Continue to submit'}</button>
         <button type="button" className="btn btn-outline btn-sm" disabled={busy} onClick={() => finish('cancel')}>Cancel</button>
       </div>
     </div>
