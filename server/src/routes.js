@@ -248,6 +248,7 @@ router.get('/applications/:id/live/frame', auth.requireAuth, asyncHandler(async 
   if (out.done || !out.frame) return res.json({ status: out.status, kind: out.kind, reason: out.reason || '', notice: out.notice || '' });
   res.set('Cache-Control', 'no-store');
   res.type('jpeg');
+  if (out.notice) res.set('X-Live-Notice', encodeURIComponent(JSON.stringify(out.notice)));
   res.send(out.frame);
 }));
 router.post('/applications/:id/live/input', auth.requireAuth, asyncHandler(async (req, res) => {

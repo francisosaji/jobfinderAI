@@ -105,7 +105,7 @@ test('an idle session closes after 10 minutes and hands back the packet', async 
   assert.strictEqual(status.status, 'needs_click');
 });
 
-test('captcha solved path clicks submit only after a token or a gone challenge', async () => {
+test('captcha solved path clicks submit only after verification and challenge closure', async () => {
   const state = { token: false, challenge: false };
   const { page, browser } = mockPage(state);
   const settled = [];
@@ -135,6 +135,13 @@ test('captcha solved path clicks submit only after a token or a gone challenge',
   state.challenge = false;
   state.token = false;
   await live.capture(session);
+  assert.strictEqual(confirms, 0, 'dismissal is not verification');
+  state.token = true;
+  state.challenge = true;
+  await live.capture(session);
+  assert.strictEqual(confirms, 0);
+  state.challenge = false;
+  await live.capture(session);
   const finished = await live.waitFor('app-token');
   assert.strictEqual(confirms, 1);
   assert.strictEqual(finished.confirmed, true);
@@ -145,7 +152,7 @@ test('captcha solved path clicks submit only after a token or a gone challenge',
   assert.strictEqual(live.activeCount(), 0);
 });
 
-test('a rejection after the token is present falls back without charging', async () => {
+test('a repeated CAPTCHA keeps the session open without automatic retries', async () => {
   const state = { token: true, challenge: false };
   const { page, browser } = mockPage(state);
   const settled = [];
@@ -163,13 +170,13 @@ test('a rejection after the token is present falls back without charging', async
     confirm: async () => ({ captcha: true, confirmed: false }),
   });
   await live.capture(session);
-  const finished = await live.waitFor('app-reject');
-  assert.strictEqual(finished.confirmed, false);
-  assert.match(finished.reason, /did not accept the application after the captcha/);
-  assert.match(finished.reason, /Your answers are below/);
-  assert.doesNotMatch(finished.reason, /solve|bypass/i);
-  assert.strictEqual(settled[0].confirmed, false);
-  assert.strictEqual(browser.closed, true);
+  await session.chain;
+  await live.capture(session);
+  assert.strictEqual(session.status, 'open');
+  assert.match(session.notice, /captcha/i);
+  assert.strictEqual(session.autoTried, true);
+  assert.strictEqual(settled.length, 0);
+  assert.strictEqual(browser.closed, false);
 });
 
 test('Done, continue keeps the page open when the site has not confirmed', async () => {
@@ -233,4 +240,37 @@ test('passive badges and hidden frames do not prompt an applicant to solve a cha
   for (const frame of frames) frame.getBoundingClientRect = () => ({width: 300, height: 80});
   assert.deepStrictEqual(frames.map(actionableWidget), [false, false, false, true]);
   dom.window.close();
+});
+
+test('late employer receipts are recognized without a second submission', async () => {
+  const { clickSubmitAndConfirm } = require('../src/ats/browser');
+  for (const receipt of ["We've received your application.", 'Your application has been sent!', 'Application received']) {
+    let body = 'Submit application';
+    let clicks = 0;
+    const page = {
+      evaluate: async () => '',
+      locator: () => ({
+        innerText: async () => body,
+        filter() { return this; }, first() { return this; }, count: async () => 1,
+        click: async opts => {
+          if (opts.trial) return;
+          clicks++;
+          throw Error('navigation interrupted');
+        },
+      }),
+      screenshot: async () => {},
+    };
+    assert.ok((await clickSubmitAndConfirm(page, {})).unrecognized);
+    body = 'Your application was not submitted';
+    assert.ok((await clickSubmitAndConfirm(page, {})).unrecognized);
+    body = receipt;
+    assert.equal((await clickSubmitAndConfirm(page, {})).confirmed, true);
+    assert.equal(clicks, 1);
+  }
+});
+
+test('existing receipt text never proves a new application', async () => {
+  const { clickSubmitAndConfirm } = require('../src/ats/browser');
+  const page = { locator: () => ({ innerText: async () => 'Thank you for applying' }) };
+  assert.ok((await clickSubmitAndConfirm(page, {})).unrecognized);
 });

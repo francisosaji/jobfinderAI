@@ -158,7 +158,9 @@ export const api = {
       err.status = res.status;
       throw err;
     }
-    return { done: false, blob: await res.blob() };
+    const message = res.headers.get('X-Live-Notice');
+    const notice = message ? JSON.parse(decodeURIComponent(message)) : '';
+    return { done: false, blob: await res.blob(), notice };
   },
   cancelBulkRun: (runId) => request(`/applications/bulk/${encodeURIComponent(runId)}/cancel`, { method: 'POST' }),
   getSavedJobs: () => request('/saved-jobs'),

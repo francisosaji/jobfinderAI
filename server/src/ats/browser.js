@@ -699,7 +699,10 @@ async function maybeHoldLive(page, browser, ctx, meta, kind) {
   if (!ctx || !ctx.liveHandoff || !ctx.userId || !ctx.applicationId) return null;
   await revealLiveTarget(page, kind);
   if (kind === 'captcha') logAts('log', { ...meta, stage: 'captcha', result: 'in_view' });
+  if (!initialReceipts.has(page)) initialReceipts.set(page, await readReceipt(page));
   const adopted = live.tryAdopt({
+    notice: pendingPages.has(page) ? pendingNotice : ctx.notice,
+    checkOnly: () => pendingPages.has(page),
     page,
     browser,
     userId: ctx.userId,
@@ -719,7 +722,40 @@ async function maybeHoldLive(page, browser, ctx, meta, kind) {
   };
 }
 
+const receipt = /^(?:thank(?:s| you) for (?:applying|submitting your application|your application)|(?:your )?application (?:has been |was )?(?:successfully )?(?:received|submitted|sent)|we(?: have|['’]ve)? received your application)(?:[.!…\s]*$|[.!]\s+|\s+to\s+)/i;
+const pendingPages = new WeakSet();
+const initialReceipts = new WeakMap();
+
+async function readReceipt(page) {
+  const text = await page.locator('body').innerText({ timeout: 3000 });
+  return text.split('\n').map(s => s.trim()).find(s => receipt.test(s));
+}
+
+async function fieldPrompt(page) {
+  return page.evaluate(() => {
+    const field = [...document.querySelectorAll('form :invalid, [aria-invalid="true"], .ashby-application-form-field-entry :invalid')]
+      .find(el => el.getClientRects().length && !el.disabled && !el.matches('fieldset,form'));
+    if (!field) return '';
+    field.scrollIntoView({ block: 'center' });
+    const label = field.labels?.[0]?.innerText || field.getAttribute('aria-label') ||
+      field.closest('.ashby-application-form-field-entry')?.querySelector('.ashby-application-form-question-title')?.innerText;
+    return label ? 'Please check “' + label.trim().slice(0, 110) + '”, then choose Continue.' :
+      'Please correct the highlighted field, then choose Continue.';
+  });
+}
+
+const pendingNotice = 'I clicked Submit but have not confirmed receipt. Choose Continue to check again without resubmitting.';
+
 async function clickSubmitAndConfirm(page, meta) {
+  const current = await readReceipt(page);
+  if (current && initialReceipts.has(page) && current !== initialReceipts.get(page)) {
+    return recordReceipt(page, meta, current);
+  }
+  if (pendingPages.has(page)) return { unrecognized: true, notice: pendingNotice };
+  if (current) return { unrecognized: true, notice: 'Check for an existing receipt before applying again.' };
+  initialReceipts.set(page, current);
+  const notice = await fieldPrompt(page);
+  if (notice) return { unrecognized: true, notice };
   const button = page.locator(SUBMIT_BUTTON_SELECTOR).filter({ visible: true }).first();
   if (!(await button.count())) {
     logAts('error', { ...meta, stage: 'submit', result: 'not_clicked', reason: 'submit_button_missing' });
@@ -729,16 +765,29 @@ async function clickSubmitAndConfirm(page, meta) {
       diagnostics: makeAtsDiagnostics({ stage: 'submit', reason: 'submit_button_missing' }),
     };
   }
-  const receipt = /thank(?:s| you) for (?:applying|submitting your application|your application)|application (?:has been |was )?(?:successfully )?(?:received|submitted)|we (?:have )?received your application/i;
-  const before = await page.locator('body').innerText();
-  if (receipt.test(before)) return { unrecognized: true };
   logAts('log', { ...meta, stage: 'submit', result: 'click' });
-  await button.click({ timeout: 8000 });
   try {
-    await page.waitForFunction(pattern => new RegExp(pattern, 'i').test(document.body?.innerText || ''), receipt.source, { timeout: 15000 });
+    await button.click({ trial: true, timeout: 3000 });
   } catch {
-    const after = await pageBlocked(page);
-    if (after && after.captcha) {
+    return { unrecognized: true, notice: 'Submit is unavailable. Check the required fields and verification, then choose Continue.' };
+  }
+  pendingPages.add(page);
+  try {
+    await button.click({ timeout: 8000 });
+  } catch {
+    return { unrecognized: true, notice: pendingNotice };
+  }
+  try {
+    await page.waitForFunction(pattern => (document.body?.innerText || '').split('\n').some(s => new RegExp(pattern, 'i').test(s.trim())), receipt.source, { timeout: 15000 });
+  } catch {
+    const notice = await fieldPrompt(page).catch(() => '');
+    if (notice) {
+      pendingPages.delete(page);
+      return { unrecognized: true, notice };
+    }
+    const after = await pageBlocked(page).catch(() => null);
+    if (after && after.captcha && !await page.evaluate(() => [...document.querySelectorAll('[name="g-recaptcha-response"],[name="h-captcha-response"],[name="cf-turnstile-response"]')].some(el => el.value?.trim()))) {
+      pendingPages.delete(page);
       logAts('error', { ...meta, stage: 'captcha', result: 'detected' });
       logAts('error', { ...meta, stage: 'confirmation', result: 'none', reason: 'captcha' });
       return { captcha: true, diagnostics: makeAtsDiagnostics({ stage: 'captcha', reason: 'captcha' }) };
@@ -748,11 +797,16 @@ async function clickSubmitAndConfirm(page, meta) {
       return { loginWall: true, diagnostics: makeAtsDiagnostics({ stage: 'submit', reason: 'login_wall' }) };
     }
     logAts('error', { ...meta, stage: 'confirmation', result: 'missing', reason: 'not_confirmed' });
-    return { unrecognized: true, diagnostics: makeAtsDiagnostics({ stage: 'confirmation', reason: 'not_confirmed' }) };
+    return { unrecognized: true, notice: pendingNotice, diagnostics: makeAtsDiagnostics({ stage: 'confirmation', reason: 'not_confirmed' }) };
   }
   const text = await page.locator('body').innerText().catch(() => '');
   const line = (text || '').split('\n').map((s) => s.trim()).find((s) => receipt.test(s));
   if (!line) return { unrecognized: true };
+  return recordReceipt(page, meta, line);
+}
+
+async function recordReceipt(page, meta, line) {
+  pendingPages.delete(page);
   let screenshotPath = null;
   try {
     const dir = path.join(DATA_DIR, 'ats-confirmations');
@@ -813,7 +867,7 @@ async function submitHostedForm({ reviewFirst = false, applyUrl, answers, confir
       if (held) return held;
       return { ...clicked, liveUnavailable: 'cap' };
     }
-    const held = await maybeHoldLive(page, browser, { liveHandoff: true, userId, applicationId, jobId, atsType, confirmationId }, meta, 'review');
+    const held = await maybeHoldLive(page, browser, { liveHandoff: true, userId, applicationId, jobId, atsType, confirmationId, notice: clicked?.notice }, meta, 'review');
     if (held) return held;
     return clicked || {
       unrecognized: true,
@@ -824,6 +878,7 @@ async function submitHostedForm({ reviewFirst = false, applyUrl, answers, confir
 }
 
 module.exports = {
+  clickSubmitAndConfirm,
   actionableWidget,
   loadPlaywright,
   submitHostedForm,
