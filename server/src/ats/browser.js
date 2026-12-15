@@ -505,7 +505,8 @@ async function withPage(applyUrl, fn, ctx) {
     let form;
     try {
       form = await blockForm(page, applyUrl);
-      await form.waitForSelector(form === page ? plan.selector : 'input#first_name, input[name="first_name"], input[type="email"]', { timeout: plan.timeoutMs });
+      if (form === page) await page.waitForSelector(plan.selector, { timeout: plan.timeoutMs });
+      else await form.waitForSelector('input#first_name, input[name="first_name"], input[type="email"]', { timeout: plan.timeoutMs });
     } catch (err) {
       logAts('error', { ...meta, stage: 'navigation', result: 'form_timeout', error: err });
       if (!form && /^(www\.)?block\.xyz$/.test(new URL(applyUrl).hostname)) {
