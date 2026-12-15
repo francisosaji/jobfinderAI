@@ -1,3 +1,4 @@
+import './guided-browser.css';
 import React, { useEffect, useRef, useState } from 'react';
 import { api, getToken } from '../lib/api.js';
 
@@ -121,7 +122,7 @@ export function AnswerCopies({ fields, coverLetter, resumeId, reason }) {
 export default function LiveForm({ applicationId, kind, onDone }) {
   const [frameUrl, setFrameUrl] = useState('');
   const [notice, setNotice] = useState('');
-  const [statusText, setStatusText] = useState('Opening the filled form…');
+  const [statusText, setStatusText] = useState('Opening the employer page…');
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState('');
   const screenRef = useRef(null);
@@ -132,14 +133,36 @@ export default function LiveForm({ applicationId, kind, onDone }) {
   const [inputError, setInputError] = useState('');
   const [offline, setOffline] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [field, setField] = useState(null);
+  const [feedback, setFeedback] = useState('');
+  const panel = useRef(null);
+  const editor = useRef(null);
+  const requestFrame = useRef(null);
+  useEffect(() => {
+    if (panel.current.open) panel.current.close();
+    if (expanded) panel.current.showModal();
+    else panel.current.show();
+  }, [expanded]);
   const sendInput = (body) => {
     if (busy || offline || !frameUrl) return;
     setPending(n => n + 1);
     chainRef.current = chainRef.current.then(async () => {
       try {
-        await api.liveInput(applicationId, body);
-        if (body.type === 'insert') setDraft('');
+        const result = await api.liveInput(applicationId, body);
+        setField(result.field || null);
+        setFeedback('');
+        if (body.type === 'insert') {
+          setDraft('');
+          setInputError('');
+          setFeedback('Input sent. Check the employer form before continuing.');
+        } else if (body.type === 'nextBlank' || body.type === 'click') {
+          if (result.field) requestAnimationFrame(() => editor.current?.focus());
+          else setFeedback('For text, select the inside of a text box or use Find next blank.');
+        }
+        requestFrame.current?.();
       } catch (err) {
+        setField(null);
+        if (body.type === 'nextBlank') { setFeedback(err.message); return; }
         setInputError(err.message || 'Input failed. Check the form before continuing.');
       } finally { setPending(n => n - 1); }
     });
@@ -152,7 +175,11 @@ export default function LiveForm({ applicationId, kind, onDone }) {
   useEffect(() => {
     if (!applicationId) return undefined;
     let stopped = false;
+    let timer, fetching = false, again = false;
     const tick = async () => {
+      clearTimeout(timer);
+      if (fetching) { again = true; return; }
+      fetching = true;
       if (stopped) return;
       try {
         const frame = await api.liveFrame(applicationId);
@@ -179,17 +206,27 @@ export default function LiveForm({ applicationId, kind, onDone }) {
           return;
         }
       }
-      if (!stopped) setTimeout(tick, 1000);
+      fetching = false;
+      if (!stopped) timer = setTimeout(tick, again ? 0 : 1000);
+      again = false;
     };
+    requestFrame.current = tick;
     tick();
     const node = screenRef.current;
+    let wheelTimer, amount = 0;
     const onWheel = (event) => {
       event.preventDefault();
-      sendRef.current({ type: 'scroll', deltaX: event.deltaX, deltaY: event.deltaY });
+      amount += event.deltaY * (event.deltaMode === 1 ? 16 : 1);
+      if (!wheelTimer) wheelTimer = setTimeout(() => {
+        sendRef.current({type:'scroll', deltaX:0, deltaY:amount});
+        amount = 0; wheelTimer = null;
+      },100);
     };
     if (node) node.addEventListener('wheel', onWheel, { passive: false });
     return () => {
       stopped = true;
+      clearTimeout(timer); clearTimeout(wheelTimer);
+      requestFrame.current = null;
       if (node) node.removeEventListener('wheel', onWheel);
       if (urlRef.current) URL.revokeObjectURL(urlRef.current);
     };
@@ -219,6 +256,8 @@ export default function LiveForm({ applicationId, kind, onDone }) {
     const image = screenRef.current.querySelector('img');
     if (!image) return;
     const rect = image.getBoundingClientRect();
+    if (event.clientX < rect.left || event.clientX >= rect.right ||
+        event.clientY < rect.top || event.clientY >= rect.bottom) return;
     sendInput({
       type: 'click',
       x: event.clientX - rect.left,
@@ -246,20 +285,20 @@ export default function LiveForm({ applicationId, kind, onDone }) {
   };
 
   const disabled = busy || offline || !frameUrl;
-  const title = kind === 'captcha' ? 'Complete the employer’s CAPTCHA' : 'You control the application browser';
+  const checkOnly = /without resubmitting/i.test(notice);
   return (
-    <div className={expanded ? "live-handoff browser-expanded" : "live-handoff"}>
-      <h4 style={{ margin: '10px 0 6px' }}>{title}</h4>
-      <p className="small muted" style={{ marginTop: 0 }}>A “protected by reCAPTCHA” badge is informational. Scroll to the application, review required fields and complete any visible verification yourself. Never enter passwords here. Continue can send the application.</p>
-      <div className="needs-login-actions">
+    <dialog ref={panel} aria-label="Application browser" className="guided-form"
+      onCancel={event => { event.preventDefault(); setExpanded(false); }}>
+      <header>
+        <strong>Application browser</strong>
+        <span role="status">{offline ? 'Reconnecting…' : frameUrl ? 'Connected' : 'Connecting…'}</span>
         <button type="button" className="btn btn-outline btn-sm" onClick={() => setExpanded(!expanded)}>{expanded ? 'Back to dashboard' : 'Expand browser'}</button>
-        <button type="button" className="btn btn-outline btn-sm" disabled={busy || !frameUrl} onClick={() => sendInput({ type: 'scroll', deltaX: 0, deltaY: -480 })}>Scroll up</button>
-        <button type="button" className="btn btn-outline btn-sm" disabled={busy || !frameUrl} onClick={() => sendInput({ type: 'scroll', deltaX: 0, deltaY: 480 })}>Scroll down</button>
-      </div>
-      <p className="small muted">{kind === 'captcha' ? 'After verification the agent may resume automatically. Check Job History before retrying.' : 'Tap a form field before typing below.'}</p>
+      </header>
       {statusText && <p className="small">{statusText}</p>}
+      <div className="guided-layout">
+      <div className="guided-preview">
       <div
-        className="live-screen"
+        className="guided-screen"
         ref={screenRef}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
@@ -273,28 +312,50 @@ export default function LiveForm({ applicationId, kind, onDone }) {
           <div className="live-screen-placeholder" />
         )}
       </div>
-      <div className="browser-controls">
+        <div className="guided-tools">
+          {[-480,480].map(deltaY => <button key={deltaY} type="button" className="btn btn-outline btn-sm" disabled={disabled}
+            onClick={()=>sendInput({type:'scroll',deltaX:0,deltaY})}>{deltaY<0?'↑ Scroll up':'↓ Scroll down'}</button>)}
+        </div>
+      </div>
+      <div className="guided-controls">
         {offline && <p role="alert">Connection interrupted. Waiting for a fresh view…</p>}
-        <div className="needs-login-actions">
-          {Object.entries({ 'Shift+Tab': 'Previous field', Tab: 'Next field', ArrowUp: '↑ Option', ArrowDown: '↓ Option', Space: 'Toggle', Escape: 'Esc', Backspace: 'Backspace' }).map(([key, label]) =>
-            <button type="button" className="btn btn-outline btn-sm" key={key} disabled={disabled} onClick={() => sendInput({ type: 'key', key })}>{label}</button>)}
+        {kind === 'captcha' && <p>Complete any visible CAPTCHA yourself. A protection badge alone requires no action. The agent may resume after verification.</p>}
+        {notice && <p role="status" className="guided-note">{notice}</p>}
+        <div className="guided-tools">
+          <button type="button" className="btn btn-sm" disabled={disabled || !!pending || !!draft} onClick={()=>sendInput({type:'nextBlank'})}>Find next blank</button>
+          {['Shift+Tab','Tab'].map(key=><button key={key} type="button" className="btn btn-outline btn-sm" disabled={disabled || !!pending || !!draft}
+            onClick={()=>sendInput({type:'key',key})}>{key==='Tab'?'Next field':'Previous field'}</button>)}
         </div>
-        <label className="small" htmlFor={'live-type-' + applicationId}>Select a field above, then enter your answer here</label>
-        <textarea id={'live-type-' + applicationId} rows={3} maxLength={10000} disabled={busy || pending > 0}
-          value={draft} onChange={event => setDraft(event.target.value)} autoComplete="off" />
-        <div className="needs-login-actions">
-          <button type="button" className="btn btn-outline btn-sm" disabled={disabled || !!pending || !draft}
-            onClick={() => sendInput({type:'insert', text:draft})}>Insert answer</button>
-          <button type="button" className="btn-ghost btn-sm" disabled={!!pending || !draft} onClick={() => setDraft('')}>Clear draft</button>
+        <p className="small muted">Select a text box in the employer form or find the next required text field. Check menus and uploads separately. Never enter passwords.</p>
+        <label htmlFor={'live-type-' + applicationId} aria-live="polite">
+          {field ? field.label + (field.required?' · Required':'') : 'Select a text field'}
+        </label>
+        {field?.filled && <small>This field already has text. Inserting adds text at the cursor.</small>}
+        <textarea ref={editor} id={'live-type-' + applicationId} rows={3} maxLength={10000} readOnly={!!pending || busy || !field || offline}
+          value={draft} placeholder={field?'Type your answer here':'Choose a field to start typing'} onChange={event=>{setDraft(event.target.value);setFeedback('');}} autoComplete="off" />
+        <div className="guided-tools">
+          <button type="button" className="btn btn-sm" disabled={disabled || !!pending || !draft || !field}
+            onClick={()=>sendInput({type:'insert',text:draft,revision:field.revision})}>Insert answer</button>
+          <button type="button" className="btn-ghost btn-sm" disabled={!!pending || !draft} onClick={()=>setDraft('')}>Clear draft</button>
         </div>
-        <p role="status" className="small">{pending ? 'Sending input…' : draft ? 'Insert or clear your answer before continuing.' : 'Check your answers in the form. Use Continue below to hand it back to Jobfinda for submission.'}</p>
-        {inputError && <div role="alert">{inputError} <button type="button" onClick={() => setInputError('')}>I checked the form</button></div>}
+        <p role="status" className="small">{pending?'Updating the form…':feedback || (draft?'Insert or clear this answer before continuing.':'')}</p>
+        {inputError && <div role="alert">{inputError} <button type="button" onClick={()=>setInputError('')}>I checked the form</button></div>}
+        <details>
+          <summary>Keyboard and dropdown controls</summary>
+          <div className="guided-tools">
+            {Object.entries({ArrowUp:'↑ Option',ArrowDown:'↓ Option',Space:'Toggle',Escape:'Esc',Backspace:'Backspace'}).map(([key,label]) =>
+              <button key={key} type="button" className="btn btn-outline btn-sm" disabled={disabled || !!pending} onClick={()=>sendInput({type:'key',key})}>{label}</button>)}
+          </div>
+        </details>
+        <footer>
+          <small>{checkOnly?'Check for a receipt without sending again.':'Review all fields before continuing. Continue can send your application.'}</small>
+          <div className="guided-tools">
+            <button type="button" className="btn btn-sm" disabled={disabled || !!pending || !!draft || !!inputError} onClick={()=>finish('continue')}>{busy?'Checking…':checkOnly?'Check receipt':'Continue to submit'}</button>
+            <button type="button" className="btn btn-outline btn-sm" disabled={busy || !!pending} onClick={()=>finish('cancel')}>Cancel session</button>
+          </div>
+        </footer>
       </div>
-      {notice && <p role="status" className="small needs-login-text">{notice}</p>}
-      <div className="needs-login-actions">
-        <button type="button" className="btn btn-sm" disabled={disabled || !!pending || !!draft || !!inputError} onClick={() => finish('continue')}>{busy ? 'Checking…' : /without resubmitting/.test(notice) ? 'Check receipt' : 'Continue to submit'}</button>
-        <button type="button" className="btn btn-outline btn-sm" disabled={busy} onClick={() => finish('cancel')}>Cancel</button>
       </div>
-    </div>
+    </dialog>
   );
 }
