@@ -74,3 +74,40 @@ test('applicant reviews an incomplete form in Chromium before handing it back', 
   assert.equal(received[0].get('choice'),'B');
   assert.equal(getBalance(user.id),10);
 });
+
+test('controlled fields persist and email verification never repeats submission', async t => {
+  const { fillAnswers, clickSubmitAndConfirm } = require('../src/ats/browser');
+  const browser = await require('playwright').chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent(`<form><input id="first_name" required>
+    <button type="submit">Submit application</button></form>
+    <script>
+      const field = document.querySelector('input');
+      const native = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+      let tracked = '', saved = '';
+      Object.defineProperty(field, 'value', {
+        get: native.get, set(v) { tracked = v; native.set.call(this, v); }
+      });
+      field.oninput = () => { if (tracked !== field.value) saved = field.value; };
+      field.onblur = () => { field.value = saved; };
+      window.posts = 0;
+      document.querySelector('form').onsubmit = e => {
+        e.preventDefault();
+        window.posts++;
+        document.body.insertAdjacentHTML('beforeend','<p>A verification code was sent to your email</p><input maxlength="1" required>');
+      };
+    </script>`);
+  assert.deepEqual(await fillAnswers(page, [{ name:'first_name', label:'First name', value:'Alex', required:true }]), []);
+  await page.locator('#first_name').blur();
+  assert.equal(await page.locator('#first_name').inputValue(), 'Alex');
+  const meta = { atsType:'greenhouse', applicationId:'fixture' };
+  for (let i=0; i<2; i++) {
+    const result = await clickSubmitAndConfirm(page, meta);
+    assert.match(result.notice, /Check your email/);
+    assert.ok(!result.confirmed);
+  }
+  assert.equal(await page.evaluate(() => window.posts), 1);
+  await page.setContent('<p>Thank you for applying!</p>');
+  assert.equal((await clickSubmitAndConfirm(page, meta)).confirmed, true);
+});
