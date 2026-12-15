@@ -7,13 +7,13 @@ const PACKS = [
   { name: 'Max', credits: 400, price: 99 },
 ];
 
-export default function Pricing() {
+export default function Pricing({ user }) {
   return (
     <div className="container" style={{ padding: '40px 0 64px' }}>
       <h1>Pricing</h1>
-      <p className="lede">Start with 3 applications free. Top up in US dollars through Stripe when you need more.</p>
+      <p className="lede">{!user && 'Start with 3 applications free. '}Top up in US dollars through Stripe when you need more.</p>
       <div className="card" style={{ marginBottom: 20 }}>
-        <p style={{ marginTop: 0 }}><strong>15 free credits</strong> when you create an account.</p>
+        {!user && <p style={{ marginTop: 0 }}><strong>15 free credits</strong> when you create an account.</p>}
         <p style={{ marginBottom: 0 }}><strong>5 credits</strong> per confirmed application. For approved email applications, confirmation means mail server acceptance, which does not guarantee inbox delivery. Scanning jobs, tailoring a resume, and writing a cover letter are included.</p>
       </div>
       <div className="grid-3">
@@ -27,7 +27,11 @@ export default function Pricing() {
         ))}
       </div>
       <p style={{ marginTop: 20 }}>
-        <Link to="/signup" className="btn">Create a free account</Link>
+        {user ? (
+          <Link to="/dashboard/credits" className="btn">Top up credits</Link>
+        ) : (
+          <Link to="/signup" className="btn">Create a free account</Link>
+        )}
       </p>
     </div>
   );
