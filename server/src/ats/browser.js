@@ -857,8 +857,8 @@ async function clickSubmitAndConfirm(page, meta) {
     return recordReceipt(page, meta, current);
   }
   if (pendingPages.has(page)) return { unrecognized: true, notice: await emailChallenge(page) ? emailNotice : pendingNotice };
-  if (await emailChallenge(page)) return { unrecognized:true, notice:emailNotice };
   if (current) return { unrecognized: true, notice: 'Check for an existing receipt before applying again.' };
+  if (await emailChallenge(page)) return { unrecognized:true, notice:emailNotice };
   initialReceipts.set(page, current);
   const notice = await fieldPrompt(page);
   if (notice) return { unrecognized: true, notice };
