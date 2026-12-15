@@ -517,7 +517,26 @@ function waitFor(applicationId) {
   });
 }
 
+// Observe existing submissions even when no dashboard is requesting frames.
+async function observeReceipt(session) {
+  if (!session.checkOnly?.() || !session.readConfirmation || session.observing) return;
+  session.observing = true;
+  try {
+    await enqueueSession(session, async () => {
+      const busy = () => session.status !== 'open' || session.cancelRequested ||
+        session.finishPromise || session.receiptFound || !session.checkOnly?.();
+      if (busy()) return;
+      const receipt = await session.readConfirmation();
+      if (receipt?.confirmed && !busy()) {
+        session.receiptFound = true;
+        await closeWith(session, { ...receipt, code:'confirmed' });
+      }
+    });
+  } finally { session.observing = false; }
+}
+
 async function sweep(now = Date.now()) {
+  await Promise.allSettled(activeSessions().map(observeReceipt));
   const due = [...sessions.values()].filter((session) => session.status === 'open' && now - session.lastActivity >= session.idleMs);
   for (const session of due) {
     logAts('error', { ...metaOf(session), stage: 'live_session', result: 'idle_timeout', reason: 'idle_timeout' });
@@ -552,5 +571,7 @@ module.exports = {
   sweep,
   capture,
   resetForTests,
+  awaitingReceipt: (userId, id) => !!ownedOpen(userId, id)?.checkOnly?.(),
   activeCount: () => activeSessions().length,
 };
+

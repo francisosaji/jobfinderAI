@@ -75,6 +75,7 @@ export default function Dashboard({ user }) {
       const data = await api.me();
       const fresh = data.user || data;
       setLiveUser(fresh);
+      setCounts(old => ({ ...old, credits: fresh.credits ?? old.credits }));
       setUser(fresh);
       try { localStorage.setItem('jobfinda_user', JSON.stringify(fresh)); } catch { /* ignore */ }
     } catch { /* keep current user — a transient /me failure never logs out */ }
@@ -92,8 +93,8 @@ export default function Dashboard({ user }) {
       try {
         const h = await api.getHistory();
         const apps = h.applications || h.history || h || [];
-        next.attention = apps.filter(a => ['needs_captcha','needs_live','needs_click','needs_account','in_review'].includes(a.status)).length;
-        next.history = apps.length;
+        next.attention = apps.filter(a => !a.archived && ['needs_captcha','needs_live','needs_click','needs_account','in_review'].includes(a.status)).length;
+        next.history = apps.filter(a => !a.archived).length;
       } catch { /* leave count off */ }
       try {
         const a = await api.getAutomation();
@@ -197,6 +198,10 @@ export default function Dashboard({ user }) {
           user={liveUser}
           onApplied={refreshUser}
           refreshUser={refreshUser}
+          onHistoryChange={apps => setCounts(old => ({ ...old,
+            history: apps.filter(a => !a.archived).length,
+            attention: apps.filter(a => !a.archived && a.status !== 'submitted').length
+          }))}
           onLogout={handleLogout}
           onSelectTab={selectTab}
           mode={tab === 'admin' ? 'admin' : 'account'}
@@ -222,3 +227,4 @@ export default function Dashboard({ user }) {
     </div>
   );
 }
+

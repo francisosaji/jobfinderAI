@@ -5,11 +5,21 @@ import { ChevronDownIcon, ChevronUpIcon, ExternalIcon } from '../lib/icons.jsx';
 import ApplicationQuestions, { answerableQuestions } from './ApplicationQuestions.jsx';
 import LiveForm, { AnswerCopies, LetterEditor } from './LiveHandoff.jsx';
 
-// Job History (Muse v34) — summary pills, desktop table (Job / Date
-// submitted / Status / Credits used), empty state, then the Application
-// tracker: one card per application with a pipeline Status dropdown
-// (Ready/Applied/Interviewing/Offer/Rejected), expandable cover letter and
-// "Reopen posting" link.
+import './history.css';
+
+const groups = ['Submitted','Ready to submit','Action required','Pending confirmation','Archived'];
+const live = a => ['needs_live','needs_captcha'].includes(a.status);
+const pending = a => a.awaitingReceipt || /unconfirmed|check for a receipt/i.test(a.failureReason || '');
+const supported = a => a.packet?.job?.autoSubmitEnabled && a.packet?.job?.canAutoSubmit;
+function group(a) {
+  if (a.status === 'submitted') return groups[0];
+  if (pending(a)) return groups[3];
+  if (a.archived) return groups[4];
+  if (a.status === 'in_review' && !a.failureReason && !a.packet?.unknownQuestions?.length &&
+      supported(a) && stageOf(a)==='Ready') return groups[1];
+  return groups[2];
+}
+const dateOf = a => new Date((a.submittedAt || a.createdAt || '').replace(/^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)$/, '$1T$2Z'));
 const STAGES = ['Ready', 'Applied', 'Interviewing', 'Offer', 'Rejected'];
 
 function statusLabel(a) {
@@ -28,25 +38,79 @@ function stageOf(a) {
   return a.stage || (a.status === 'submitted' ? 'Applied' : 'Ready');
 }
 
-export default function Applications() {
+export default function Applications({ refreshUser, onHistoryChange }) {
+  const [tab, setTab] = useState(groups[0]);
+  const [search, setSearch] = useState('');
+  const [day, setDay] = useState('');
+  const [stage, filterStage] = useState('');
+  const [checked, check] = useState([]);
+  const [expanded, expand] = useState('');
+  const [message, announce] = useState('');
+  const requestId = React.useRef(0);
+  const reviewed = React.useRef(null);
   const [dirty, setDirty] = useState({});
+  const editing = !!dirty[expanded];
   const [history, setHistory] = useState([]);
   const reviewId = new URLSearchParams(window.location.search).get('review');
-  const reviewLoaded = history.some(a => a.jobId === reviewId);
   useEffect(() => {
-    if (reviewId && reviewLoaded) document.getElementById('draft-' + reviewId)?.scrollIntoView({ block: 'center' });
-  }, [reviewId, reviewLoaded]);
+    const match = history.find(a => a.jobId === reviewId);
+    if (match && reviewed.current !== reviewId) {
+      reviewed.current = reviewId;
+      setTab(group(match)); expand(match.id);
+      requestAnimationFrame(() => document.getElementById('draft-' + reviewId)?.scrollIntoView({block:'center'}));
+    }
+  }, [history,reviewId]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [openCover, setOpenCover] = useState({});
   const [answering, setAnswering] = useState('');
 
-  const load = () => api.getHistory()
-    .then((data) => setHistory(data.applications || data.history || data || []))
-    .catch((err) => setError(err.message || 'Could not load Job History.'))
-    .finally(() => setLoading(false));
-
+  const load = async (focusId) => {
+    const seq = ++requestId.current;
+    try {
+      const {applications: rows} = await api.getHistory();
+      if (seq !== requestId.current) return;
+      setHistory(rows);
+      onHistoryChange?.(rows);
+      const match = rows.find(a => a.id === (focusId || expanded) && (focusId || history.some(b => b.id === a.id && live(b) && group(a)!==group(b))));
+      if (match) { setDay(''); filterStage(''); setSearch(''); setTab(group(match)); expand(match.id); check([]); }
+      if (focusId || rows.some(a => a.status === 'submitted' && history.some(b => b.id===a.id && live(b)))) refreshUser?.();
+    } catch (err) { setError(err.message || 'Could not load Job History.'); }
+    finally { setLoading(false); }
+  };
   useEffect(() => { load(); }, []);
+  useEffect(() => {
+    if (answering || !history.some(live)) return;
+    const timer = setInterval(() => { if (!document.hidden) load(); },15000);
+    return () => clearInterval(timer);
+  }, [history,answering,expanded]);
+
+  const visible = history.filter(a => group(a) === tab &&
+    (!stage || stageOf(a) === stage) && (!day || dateOf(a).toLocaleDateString('sv-SE') === day) &&
+    [a.job?.title,a.job?.company,a.job?.source,statusLabel(a)].join(' ').toLowerCase().includes(search.trim().toLowerCase()));
+  const canSelect = a => !live(a) && !pending(a) && !a.submittedAt && !a.creditsCharged && a.status !== 'submitted' && !dirty[a.id];
+  const eligible = visible.filter(canSelect).map(a => a.id).slice(0,500);
+  const selection = eligible.filter(id => checked.includes(id));
+  const archived = tab === groups[4];
+  const archive = async () => {
+    setAnswering('archive'); setError('');
+    try {
+      const {changed} = await api.archiveHistory(selection,!archived);
+      announce((archived ? 'Restored ' : 'Archived ') + changed + ' of ' + selection.length + ' selected. ' +
+        (changed < selection.length ? 'Some records changed. Review them again.' : archived ? 'Check Ready to submit or Action required.' : 'Restore anytime from Archived.'));
+      check([]); await load();
+    } catch (err) { setError(err.message); }
+    finally { setAnswering(''); }
+  };
+  const retry = async a => {
+    setAnswering(a.id); setError('');
+    try {
+      await api.retryDraft(a.id);
+      await load(a.id);
+      announce('Draft prepared again. Review before submitting.');
+    } catch (err) { setError(err.message); }
+    finally { setAnswering(''); }
+  };
 
   const submitted = history.filter((h) => h.status === 'submitted');
   const interviewing = history.filter((h) => stageOf(h) === 'Interviewing').length;
@@ -69,7 +133,7 @@ export default function Applications() {
     setError('');
     try {
       await api.submitDraft(app.jobId);
-      await load();
+      await load(app.id);
     } catch (err) { setError(err.message); }
     finally { setAnswering(''); }
   };
@@ -84,7 +148,7 @@ export default function Applications() {
         const failed = (final.items || []).find((item) => item.jobId === app.jobId && item.status === 'failed');
         if (failed && failed.reason) setError(failed.reason);
       }
-      await load();
+      await load(app.id);
     } catch (err) {
       setError(err.message || 'Could not save those answers.');
     } finally {
@@ -105,110 +169,85 @@ export default function Applications() {
   return (
     <div>
       <h1>Job History</h1>
-      <p className="muted">Review drafts, finish employer forms and track confirmed submissions.</p>
-
-      <div className="stats-strip" style={{ justifyContent: 'flex-start' }}>
-        <div className="stat"><strong>{submitted.length}</strong><span>Submitted</span></div>
-        <div className="stat"><strong>{history.length - submitted.length}</strong><span>Tracking</span></div>
-        <div className="stat"><strong>{totalCredits}</strong><span>Credits used</span></div>
-        {interviewing > 0 && <div className="stat"><strong>{interviewing}</strong><span>Interviewing</span></div>}
-        {offers > 0 && <div className="stat"><strong>{offers}</strong><span>Offers</span></div>}
-      </div>
-
-      {loading ? (
-        <p className="muted">Loading your Job History…</p>
-      ) : error ? (
-        <div className="error">{error}</div>
-      ) : submitted.length === 0 ? (
-        <div className="card" style={{ marginBottom: 24 }}>
-          <h2 style={{ marginTop: 0 }}>Submitted</h2>
-          <p style={{ marginBottom: 0 }}>0 submitted. Jobs you are only tracking are listed under Tracking below — they are not counted as applications.</p>
+      <p className="muted">{submitted.length} confirmed · {totalCredits} credits used · {interviewing} interviewing · {offers} offers</p>
+      <section className="jh" aria-label="Application history">
+        <nav aria-label="Application groups">
+          {groups.map(g => <button disabled={editing} key={g} aria-pressed={tab===g} onClick={() => {
+            setTab(g); check([]); expand(''); announce(''); setSearch(''); setDay(''); filterStage('');
+          }}>{g} <b>{history.filter(a => group(a)===g).length}</b></button>)}
+        </nav>
+        <div className="jh-tools">
+          <input disabled={editing} type="search" aria-label="Search company or role" placeholder="Search company or role" value={search} onChange={e=>{setSearch(e.target.value);check([]);}} />
+          <select disabled={editing} aria-label="Filter by stage" value={stage} onChange={e=>{filterStage(e.target.value);check([]);}}>
+            <option value="">All stages</option>{STAGES.map(s=><option key={s}>{s}</option>)}
+          </select>
+          <input disabled={editing} aria-label="Filter by date" type="date" value={day} onChange={e=>{setDay(e.target.value);check([]);}} />
+          <button disabled={editing} className="btn-ghost btn-sm" onClick={()=>{setDay('');filterStage('');setSearch('');check([]);}}>Reset</button>
         </div>
-      ) : (
-        <div className="card" style={{ marginBottom: 24 }}>
-          <h2 style={{ marginTop: 0 }}>Submitted ({submitted.length})</h2>
-          <div className="table-wrap stacked-table">
-            <table>
-              <thead>
-                <tr><th>Job</th><th>Date submitted</th><th>Status</th><th>Credits used</th></tr>
-              </thead>
-              <tbody>
-                {submitted.map((h) => (
-                  <tr key={h.id || `${h.jobId}-${h.createdAt}`}>
-                    <td data-label="Job">
-                      <strong>{h.job?.title || h.title || h.jobTitle}</strong>
-                      <br /><span className="small muted">{h.job?.company || h.company} · {sourceLabel(h.job?.source || h.source)}</span>
-                      {h.coverLetter && <details><summary>View cover letter</summary><p style={{whiteSpace:"pre-wrap"}}>{h.coverLetter}</p></details>}
-                      {h.packet?.confirmation?.text && <p className="small">{h.packet.confirmation.text}</p>}
-                      {h.origin === 'scheduled' && <><br /><span className="pill">Scheduled</span></>}
-                    </td>
-                    <td data-label="Date submitted">{h.submittedAt ? new Date(h.submittedAt).toLocaleDateString() : h.createdAt ? new Date(h.createdAt).toLocaleDateString() : '—'}</td>
-                    <td data-label="Status">
-                      <span className={`pill ${h.status === 'submitted' ? 'pill-green' : 'pill-amber'}`}>
-                        {statusLabel(h)}
-                      </span>
-                    </td>
-                    <td data-label="Credits used">{h.creditsCharged ?? h.creditsUsed ?? h.credits ?? 5}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      <h2>Tracking ({history.filter((h) => h.status !== 'submitted').length})</h2>
-      <p className="small muted">Packets and jobs you are following that have not been submitted. This list is separate from the Submitted count above.</p>
-      {loading ? (
-        <p className="muted">Loading applications…</p>
-      ) : history.filter((h) => h.status !== 'submitted').length === 0 ? (
-        <div className="card">
-          <p style={{ marginBottom: 0 }}>Nothing in tracking. Prepared packets that are not submitted yet show up here.</p>
-        </div>
-      ) : (
-        history.filter((a) => a.status !== 'submitted').map((a) => {
-          const questions = answerableQuestions(a);
+        <p className="small muted">{[
+          'Only confirmed applications count toward credits.',
+          'Review your answers before approving a submission.',
+          'Open a job to see what needs your attention. Active forms stay available during their session.',
+          'Jobfinda checks open sessions for receipts. Verify any unresolved submission with the employer before trying again.',
+          'Inactive drafts move here after seven days. Restoring a draft starts a new seven-day period.'
+        ][groups.indexOf(tab)]}</p>
+        {eligible.length > 0 && <div className="jh-tools">
+          <label><input type="checkbox" checked={selection.length===eligible.length} onChange={e=>check(e.target.checked ? eligible : [])}/> Select all eligible ({eligible.length})</label>
+          <button className="btn btn-outline btn-sm" disabled={editing || !selection.length || !!answering} onClick={archive}>{archived?'Restore':'Archive'} selected ({selection.length})</button>
+        </div>}
+        <div role="status">{message}</div>
+        {error && <div role="alert" className="error">{error}</div>}
+        {loading ? <p>Loading history…</p> : !visible.length ? <p className="card">{search||day||stage?'No matching jobs. Try resetting the filters.':'No jobs in this section.'}</p> :
+        visible.map(a => {
+          const questions = answerableQuestions(a.failureReason ? a : {...a, failureReason:'Additional answers needed'});
           const selected = a.jobId === reviewId;
-          const direct = a.packet?.job?.autoSubmitEnabled && a.packet?.job?.canAutoSubmit;
+          const direct = supported(a);
+          const open = expanded === a.id;
+          const done = a.status === 'submitted';
+          const held = pending(a) || stageOf(a)!=='Ready';
           return (
-          <div id={'draft-' + a.jobId} key={a.id || `${a.jobId}-${a.createdAt}`} className="card" style={{ marginBottom: 12 }}>
-            <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-start' }}>
-              <div style={{ flex: '1 1 240px' }}>
-                <strong>{a.job?.title || a.title || a.jobTitle}</strong>
-                <p className="small muted" style={{ margin: '4px 0' }}>
-                  {a.job?.company || a.company} · {sourceLabel(a.job?.source || a.source)}
-                  {(a.origin === 'scheduled' || a.scheduled) && <> · <span className="pill">Scheduled</span></>}
-                </p>
-                <p className="small muted" style={{ margin: 0 }}>
-                  {a.submittedAt ? `Submitted ${new Date(a.submittedAt).toLocaleString()}` : `Created ${a.createdAt ? new Date(a.createdAt).toLocaleString() : '—'}`}
-                  {' · '}{a.creditsCharged ?? a.creditsUsed ?? a.credits ?? 0} credits used
-                </p>
+          <div id={'draft-' + a.jobId} key={a.id} className="jh-row">
+            <div className="jh-heading">
+              {canSelect(a) && <input type="checkbox" aria-label={'Select '+a.job?.title} checked={selection.includes(a.id)} onChange={e=>check(e.target.checked ? [...selection,a.id] : selection.filter(id=>id!==a.id))}/>}
+              <button disabled={editing} aria-expanded={open} onClick={()=>expand(open?'':a.id)}>
+                <span><strong>{a.job?.title}</strong><small>{a.job?.company} · {sourceLabel(a.job?.source)}{a.origin==='scheduled'?' · Scheduled':''}</small></span>
+                <span className="jh-tag">{done ? stageOf(a) : archived ? 'Archived' : pending(a) ? 'Check receipt' : group(a)===groups[1] ? 'Review draft' : questions.length ? 'Answer questions' : a.status==='in_review' ? 'Review form' : statusLabel(a)}</span>
+                <small>{dateOf(a).toLocaleDateString()} · {a.creditsCharged || 0} credits</small>
+                {open ? <ChevronUpIcon size={16}/> : <ChevronDownIcon size={16}/>}
+              </button>
+            </div>
+            {open && <div className="jh-body">
+              {archived && <p>Select this job and choose Restore selected to continue.</p>}
+              {!done && a.failureReason && <p>{a.failureReason}</p>}
+              {pending(a) && <p>Check for an employer receipt. Avoid sending the application twice.</p>}
+              {!archived && !held && ['failed','cancelled'].includes(a.status) && <button className="btn btn-sm" disabled={!!answering} onClick={()=>retry(a)}>Retry preparation only</button>}
+              {!archived && !held && <>
                 {a.coverLetter && ['in_review','needs_account','needs_click'].includes(a.status) && (
                   <LetterEditor id={a.id} letter={a.coverLetter} onDirty={setDirty} locked={!!answering}
                     onSaved={coverLetter => setHistory(old => old.map(h => h.id === a.id ? { ...h, coverLetter } : h))} />
                 )}
-                {a.status === 'in_review' && ['manual', 'scheduled'].includes(a.origin) && (
+                {a.status === 'in_review' && (
                   <details open={selected} style={{ padding: 12, background: '#eff6ff', borderRadius: 12 }}>
                     <summary style={{ cursor: 'pointer', fontWeight: 600 }}>Review application</summary>
                     <p style={{whiteSpace:'pre-wrap'}}>{a.packet?.resumeTailored}</p>
                     <AnswerCopies fields={a.packet?.fields} resumeId={a.resumeId} />
-                    {!direct && a.origin === 'manual' && <p>Auto-apply unavailable. Use the posting link to finish on the employer site.</p>}
-                    {!questions.length && (direct || a.origin === 'scheduled') && <button type="button" className="btn btn-sm" disabled={!!answering || dirty[a.id]} onClick={() => submitDraft(a)}>Approve and submit · 5 credits</button>}
+                    {!direct && a.origin !== 'scheduled' && <p>Auto-apply unavailable. Use the posting link to finish on the employer site.</p>}
+                    {!a.packet?.unknownQuestions?.length && (direct || a.origin === 'scheduled') && <button type="button" className="btn btn-sm" disabled={!!answering || dirty[a.id]} onClick={() => submitDraft(a)}>Approve and submit · 5 credits</button>}
                   </details>
                 )}
-                {(a.status === 'needs_click' || a.status === 'needs_captcha' || a.status === 'needs_live') && a.failureReason && <p className="small" style={{ margin: '8px 0 0' }}>{a.failureReason}</p>}
+              </>}
+              {!archived && <>
                 {(a.status === 'needs_captcha' || a.status === 'needs_live') && (
                   <LiveForm
                     applicationId={a.id}
                     kind={a.status === 'needs_captcha' ? 'captcha' : (a.packet?.liveKind || 'review')}
-                    onDone={() => load()}
+                    onDone={() => load(a.id)}
                   />
                 )}
                 {['needs_click','needs_account'].includes(a.status) && (
                   <AnswerCopies fields={a.packet?.fields} resumeId={a.resumeId || a.packet?.resumeId} reason={a.failureReason} />
                 )}
-                {questions.length > 0 && a.failureReason && <p className="small" style={{ margin: '8px 0 0' }}>{a.failureReason}</p>}
-                {questions.length > 0 && (
+                {!held && questions.length > 0 && (
                   <ApplicationQuestions
                     questions={questions}
                     idPrefix={`hist-${a.id}`}
@@ -217,11 +256,11 @@ export default function Applications() {
                   />
                 )}
                 {a.packet?.confirmation?.text && <p className="small" style={{ margin: '8px 0 0' }}>Confirmation: {a.packet.confirmation.text}</p>}
-              </div>
               <div className="field" style={{ marginBottom: 0 }}>
                 <label htmlFor={`stage-${a.id}`} className="small">Status</label>
                 <select
                   id={`stage-${a.id}`}
+                  disabled={editing || !!answering}
                   value={stageOf(a)}
                   onChange={(e) => setStage(a, e.target.value)}
                   style={{ padding: '8px 12px', border: '1.5px solid var(--border)', borderRadius: 10, background: '#fff', fontWeight: 600, color: 'var(--navy)' }}
@@ -229,8 +268,8 @@ export default function Applications() {
                   {STAGES.map((s) => <option key={s}>{s}</option>)}
                 </select>
               </div>
-            </div>
-            {a.coverLetter && !['in_review','needs_account','needs_click'].includes(a.status) && (
+            </>}
+            {a.coverLetter && (archived || held || !['in_review','needs_account','needs_click'].includes(a.status)) && (
               <div style={{ marginTop: 12 }}>
                 <button type="button" className="btn-ghost btn-sm" onClick={() => setOpenCover((o) => ({ ...o, [a.id]: !o[a.id] }))}>
                   {openCover[a.id] ? 'Hide cover letter' : a.status === 'submitted' ? 'View application cover letter' : 'Preview draft cover letter'} {openCover[a.id] ? <ChevronUpIcon size={14} /> : <ChevronDownIcon size={14} />}
@@ -243,10 +282,12 @@ export default function Applications() {
                 <a href={a.packet?.applyUrl || a.job.url} target="_blank" rel="noreferrer">{a.status === 'needs_click' ? 'Open application form' : 'Reopen posting'} <ExternalIcon size={14} /></a>
               </p>
             )}
+            </div>}
           </div>
         );
-        })
-      )}
+        })}
+      </section>
     </div>
   );
 }
+

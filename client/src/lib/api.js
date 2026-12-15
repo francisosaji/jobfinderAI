@@ -174,7 +174,16 @@ export const api = {
   getBoardLogins: () => request('/board-logins'),
   saveBoardLogin: (board, username, password) => request('/board-logins', { method: 'POST', body: { board, username, password } }),
   deleteBoardLogin: (board) => request(`/board-logins/${encodeURIComponent(board)}`, { method: 'DELETE' }),
-  getHistory: () => request('/applications'),
+  getHistory: async () => {
+    const applications = [];
+    for (;;) {
+      const page = await request('/applications?limit=100&offset=' + applications.length);
+      applications.push(...page.applications);
+      if (page.applications.length < 100) return { applications: [...new Map(applications.map(a => [a.id,a])).values()] };
+    }
+  },
+  retryDraft: id => request('/applications/'+encodeURIComponent(id)+'/retry-draft',{method:'POST'}),
+  archiveHistory: (ids, archived) => request('/applications/archive', {method:'PUT',body:{ids, archived}}),
   setApplicationStage: (id, stage) => request(`/applications/${id}/stage`, { method: 'PUT', body: { stage } }),
 
   // Credits & Stripe
@@ -214,3 +223,4 @@ export const api = {
 };
 
 export default api;
+

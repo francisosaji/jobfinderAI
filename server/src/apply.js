@@ -97,6 +97,8 @@ function serializeApplication(row) {
   return {
     id: row.id, userId: row.user_id, jobId: row.job_id, status: row.status,
     stage: row.stage || null,
+    archived: !!row.archived_at,
+    awaitingReceipt: liveSessions.awaitingReceipt(row.user_id, row.id),
     origin: row.origin, creditsCharged: row.credits_charged,
     coverLetter: row.cover_letter, submittedAt: row.submitted_at,
     failureReason: row.failure_reason, createdAt: row.created_at,
@@ -131,7 +133,7 @@ function prepareApplication(userId, jobId, origin = 'manual') {
   packet.applicant.email = user?.email || null;
   let appId = existing ? existing.id : uid('app_');
   if (existing) {
-    d.prepare(`UPDATE applications SET status='in_review', packet_json=?, cover_letter=?, origin=? WHERE id=?`)
+    d.prepare(`UPDATE applications SET status='in_review', failure_reason=NULL, packet_json=?, cover_letter=?, origin=? WHERE id=?`)
       .run(JSON.stringify(packet), packet.coverLetter, origin, appId);
   } else {
     d.prepare(`INSERT INTO applications (id, user_id, job_id, status, origin, packet_json, cover_letter)
@@ -457,7 +459,7 @@ function listJobHistory(userId, { limit = 50, offset = 0 } = {}) {
   const rows = getDb().prepare(
     `SELECT a.*, j.title AS job_title, j.company AS job_company, j.source AS job_source, j.url AS job_url
      FROM applications a JOIN jobs j ON j.id = a.job_id
-     WHERE a.user_id=? ORDER BY a.created_at DESC LIMIT ? OFFSET ?`).all(userId, limit, offset);
+     WHERE a.user_id=? ORDER BY a.created_at DESC, a.id DESC LIMIT ? OFFSET ?`).all(userId, limit, offset);
   return rows.map((r) => ({ ...serializeApplication(r), job: { title: r.job_title, company: r.job_company, source: r.job_source, url: r.job_url } }));
 }
 
@@ -465,3 +467,4 @@ const liveSessions = require('./ats/live');
 liveSessions.setSettleHook(settleLiveSession);
 
 module.exports = { STEPS, buildCoverLetter, buildPacket, prepareApplication, prepareApplicationAsync, submitApplication, submitWithBoardLogin, submitViaBoardLogin, getApplication, listJobHistory, serializeApplication, submitViaChannel, settleLiveSession };
+
