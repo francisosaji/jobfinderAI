@@ -330,7 +330,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
   const confirmed = runItems.filter(i => i.status === 'submitted').length;
   const toggle = (id) => {
     setSelected((prev) => {
-      const next = new Set(prev);
+      const next = new Set(visible.filter(j => prev.has(j.id)).map(j=>j.id));
       if (next.has(id)) next.delete(id);
       else if (next.size < MAX_BULK) next.add(id);
       return next;
@@ -436,7 +436,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
             onChange={e => setGoal(e.target.value)} />
           <button className="btn" disabled={planning || loading || !goal.trim()}>{planning ? 'Reading your request…' : 'Set search fields'}</button>
         </div>
-        <small>Describe any role or use the fields below. Choose Auto-apply after scanning to see supported listings. You review before sending.</small>
+        <small>Describe any role or use the fields below. Choose Auto-apply after scanning to see supported listings. Review your selections before sending. Employers may require your input.</small>
       </form>
       <div className="card" style={{ marginBottom: 24 }}>
         <div className="chip-row" style={{ marginBottom: 16 }} role="group" aria-label="Job boards">
@@ -575,7 +575,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
           <p className="small">Jobfinda prepares each packet first. Nothing is submitted until you approve it on the next screen.</p>
           {needsAccount.length > 0 && (
             <p className="small">
-              <AlertIcon size={14} /> LinkedIn, Indeed and other boards do not allow an agent to apply. For those, you get the packet and open the posting yourself: {needsAccount.map((j) => j.title).join(', ')}
+              <AlertIcon size={14} /> Open these listings yourself to finish with the prepared materials. {needsAccount.map((j) => j.title).join(', ')}
             </p>
           )}
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
@@ -727,7 +727,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
         <p className="muted">Scanning LinkedIn, Indeed, ZipRecruiter and more…</p>
       ) : visible.length === 0 ? (
         <div className="card">
-          <p style={{ marginBottom: 4 }}><strong>{filter === 'saved' ? 'No saved jobs' : filter === 'strong' ? 'No jobs at 70% or above' : scanInfo ? 'No matching jobs found for that search' : 'No jobs scanned yet'}</strong></p>
+          <p style={{ marginBottom: 4 }}><strong>{filter === 'auto' ? 'No auto-apply listings in these results' : filter === 'saved' ? 'No saved jobs' : filter === 'strong' ? 'No jobs at 70% or above' : scanInfo ? 'No matching jobs found for that search' : 'No jobs scanned yet'}</strong></p>
           <p className="small muted" style={{ marginBottom: 0 }}>
             {scanInfo
               ? 'Try a different job title, location or keywords above, then tap “Scan for jobs”.'
