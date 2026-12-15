@@ -106,6 +106,7 @@ function preferenceKey(label) {
 }
 
 function questionKey(q) {
+  if (preferenceKey(q.label)==='reuse_us_authorized') return 'work_authorization';
   if (/citizen/i.test(q.label) || preferenceKey(q.label) || /gender/i.test(q.label)) return 'q:' + slug(q.label);
   return standardKey(q.label) || `q:${slug(q.label) || q.id || q.name || 'question'}`;
 }
@@ -146,11 +147,11 @@ function mapFields(questions, ctx) {
     const pref = preferenceKey(label);
     if (pref) {
       const saved = ctx.savedAnswers || {};
-      const specific = saved[key];
-      const answer = specific || saved[pref];
+      const specific = key.startsWith("q:") ? saved[key] : null;
+      const answer = specific || saved[pref] || (key==='work_authorization' ? answerText(key, ctx) : '');
       const exact = options.find(o => answer && String(o.label).trim().toLowerCase() === String(answer).toLowerCase());
       const choice = exact || (pref==='reuse_gender' && (!answer || answer==='Prefer not to answer') ? declineOption(options) : null);
-      if (choice) answers.push({...entry,value:choice.label,optionValue:choice.value});
+      if (choice) answers.push({...entry,key:pref==="reuse_gender" ? "eeo_gender" : key,value:choice.label,optionValue:choice.value});
       else if (!options.length && answer && (specific || pref!=='reuse_gender') && ['text','textarea'].includes(type))
         answers.push({...entry,value:answer});
       else if (required) pushUnknown(unknownRequired,seenUnknown,entry);
