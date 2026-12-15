@@ -9,7 +9,7 @@ import './history.css';
 
 const groups = ['Submitted','Ready to submit','Action required','Pending confirmation','Archived'];
 const live = a => ['needs_live','needs_captcha'].includes(a.status);
-const pending = a => a.awaitingReceipt || /unconfirmed|check for a receipt/i.test(a.failureReason || '');
+const pending = a => a.reviewState === 'verify' || a.awaitingReceipt || /unconfirmed|check for a receipt/i.test(a.failureReason || '');
 const supported = a => a.packet?.job?.autoSubmitEnabled && a.packet?.job?.canAutoSubmit;
 function group(a) {
   if (a.status === 'submitted') return groups[0];
@@ -38,9 +38,32 @@ function stageOf(a) {
   return a.stage || (a.status === 'submitted' ? 'Applied' : 'Ready');
 }
 
+function nextStep(a) {
+  if (live(a)) return 'Resume form';
+  if (stageOf(a) !== 'Ready') return 'Check status';
+  if (a.reviewState === 'reopen') return 'Reopen for review';
+  if (a.status === 'needs_account') return 'Job board';
+  if (['failed','cancelled'].includes(a.status)) return 'Retry preparation';
+  if (a.status === 'in_review' && a.packet?.unknownQuestions?.some(q=>q?.key && q.type!=='file' && q.key!=='resume')) return 'Answer questions';
+  if (a.status === 'needs_click') return 'Check with employer';
+  return 'Review form';
+}
+
+const guidance = {
+  'Reopen for review':'Start a fresh browser session with your saved details. Check for an employer receipt first. Reopening costs no credits and stops before submission.',
+  'Job board':'Open the posting and finish on the job board. Sign in there if requested. Never enter your job-board password in Jobfinda.',
+  'Check with employer':'Check your email and employer portal before continuing. Jobfinda cannot safely retry this attempt automatically.',
+  'Answer questions':'Complete the required answers below. Saving and submitting can send this application and costs 5 credits once confirmed.',
+  'Review form':'Check your saved materials. If approval is unavailable, finish directly on the employer site.',
+  'Retry preparation':'Rebuild this draft for review without sending an application.',
+  'Resume form':'Finish the open form below. Check all required answers before continuing.',
+  'Check status':'Your tracking stage has changed. Check your employer receipt before applying again.'
+};
+
 export default function Applications({ refreshUser, onHistoryChange }) {
   const [tab, setTab] = useState(groups[0]);
   const [search, setSearch] = useState('');
+  const [step, setStep] = useState('');
   const [day, setDay] = useState('');
   const [stage, filterStage] = useState('');
   const [checked, check] = useState([]);
@@ -73,7 +96,7 @@ export default function Applications({ refreshUser, onHistoryChange }) {
       setHistory(rows);
       onHistoryChange?.(rows);
       const match = rows.find(a => a.id === (focusId || expanded) && (focusId || history.some(b => b.id === a.id && live(b) && group(a)!==group(b))));
-      if (match) { setDay(''); filterStage(''); setSearch(''); setTab(group(match)); expand(match.id); check([]); }
+      if (match) { setStep(''); setDay(''); filterStage(''); setSearch(''); setTab(group(match)); expand(match.id); check([]); }
       if (focusId || rows.some(a => a.status === 'submitted' && history.some(b => b.id===a.id && live(b)))) refreshUser?.();
     } catch (err) { setError(err.message || 'Could not load Job History.'); }
     finally { setLoading(false); }
@@ -85,7 +108,7 @@ export default function Applications({ refreshUser, onHistoryChange }) {
     return () => clearInterval(timer);
   }, [history,answering,expanded]);
 
-  const visible = history.filter(a => group(a) === tab &&
+  const visible = history.filter(a => group(a) === tab && (!step || nextStep(a)===step) &&
     (!stage || stageOf(a) === stage) && (!day || dateOf(a).toLocaleDateString('sv-SE') === day) &&
     [a.job?.title,a.job?.company,a.job?.source,statusLabel(a)].join(' ').toLowerCase().includes(search.trim().toLowerCase()));
   const canSelect = a => !live(a) && !pending(a) && !a.submittedAt && !a.creditsCharged && a.status !== 'submitted' && !dirty[a.id];
@@ -101,6 +124,20 @@ export default function Applications({ refreshUser, onHistoryChange }) {
       check([]); await load();
     } catch (err) { setError(err.message); }
     finally { setAnswering(''); }
+  };
+  const reopen = async a => {
+    if (answering || dirty[a.id] || a.reviewState !== 'reopen') return;
+    setAnswering(a.id); setError(''); announce('Opening the employer form for review…');
+    try {
+      const result = await api.reopenForm(a.id);
+      announce(live(result.application || {}) ? 'Form reopened. Review it below.' :
+        result.explanation || 'Check the updated instructions for this application.');
+    } catch (err) {
+      announce(''); setError(err.message || 'Unable to reopen this form.');
+    } finally {
+      await load(a.id);
+      setAnswering('');
+    }
   };
   const retry = async a => {
     setAnswering(a.id); setError('');
@@ -172,22 +209,29 @@ export default function Applications({ refreshUser, onHistoryChange }) {
       <p className="muted">{submitted.length} confirmed · {totalCredits} credits used · {interviewing} interviewing · {offers} offers</p>
       <section className="jh" aria-label="Application history">
         <nav aria-label="Application groups">
-          {groups.map(g => <button disabled={editing} key={g} aria-pressed={tab===g} onClick={() => {
-            setTab(g); check([]); expand(''); announce(''); setSearch(''); setDay(''); filterStage('');
+          {groups.map(g => <button disabled={editing || !!answering} key={g} aria-pressed={tab===g} onClick={() => {
+            setTab(g); check([]); expand(''); announce(''); setSearch(''); setStep(''); setDay(''); filterStage('');
           }}>{g} <b>{history.filter(a => group(a)===g).length}</b></button>)}
         </nav>
         <div className="jh-tools">
           <input disabled={editing} type="search" aria-label="Search company or role" placeholder="Search company or role" value={search} onChange={e=>{setSearch(e.target.value);check([]);}} />
-          <select disabled={editing} aria-label="Filter by stage" value={stage} onChange={e=>{filterStage(e.target.value);check([]);}}>
+          {tab===groups[2] && <select aria-label="Filter by next step" disabled={editing || !!answering} value={step} onChange={e=>{setStep(e.target.value);check([]);}}>
+            <option value="">All next steps</option>
+            {Object.keys(guidance).map(key=>{
+              const count = history.filter(a=>group(a)===tab && nextStep(a)===key).length;
+              return count ? <option key={key} value={key}>{key} ({count})</option> : null;
+            })}
+          </select>}
+          <select disabled={editing} aria-label="Filter by stage"  value={stage} onChange={e=>{filterStage(e.target.value);check([]);}}>
             <option value="">All stages</option>{STAGES.map(s=><option key={s}>{s}</option>)}
           </select>
           <input disabled={editing} aria-label="Filter by date" type="date" value={day} onChange={e=>{setDay(e.target.value);check([]);}} />
-          <button disabled={editing} className="btn-ghost btn-sm" onClick={()=>{setDay('');filterStage('');setSearch('');check([]);}}>Reset</button>
+          <button disabled={editing} className="btn-ghost btn-sm" onClick={()=>{setStep(''); setDay('');filterStage('');setSearch('');check([]);}}>Reset</button>
         </div>
         <p className="small muted">{[
           'Only confirmed applications count toward credits.',
           'Review your answers before approving a submission.',
-          'Open a job to see what needs your attention. Active forms stay available during their session.',
+          'Filter by next step and open a job to continue. Checkboxes are for archiving only.',
           'Jobfinda checks open sessions for receipts. Verify any unresolved submission with the employer before trying again.',
           'Inactive drafts move here after seven days. Restoring a draft starts a new seven-day period.'
         ][groups.indexOf(tab)]}</p>
@@ -209,16 +253,26 @@ export default function Applications({ refreshUser, onHistoryChange }) {
           <div id={'draft-' + a.jobId} key={a.id} className="jh-row">
             <div className="jh-heading">
               {canSelect(a) && <input type="checkbox" aria-label={'Select '+a.job?.title} checked={selection.includes(a.id)} onChange={e=>check(e.target.checked ? [...selection,a.id] : selection.filter(id=>id!==a.id))}/>}
-              <button disabled={editing} aria-expanded={open} onClick={()=>expand(open?'':a.id)}>
+              <button disabled={editing || !!answering} aria-expanded={open} onClick={()=>expand(open?'':a.id)}>
                 <span><strong>{a.job?.title}</strong><small>{a.job?.company} · {sourceLabel(a.job?.source)}{a.origin==='scheduled'?' · Scheduled':''}</small></span>
-                <span className="jh-tag">{done ? stageOf(a) : archived ? 'Archived' : pending(a) ? 'Check receipt' : group(a)===groups[1] ? 'Review draft' : questions.length ? 'Answer questions' : a.status==='in_review' ? 'Review form' : statusLabel(a)}</span>
+                <span className="jh-tag">{done ? stageOf(a) : archived ? 'Archived' : pending(a) ? 'Check receipt' : group(a)===groups[1] ? 'Review draft' : nextStep(a)}</span>
                 <small>{dateOf(a).toLocaleDateString()} · {a.creditsCharged || 0} credits</small>
                 {open ? <ChevronUpIcon size={16}/> : <ChevronDownIcon size={16}/>}
               </button>
             </div>
             {open && <div className="jh-body">
               {archived && <p>Select this job and choose Restore selected to continue.</p>}
-              {!done && a.failureReason && <p>{a.failureReason}</p>}
+              {tab===groups[2] && <div style={{background:'#eff6ff',padding:14,borderRadius:12,marginBottom:12}}>
+                <strong>{nextStep(a)}</strong>
+                <p style={{margin:'6px 0 10px'}}>{guidance[nextStep(a)]}</p>
+                {a.reviewState==='reopen' && !held && <button type="button" className="btn btn-sm"
+                  disabled={!!answering || editing} onClick={()=>reopen(a)}>
+                  {answering===a.id?'Opening…':'Reopen for review'}
+                </button>}
+                {['Job board','Check with employer','Review form'].includes(nextStep(a)) && (a.packet?.applyUrl || a.job?.url) &&
+                  <a className="btn btn-outline btn-sm" href={a.packet?.applyUrl || a.job.url} target="_blank" rel="noreferrer">Open posting <ExternalIcon size={14}/></a>}
+              </div>}
+              {!done && a.failureReason && <details><summary>Why did this stop?</summary><p>{a.failureReason}</p></details>}
               {pending(a) && <p>Check for an employer receipt. Avoid sending the application twice.</p>}
               {!archived && !held && ['failed','cancelled'].includes(a.status) && <button className="btn btn-sm" disabled={!!answering} onClick={()=>retry(a)}>Retry preparation only</button>}
               {!archived && !held && <>
@@ -227,7 +281,7 @@ export default function Applications({ refreshUser, onHistoryChange }) {
                     onSaved={coverLetter => setHistory(old => old.map(h => h.id === a.id ? { ...h, coverLetter } : h))} />
                 )}
                 {a.status === 'in_review' && (
-                  <details open={selected} style={{ padding: 12, background: '#eff6ff', borderRadius: 12 }}>
+                  <details open={selected || group(a)===groups[1]} style={{ padding: 12, background: '#eff6ff', borderRadius: 12 }}>
                     <summary style={{ cursor: 'pointer', fontWeight: 600 }}>Review application</summary>
                     <p style={{whiteSpace:'pre-wrap'}}>{a.packet?.resumeTailored}</p>
                     <AnswerCopies fields={a.packet?.fields} resumeId={a.resumeId} />
@@ -245,7 +299,7 @@ export default function Applications({ refreshUser, onHistoryChange }) {
                   />
                 )}
                 {['needs_click','needs_account'].includes(a.status) && (
-                  <AnswerCopies fields={a.packet?.fields} resumeId={a.resumeId || a.packet?.resumeId} reason={a.failureReason} />
+                  <AnswerCopies fields={a.packet?.fields} resumeId={a.resumeId || a.packet?.resumeId} reason={pending(a) ? 'Verify the employer receipt before proceeding.' : undefined} />
                 )}
                 {!held && questions.length > 0 && (
                   <ApplicationQuestions
@@ -277,7 +331,7 @@ export default function Applications({ refreshUser, onHistoryChange }) {
                 {openCover[a.id] && <p className="small" style={{ whiteSpace: 'pre-wrap', marginTop: 8 }}>{a.coverLetter}</p>}
               </div>
             )}
-            {(a.packet?.applyUrl || a.job?.url) && a.status !== 'needs_captcha' && a.status !== 'needs_live' && (
+            {!(tab===groups[2] && ['Job board','Check with employer','Review form'].includes(nextStep(a))) && (a.packet?.applyUrl || a.job?.url) && a.status !== 'needs_captcha' && a.status !== 'needs_live' && (
               <p className="small" style={{ margin: '10px 0 0' }}>
                 <a href={a.packet?.applyUrl || a.job.url} target="_blank" rel="noreferrer">{a.status === 'needs_click' ? 'Open application form' : 'Reopen posting'} <ExternalIcon size={14} /></a>
               </p>
@@ -290,4 +344,5 @@ export default function Applications({ refreshUser, onHistoryChange }) {
     </div>
   );
 }
+
 
