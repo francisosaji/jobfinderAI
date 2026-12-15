@@ -44,7 +44,7 @@ initDb();
     assert.ok(m, 'email contains a ' + path + ' link');
     return m[1];
   }
-  const appEmails = (userId) => getDb().prepare("SELECT * FROM emails WHERE user_id=? AND kind='application_submitted' ORDER BY created_at ASC").all(userId);
+  const appEmails = (userId) => getDb().prepare("SELECT * FROM emails WHERE user_id=? AND kind='application_submitted' ORDER BY created_at ASC, rowid ASC").all(userId);
 
   // 0. Accounts that existed when verification shipped are marked verified.
   //    Replaying the migration's UPDATE does that, and does not verify signups that happen after.
@@ -266,7 +266,7 @@ initDb();
     .run(new Date(Date.now() - 2 * 60 * 1000).toISOString(), resendUser.id);
   await auth.resendVerification(resendUser.id);
   assert.strictEqual(getDb().prepare("SELECT COUNT(*) AS c FROM emails WHERE user_id=? AND kind='email_verification'").get(resendUser.id).c, 2);
-  const resendMail = getDb().prepare("SELECT body_text, body_html FROM emails WHERE user_id=? AND kind='email_verification' ORDER BY created_at DESC LIMIT 1").get(resendUser.id);
+  const resendMail = getDb().prepare("SELECT body_text, body_html FROM emails WHERE user_id=? AND kind='email_verification' ORDER BY created_at DESC, rowid DESC LIMIT 1").get(resendUser.id);
   const resendCode = codeFrom(resendMail.body_text);
   await auth.verifyEmail({ email: 'resend@example.com', code: resendCode });
   assert.strictEqual(getDb().prepare('SELECT email_verified_at FROM users WHERE id=?').get(resendUser.id).email_verified_at != null, true);
@@ -282,7 +282,8 @@ initDb();
   assert.strictEqual(getDb().prepare("SELECT COUNT(*) AS c FROM emails WHERE to_email=?").get('nobody-smoke@example.com').c, 0);
   await auth.requestPasswordReset('smoke@example.com');
   await auth.requestPasswordReset('smoke@example.com');
-  const resetMails = getDb().prepare("SELECT body_text, body_html FROM emails WHERE user_id=? AND kind='password_reset' ORDER BY created_at ASC").all(user.id);
+  // SQLite email timestamps have second precision. Use insertion order to break ties.
+  const resetMails = getDb().prepare("SELECT body_text, body_html FROM emails WHERE user_id=? AND kind='password_reset' ORDER BY created_at ASC, rowid ASC").all(user.id);
   assert.ok(resetMails.length >= 2);
   const older = resetMails[resetMails.length - 2];
   const newer = resetMails[resetMails.length - 1];
@@ -306,10 +307,10 @@ initDb();
   try { await auth.login({ email: 'smoke@example.com', password: 'password123' }, {}); } catch (e) { oldPassword = e.status === 401; }
   assert.ok(oldPassword);
   await auth.login({ email: 'smoke@example.com', password: 'password456' }, {});
-  const changed = getDb().prepare("SELECT body_text, body_html FROM emails WHERE user_id=? AND kind='password_change' ORDER BY created_at DESC LIMIT 1").get(user.id);
+  const changed = getDb().prepare("SELECT body_text, body_html FROM emails WHERE user_id=? AND kind='password_change' ORDER BY created_at DESC, rowid DESC LIMIT 1").get(user.id);
   assert.ok(changed.body_text.includes('password') && changed.body_html.includes('Jobfinda'));
   await auth.requestPasswordReset('smoke@example.com');
-  const codeMail = getDb().prepare("SELECT body_text FROM emails WHERE user_id=? AND kind='password_reset' ORDER BY created_at DESC LIMIT 1").get(user.id);
+  const codeMail = getDb().prepare("SELECT body_text FROM emails WHERE user_id=? AND kind='password_reset' ORDER BY created_at DESC, rowid DESC LIMIT 1").get(user.id);
   await auth.confirmPasswordReset('smoke@example.com', codeFrom(codeMail.body_text), 'password123');
   await auth.login({ email: 'smoke@example.com', password: 'password123' }, {});
   console.log('19. reset by link and by code OK');

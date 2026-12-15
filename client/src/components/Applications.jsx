@@ -31,6 +31,11 @@ function stageOf(a) {
 export default function Applications() {
   const [dirty, setDirty] = useState({});
   const [history, setHistory] = useState([]);
+  const reviewId = new URLSearchParams(window.location.search).get('review');
+  const reviewLoaded = history.some(a => a.jobId === reviewId);
+  useEffect(() => {
+    if (reviewId && reviewLoaded) document.getElementById('draft-' + reviewId)?.scrollIntoView({ block: 'center' });
+  }, [reviewId, reviewLoaded]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [openCover, setOpenCover] = useState({});
@@ -163,8 +168,10 @@ export default function Applications() {
       ) : (
         history.filter((a) => a.status !== 'submitted').map((a) => {
           const questions = answerableQuestions(a);
+          const selected = a.jobId === reviewId;
+          const direct = a.packet?.job?.autoSubmitEnabled && a.packet?.job?.canAutoSubmit;
           return (
-          <div key={a.id || `${a.jobId}-${a.createdAt}`} className="card" style={{ marginBottom: 12 }}>
+          <div id={'draft-' + a.jobId} key={a.id || `${a.jobId}-${a.createdAt}`} className="card" style={{ marginBottom: 12 }}>
             <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-start' }}>
               <div style={{ flex: '1 1 240px' }}>
                 <strong>{a.job?.title || a.title || a.jobTitle}</strong>
@@ -180,12 +187,13 @@ export default function Applications() {
                   <LetterEditor id={a.id} letter={a.coverLetter} onDirty={setDirty} locked={!!answering}
                     onSaved={coverLetter => setHistory(old => old.map(h => h.id === a.id ? { ...h, coverLetter } : h))} />
                 )}
-                {a.status === 'in_review' && a.origin === 'scheduled' && (
-                  <details>
-                    <summary>Review application</summary>
+                {a.status === 'in_review' && ['manual', 'scheduled'].includes(a.origin) && (
+                  <details open={selected} style={{ padding: 12, background: '#eff6ff', borderRadius: 12 }}>
+                    <summary style={{ cursor: 'pointer', fontWeight: 600 }}>Review application</summary>
                     <p style={{whiteSpace:'pre-wrap'}}>{a.packet?.resumeTailored}</p>
                     <AnswerCopies fields={a.packet?.fields} resumeId={a.resumeId} />
-                    {!questions.length && <button type="button" className="btn btn-sm" disabled={!!answering || dirty[a.id]} onClick={() => submitDraft(a)}>Approve and submit · 5 credits</button>}
+                    {!direct && a.origin === 'manual' && <p>Auto-apply unavailable. Use the posting link to finish on the employer site.</p>}
+                    {!questions.length && (direct || a.origin === 'scheduled') && <button type="button" className="btn btn-sm" disabled={!!answering || dirty[a.id]} onClick={() => submitDraft(a)}>Approve and submit · 5 credits</button>}
                   </details>
                 )}
                 {(a.status === 'needs_click' || a.status === 'needs_captcha' || a.status === 'needs_live') && a.failureReason && <p className="small" style={{ margin: '8px 0 0' }}>{a.failureReason}</p>}
