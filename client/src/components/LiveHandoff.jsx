@@ -156,7 +156,10 @@ export default function LiveForm({ applicationId, kind, onDone }) {
           setInputError('');
           setFeedback('Input sent. Check the employer form before continuing.');
         } else if (body.type === 'nextBlank' || body.type === 'click') {
-          if (result.field) requestAnimationFrame(() => editor.current?.focus());
+          if (draft && result.field?.choices) {
+            setField(null);
+            setFeedback('Choose a text field for this draft or clear it to use the menu.');
+          } else if (result.field) requestAnimationFrame(() => editor.current?.focus());
           else setFeedback('For text, select the inside of a text box or use Find next blank.');
         }
         requestFrame.current?.();
@@ -253,7 +256,7 @@ export default function LiveForm({ applicationId, kind, onDone }) {
       sendInput({ type: 'scroll', deltaX: -dx, deltaY: -dy });
       return;
     }
-    if (draft) { setFeedback('Insert or clear your draft before selecting another field.'); return; }
+    if (draft && field) { setFeedback('Insert or clear your draft before selecting another field.'); return; }
     const image = screenRef.current.querySelector('img');
     if (!image) return;
     const rect = image.getBoundingClientRect();
