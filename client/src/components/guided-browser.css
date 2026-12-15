@@ -1,0 +1,33 @@
+dialog.guided-form {
+  position:relative;inset:auto;margin:12px 0;padding:14px;width:100%;max-width:100%;max-height:none;
+  border:1px solid #d6e1ef;border-radius:18px;background:white;color:#122846;box-sizing:border-box;
+  text-align:left;container-type:inline-size;overflow-wrap:anywhere
+}
+dialog.guided-form:modal {position:fixed;inset:0;margin:auto;width:min(1120px,98vw);height:96dvh;max-height:96dvh;overflow:auto;overscroll-behavior:contain}
+.guided-form::backdrop {background:rgb(9 24 48 / 65%)}
+.guided-form>header,.guided-tools {display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.guided-form>header {position:static;padding:0 0 12px;background:white;border:0;box-shadow:none}
+.guided-form>header span {font-size:13px;color:#176354;margin-right:auto}
+.guided-layout {display:grid;grid-template-columns:minmax(0,1.2fr) minmax(290px,1fr);gap:18px;align-items:start}
+.guided-preview {background:#edf3fb;padding:10px;border-radius:14px;min-width:0}
+.guided-screen {margin:auto;width:min(100%,412px);aspect-ratio:412/780;touch-action:none;user-select:none;background:white;cursor:pointer}
+.guided-screen img {display:block;width:100%;height:auto;max-height:none;border:0;padding:0}
+.guided-preview .guided-tools {justify-content:center;margin-top:10px}
+.guided-controls {display:grid;gap:10px;min-width:0;position:sticky;top:10px}
+.guided-controls label {font-size:16px;font-weight:700}
+.guided-controls textarea {width:100%;box-sizing:border-box;font:inherit;font-size:16px;border-radius:10px;padding:12px;border:1px solid #92aac9;resize:vertical}
+.guided-controls textarea:read-only {background:#f3f6fb}
+.guided-controls p {margin:0;line-height:1.45}
+.guided-controls p:empty {display:none}
+.guided-controls small {font-size:13px;line-height:1.5;color:#405574}
+.guided-controls summary {cursor:pointer;font-size:14px;padding:8px 0}
+.guided-controls footer {display:grid;gap:10px;background:white;padding:12px 0 0;border-top:1px solid #dae4f2;text-align:left}
+.guided-note,.guided-controls [role=alert] {font-size:14px;background:#fff5dc;color:#73481a;border-radius:10px;padding:12px}
+.guided-form button {min-height:40px;width:auto}
+@container (max-width:670px) {
+  .guided-layout {grid-template-columns:minmax(0,1fr);gap:12px}
+  .guided-controls {position:static}
+  .guided-form button {min-height:44px}
+  .guided-preview {padding:6px}
+  .guided-screen {max-width: min(100%, max(270px, 34dvh))}
+}
