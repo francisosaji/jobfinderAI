@@ -1,3 +1,4 @@
+import ApplicantDetails from './ApplicantDetails.jsx';
 import { useEffect, useRef, useState } from 'react';
 import { api, saveGuestState } from '../lib/api.js';
 import { sourceLabel, workTypeLabel } from '../lib/jobLabels.js';
@@ -54,43 +55,10 @@ function descriptionPoints(job) {
 }
 
 function AgentDetails() {
-  const [fields, setFields] = useState(null);
-  const [status, setStatus] = useState('');
-  const [busy, setBusy] = useState(false);
-  const names = { phone:'Phone', location:'Home city', linkedin:'LinkedIn URL', website:'Portfolio URL' };
-  async function open(e) {
-    if (!e.currentTarget.open || fields || busy) return;
-    setBusy(true);
-    setStatus('Loading saved details…');
-    try {
-      const {applicationAnswers} = await api.agentDetails();
-      setFields(Object.fromEntries(Object.keys(names).map(k => [k,applicationAnswers.find(a=>a.key===k)?.answer || ''])));
-      setStatus('');
-    } catch { setStatus('Close and reopen to retry loading your details.'); }
-    finally { setBusy(false); }
-  }
-  async function save(e) {
-    e.preventDefault();
-    setBusy(true);
-    try {
-      await api.saveAgentDetails(fields);
-      setStatus('Saved for future applications.');
-    } catch (err) { setStatus(err.message || 'Could not save.'); }
-    finally { setBusy(false); }
-  }
-  return <details onToggle={open} style={{marginBottom:20}}>
+  const [open,setOpen] = useState(false);
+  return <details style={{marginBottom:20}} onToggle={e=>setOpen(e.currentTarget.open)}>
     <summary style={{cursor:'pointer'}}>Details the agent can reuse</summary>
-    <p className="small">Save contact details for matching employer fields. Clear a value and save to remove it. Keep verification codes in the employer form.</p>
-    {fields && <form onSubmit={save}>
-      {Object.entries(names).map(([key,label]) => <div key={key} className="field" style={{maxWidth:480}}>
-        <label htmlFor={'memory-'+key}>{label}</label>
-        <input id={'memory-'+key} value={fields[key]} disabled={busy} maxLength={256}
-          type={key==='phone'?'tel':key==='location'?'text':'url'}
-          onChange={e=>{setFields({...fields,[key]:e.target.value});setStatus('');}} />
-      </div>)}
-      <button className="btn btn-sm" disabled={busy}>Save reusable details</button>
-    </form>}
-    <span role="status" className="small">{status}</span>
+    {open && <ApplicantDetails />}
   </details>;
 }
 
@@ -189,6 +157,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
         const waiting = (data.items || []).some((i) => i.status === 'needs_captcha' || i.status === 'needs_live');
         if (waiting) delay = 4000;
         if (data.run.status === 'done') {
+          setRunError('');
           const items = data.items || [];
           const submitted = items.filter((i) => i.status === 'submitted').length;
           const needsAnswer = items.filter((i) => (i.questions || []).length).length;
@@ -292,11 +261,15 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
     setApproving(true);
     setRunError('');
     try {
-      const data = await api.approveBulkRun(run.id, reviewFirst);
-      setRun(data.run);
-      setRunItems(data.items || []);
+      // The existing poll is authoritative. A delayed approval response must
+      // never overwrite a newer result or send a second approval.
+      await api.approveBulkRun(run.id, reviewFirst);
+      setRun(current => current?.id === run.id && current.phase === 'awaiting_approval'
+        ? {...current,phase:'running'} : current);
     } catch (err) {
-      setRunError(err.message || 'Check Job History before trying again.');
+      if ([502,503,504,524].includes(err.status) || !err.status) {
+        setRunError('The response was delayed. Checking progress automatically. Do not submit again.');
+      } else setRunError(err.message || 'Check Job History before trying again.');
     } finally {
       setApproving(false);
     }
@@ -703,7 +676,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
               );
             })}
           </div>
-          {runError && <div className="error" ref={runErrorRef} role="alert">{runError}</div>}
+          {runError && !(run.status==='done' && runItems.length && runItems.every(item=>item.status==='submitted')) && <div className="error" ref={runErrorRef} role="alert">{runError}</div>}
           {run.phase === 'awaiting_approval' && run.status !== 'done' && (
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 12 }}>
               {runItems.length === 1 && runItems[0].browserAvailable && <>
@@ -801,3 +774,4 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
     </div>
   );
 }
+
