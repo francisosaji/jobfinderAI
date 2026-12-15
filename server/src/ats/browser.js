@@ -591,10 +591,16 @@ async function fillAnswers(page, answers) {
           return true;
         }
         el.focus();
-        el.value = String(a.value || '');
+        if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) ||
+            el.disabled || el.readOnly || el.getAttribute('role') === 'combobox' ||
+            (tag === 'INPUT' && !['text','tel','url','email','number','search'].includes(el.type))) return false;
+        // Controlled inputs can shadow the instance setter and ignore the following input event.
+        const proto = tag === 'INPUT' ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+        const next = String(a.value ?? '');
+        Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, next);
         el.dispatchEvent(new Event('input', { bubbles: true }));
         el.dispatchEvent(new Event('change', { bubbles: true }));
-        return true;
+        return !!next.trim() && !!el.value.trim();
       }
       const entries = [...document.querySelectorAll('.ashby-application-form-field-entry, [data-field-path]')];
       const entry = entries.find((e) => {
@@ -641,8 +647,9 @@ async function fillAnswers(page, answers) {
         if (el) return setText(el, String(a.optionValue || a.value || ''));
       }
       const sel = a.name ? document.querySelector(`[name="${cssEscape(a.name)}"]`) : null;
-      const el = sel || [...document.querySelectorAll('label')].map((lab) => {
-        if (!lab.textContent || !norm(lab.textContent).includes(label.slice(0, 40))) return null;
+      const byId = a.name && document.getElementById(a.name);
+      const el = sel || (byId && byId.matches("input, textarea, select") && byId) || [...document.querySelectorAll('label')].map((lab) => {
+        if (!label || !lab.textContent || !norm(lab.textContent).includes(label.slice(0, 40))) return null;
         const id = lab.getAttribute('for');
         return (id && document.getElementById(id)) || lab.querySelector('input, textarea, select');
       }).find(Boolean);
@@ -697,11 +704,11 @@ async function revealLiveTarget(page, kind) {
 
 async function maybeHoldLive(page, browser, ctx, meta, kind) {
   if (!ctx || !ctx.liveHandoff || !ctx.userId || !ctx.applicationId) return null;
-  await revealLiveTarget(page, kind);
+  if (ctx.notice !== emailNotice) await revealLiveTarget(page, kind);
   if (kind === 'captcha') logAts('log', { ...meta, stage: 'captcha', result: 'in_view' });
   if (!initialReceipts.has(page)) initialReceipts.set(page, await readReceipt(page));
   const adopted = live.tryAdopt({
-    notice: pendingPages.has(page) ? pendingNotice : ctx.notice,
+    notice: ctx.notice || (pendingPages.has(page) ? pendingNotice : undefined),
     checkOnly: () => pendingPages.has(page),
     page,
     browser,
@@ -746,12 +753,28 @@ async function fieldPrompt(page) {
 
 const pendingNotice = 'I clicked Submit but have not confirmed receipt. Choose Continue to check again without resubmitting.';
 
+const emailNotice = 'Check your email. Enter the verification code directly in the employer form, one character per box. Finish verification in that form, then choose Continue to check for a receipt without resubmitting.';
+
+async function emailChallenge(page) {
+  return page.evaluate(() => {
+    const text = document.body?.innerText || '';
+    if (!/verification code (?:was |has been )?sent|code (?:we )?sent to your email/i.test(text)) return false;
+    const fields = [...document.querySelectorAll('input')].filter(el =>
+      el.getClientRects().length && !el.disabled && !el.readOnly &&
+      (el.autocomplete === 'one-time-code' || el.maxLength === 1 ||
+       /security code|verification code/i.test(el.getAttribute('aria-label') || '')));
+    if (!fields.length) return false;
+    fields[0].scrollIntoView({ block: 'center' });
+    return true;
+  }).catch(() => false);
+}
+
 async function clickSubmitAndConfirm(page, meta) {
   const current = await readReceipt(page);
   if (current && initialReceipts.has(page) && current !== initialReceipts.get(page)) {
     return recordReceipt(page, meta, current);
   }
-  if (pendingPages.has(page)) return { unrecognized: true, notice: pendingNotice };
+  if (pendingPages.has(page)) return { unrecognized: true, notice: await emailChallenge(page) ? emailNotice : pendingNotice };
   if (current) return { unrecognized: true, notice: 'Check for an existing receipt before applying again.' };
   initialReceipts.set(page, current);
   const notice = await fieldPrompt(page);
@@ -780,6 +803,8 @@ async function clickSubmitAndConfirm(page, meta) {
   try {
     await page.waitForFunction(pattern => (document.body?.innerText || '').split('\n').some(s => new RegExp(pattern, 'i').test(s.trim())), receipt.source, { timeout: 15000 });
   } catch {
+    // A verification step is neither a receipt nor permission to repeat the POST.
+    if (await emailChallenge(page)) return { unrecognized: true, notice: emailNotice };
     const notice = await fieldPrompt(page).catch(() => '');
     if (notice) {
       pendingPages.delete(page);
@@ -878,6 +903,7 @@ async function submitHostedForm({ reviewFirst = false, applyUrl, answers, confir
 }
 
 module.exports = {
+  fillAnswers,
   clickSubmitAndConfirm,
   actionableWidget,
   loadPlaywright,
