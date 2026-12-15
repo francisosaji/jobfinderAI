@@ -79,6 +79,9 @@ function requireAnswers(questions, provided) {
     const value = provided[q.key] == null ? '' : String(provided[q.key]).trim();
     if (!value) throw Object.assign(new Error('answer is required'), { status: 400 });
     entries[q.key] = value;
+    if (q.key === 'work_authorization' && require('./mapFields').preferenceKey(q.label) === 'reuse_us_authorized') {
+      entries['q:us_authorization_reply'] = value;
+    }
   }
   return entries;
 }
@@ -101,3 +104,4 @@ module.exports = {
   scopedKey, listAnswers, answersMap, saveAnswer, saveAnswers, requireAnswers, isAnswerableQuestion,
   takePendingAnswer, looksLikeNewRequest,
 };
+

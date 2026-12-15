@@ -58,7 +58,7 @@ function isLegalKey(key, label) {
 }
 
 function declineOption(options) {
-  return (options || []).find((o) => /decline|don'?t wish|do not wish|prefer not|choose not|not to (say|answer|self)|self-identify|wish not|i don't want|do not want to/i.test(o.label || ''));
+  return (options || []).find((o) => /decline|don'?t wish|do not wish|prefer not|choose not|not to (say|answer|self)|wish not|i don't want|do not want to/i.test(o.label || ''));
 }
 
 function matchOption(options, answer) {
@@ -94,7 +94,20 @@ function valueFor(key, ctx) {
   return '';
 }
 
+// Match the entire prompt. Citizenship, permission to work and sponsorship
+// are independent. Combined questions require an application-specific answer.
+function preferenceKey(label) {
+  const s = cleanLabel(label).toLowerCase().replace(/\./g,'').replace(/[?:]+$/,'').trim();
+  if (/^(?:are you (?:a )?us citizen|are you a citizen of (?:the )?united states(?: of america)?|us citizen)$/.test(s)) return 'reuse_us_citizen';
+  if (/^are you (?:currently )?(?:legally )?authori[sz]ed to work in (?:the )?(?:us|usa|united states(?: of america)?)$/.test(s)) return 'reuse_us_authorized';
+  if (/^(?:will|do) you now or in the future require (?:visa sponsorship|sponsorship for (?:an )?employment visa(?: status)?) (?:to work )?in (?:the )?(?:us|usa|united states)$/.test(s)) return 'reuse_us_sponsor';
+  if (/^(?:gender|gender identity|what is your gender(?: identity)?|please select your gender)(?: \(optional\))?$/.test(s)) return 'reuse_gender';
+  return null;
+}
+
 function questionKey(q) {
+  if (preferenceKey(q.label)==='reuse_us_authorized') return 'work_authorization';
+  if (/citizen/i.test(q.label) || preferenceKey(q.label) || /gender/i.test(q.label)) return 'q:' + slug(q.label);
   return standardKey(q.label) || `q:${slug(q.label) || q.id || q.name || 'question'}`;
 }
 
@@ -131,6 +144,19 @@ function mapFields(questions, ctx) {
       required,
       options,
     };
+    const pref = preferenceKey(label);
+    if (pref) {
+      const saved = ctx.savedAnswers || {};
+      const specific = key === 'work_authorization' ? saved['q:us_authorization_reply'] : saved[key];
+      const answer = specific || saved[pref] || (key==='work_authorization' && !ctx.savedAnswers ? ctx.workAuthorization : '');
+      const exact = options.find(o => answer && String(o.label).trim().toLowerCase() === String(answer).toLowerCase());
+      const choice = exact || (pref==='reuse_gender' && (!answer || answer==='Prefer not to answer') ? declineOption(options) : null);
+      if (choice) answers.push({...entry,key:pref==="reuse_gender" ? "eeo_gender" : key,value:choice.label,optionValue:choice.value});
+      else if (!options.length && answer && (specific || pref!=='reuse_gender') && ['text','textarea'].includes(type))
+        answers.push({...entry,value:answer});
+      else if (required) pushUnknown(unknownRequired,seenUnknown,entry);
+      continue;
+    }
     if (key === 'resume') {
       if (ctx.resumePath) {
         answers.push({ ...entry, value: ctx.resumeName || 'resume', filePath: ctx.resumePath });
@@ -195,4 +221,5 @@ function pushUnknown(list, seen, entry) {
   });
 }
 
-module.exports = { mapFields, standardKey, questionKey, slug, declineOption, splitName, isLegalKey };
+module.exports = { preferenceKey, mapFields, standardKey, questionKey, slug, declineOption, splitName, isLegalKey };
+

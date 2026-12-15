@@ -137,9 +137,19 @@ router.get('/profile/application-answers', auth.requireAuth, (req, res) => {
 router.put('/profile/application-answers', auth.requireAuth, (req, res) => {
   const body = req.body || {};
   const entries = body.answers && typeof body.answers === 'object' ? body.answers : body;
+  const allowed = {
+    reuse_us_citizen: ['Yes','No'],
+    reuse_gender: ['Male','Female','Man','Woman','Non-binary','Prefer not to answer'],
+    reuse_us_authorized: ['Yes','No'],
+    reuse_us_sponsor: ['Yes','No']
+  };
+  for (const [key, choices] of Object.entries(allowed)) {
+    if (key in entries && entries[key] !== '' && !choices.includes(entries[key]))
+      return res.status(400).json({error:'Invalid saved preference.'});
+  }
   if (body.clearEmpty === true) {
     if (/^remote$/i.test(String(entries.location || "").trim())) return res.status(400).json({ error: "Use a city or leave the location blank." });
-    for (const key of ["location", "phone", "linkedin", "website"]) {
+    for (const key of ["location", "phone", "linkedin", "website", ...Object.keys(allowed)]) {
       if (typeof entries[key] === "string" && !entries[key].trim()) {
         getDb().prepare("DELETE FROM application_answers WHERE user_id=? AND question_key=?").run(req.user.id, key);
       }
@@ -295,7 +305,7 @@ router.get('/applications/bulk/:runId', auth.requireAuth, (req, res) => {
   res.json(found);
 });
 router.post('/applications/bulk/:runId/approve', auth.requireAuth, asyncHandler(async (req, res) => {
-  res.json(await approveBulkRun(req.user.id, req.params.runId, { reviewFirst: req.body?.reviewFirst === true }));
+  res.status(202).json(await approveBulkRun(req.user.id, req.params.runId, { background:true, reviewFirst: req.body?.reviewFirst === true }));
 }));
 router.post('/applications/bulk/:runId/cancel', auth.requireAuth, (req, res) => {
   res.json(cancelBulkRun(req.user.id, req.params.runId));
@@ -491,5 +501,6 @@ router.get('/admin/audit', auth.requireAuth, admin.requireSuperAdmin, (req, res)
 });
 
 module.exports = router;
+
 
 

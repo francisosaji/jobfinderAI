@@ -8,6 +8,13 @@ const fields = [
   ['website', 'Portfolio URL', 'url'],
 ];
 
+const yesNo = ['Yes','No'];
+const preferences = [
+  ['reuse_us_citizen','Are you a U.S. citizen?',yesNo],
+  ['reuse_us_authorized','Are you authorized to work in the United States?',yesNo],
+  ['reuse_us_sponsor','Will you now or in the future require visa sponsorship in the United States?',yesNo],
+  ['reuse_gender','Gender (voluntary)', ['Male','Female','Man','Woman','Non-binary','Prefer not to answer']]
+];
 export default function ApplicantDetails() {
   const [values, setValues] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -15,7 +22,7 @@ export default function ApplicantDetails() {
   useEffect(() => {
     api.getApplicantDetails().then(({ applicationAnswers }) => {
       const answers = Object.fromEntries(applicationAnswers.map(a => [a.key, a.answer]));
-      setValues(Object.fromEntries(fields.map(([key]) => [key, answers[key] || ''])));
+      setValues(Object.fromEntries([...fields,...preferences].map(([key]) => [key, answers[key] || ''])));
     }).catch(err => setMessage(err.message));
   }, []);
   const save = async e => {
@@ -39,8 +46,24 @@ export default function ApplicantDetails() {
             onChange={e => { setMessage(''); setValues({ ...values, [key]: e.target.value }); }} />
         </div>)}
       </div>
+      <fieldset style={{border:'1px solid #d7e2ef',borderRadius:12,padding:16,margin:'14px 0',minWidth:0}}>
+        <legend>Optional screening answers</legend>
+        <p className="small">Choose only answers you want Jobfinda to save and share automatically on matching forms, including scheduled applications. Leave each blank to opt out. Select “Do not reuse” and save to remove a preference. Existing drafts and submitted answers stay unchanged.</p>
+        <div className="grid-2">
+          {preferences.map(([key,label,options])=><div className="field" key={key}>
+            <label htmlFor={'detail-'+key}>{label}</label>
+            <select id={'detail-'+key} value={values[key]} disabled={busy}
+              onChange={e=>{setMessage('');setValues({...values,[key]:e.target.value});}}>
+              <option value="">Do not reuse</option>
+              {options.map(o=><option key={o} value={o}>{o}</option>)}
+            </select>
+          </div>)}
+        </div>
+        <small>Review these details if your eligibility changes. Different or combined questions may still require your input.</small>
+      </fieldset>
       <button disabled={busy} className="btn btn-sm">{busy ? 'Saving…' : 'Save application details'}</button>
     </form>}
     {message && <p role="status">{message}</p>}
   </section>;
 }
+

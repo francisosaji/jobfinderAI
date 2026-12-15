@@ -179,3 +179,20 @@ test('saved contact aliases work while verification stays out of applicant memor
   assert.equal(isAnswerableQuestion({key:'q:email_verification_code',label:'Email verification code'}),false);
 });
 
+
+
+test('guided menu only updates the selected field and rejects stale options', async t=>{
+  const browser = await require('playwright').chromium.launch();
+  t.after(async()=>{live.resetForTests();await browser.close();});
+  const page = await browser.newPage();
+  await page.setContent('<select required aria-label="Shift"><option value="" disabled selected>Pick</option><option>Day</option><option>Night</option></select>');
+  live.tryAdopt({page,applicationId:'menu',userId:'candidate'});
+  const input=body=>live.applyInput('candidate','menu',body);
+  const {field}=await input({type:'nextBlank'});
+  assert.deepEqual(field.choices.map(o=>o.label),['Day','Night']);
+  const pick={type:'choose',index:2,label:'Night',revision:field.revision};
+  await assert.rejects(input({...pick,label:'Day'}),{status:409});
+  await input(pick);
+  assert.equal(await page.locator('select').inputValue(),'Night');
+  await assert.rejects(input(pick),{status:409});
+});
