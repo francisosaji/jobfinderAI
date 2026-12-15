@@ -390,6 +390,46 @@ function extractFormQuestions(rootDoc) {
   return questions.filter((q) => q.label && !/g-recaptcha-response/i.test(q.name));
 }
 
+// Block renders the posting first and mounts the Greenhouse form after Apply.
+// Only trust a board frame tied to the job in the original posting.
+async function blockForm(page, posting, allowed = urlAllowed) {
+  const original = new URL(posting);
+  const id = original.searchParams.get('gh_jid');
+  if (!/^\d+$/.test(id || '') || !/^(www\.)?block\.xyz$/.test(original.hostname)) return page;
+  const selector = 'input[type="file"], input#first_name, input[name="first_name"]';
+  let opened = false;
+  const deadline = Date.now() + 12000;
+  while (Date.now() < deadline) {
+    const current = new URL(page.url());
+    if (current.protocol !== 'https:' || !/^(www\.)?block\.xyz$/.test(current.hostname) ||
+        current.pathname.replace(/\/$/, '') !== original.pathname.replace(/\/$/, '') ||
+        (current.searchParams.has('gh_jid') && current.searchParams.get('gh_jid') !== id)) break;
+    for (const frame of page.mainFrame().childFrames()) {
+      const url = new URL(frame.url() || 'about:blank');
+      if (url.protocol !== 'https:' || !/^(boards|job-boards)\.greenhouse\.io$/.test(url.host)) continue;
+      const match = url.pathname === '/embed/job_app' ?
+        url.searchParams.get('token') === id : url.pathname.endsWith('/jobs/' + id);
+      if (!match || !await frame.locator(selector).count()) continue;
+      const host = await frame.frameElement();
+      if (!await host.isVisible()) continue;
+      if (!await allowed(url.href) || frame.url() !== url.href) break;
+      await host.scrollIntoViewIfNeeded({timeout: 2500});
+      return frame;
+    }
+    if (await page.locator('input#first_name:visible, input[name="first_name"]:visible').count()) return page;
+    if (!opened) {
+      const apply = page.locator('a,button').filter({hasText:/^\s*apply(?: now)?\s*[→↗]?\s*$/i,visible:true}).first();
+      if (await apply.count() && await apply.evaluate(el => !el.closest('form') && !el.form &&
+          (!el.href || (new URL(el.href).origin === location.origin && new URL(el.href).pathname === location.pathname)))) {
+        opened = true;
+        await apply.click({timeout:2500});
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  throw new Error('Could not identify the Block application for this posting.');
+}
+
 async function withPage(applyUrl, fn, ctx) {
   const meta = {
     applicationId: ctx && ctx.applicationId,
@@ -462,10 +502,17 @@ async function withPage(applyUrl, fn, ctx) {
         }),
       };
     }
+    let form;
     try {
-      await page.waitForSelector(plan.selector, { timeout: plan.timeoutMs });
+      form = await blockForm(page, applyUrl);
+      if (form === page) await page.waitForSelector(plan.selector, { timeout: plan.timeoutMs });
+      else await form.waitForSelector('input#first_name, input[name="first_name"], input[type="email"]', { timeout: plan.timeoutMs });
     } catch (err) {
       logAts('error', { ...meta, stage: 'navigation', result: 'form_timeout', error: err });
+      if (!form && /^(www\.)?block\.xyz$/.test(new URL(applyUrl).hostname)) {
+        return { unrecognized: true, error: 'Block application could not be verified. Review the original posting.',
+          diagnostics: makeAtsDiagnostics({stage:'navigation',reason:'form_timeout'}) };
+      }
       const held = await maybeHoldLive(page, browser, ctx, meta, 'unreadable');
       if (held) {
         keepOpen = true;
@@ -477,7 +524,7 @@ async function withPage(applyUrl, fn, ctx) {
         diagnostics: makeAtsDiagnostics({ stage: 'navigation', reason: 'form_timeout', error: err }),
       };
     }
-    const result = await fn(page, meta, browser);
+    const result = await fn(form, meta, browser);
     if (result && result.keepOpen) keepOpen = true;
     return result;
   } catch (err) {
@@ -710,7 +757,8 @@ async function maybeHoldLive(page, browser, ctx, meta, kind) {
   const adopted = live.tryAdopt({
     notice: ctx.notice || (pendingPages.has(page) ? pendingNotice : undefined),
     checkOnly: () => pendingPages.has(page),
-    page,
+    page: page.page ? page.page() : page,
+    inputFrame: page.page ? page : null,
     browser,
     userId: ctx.userId,
     applicationId: ctx.applicationId,
@@ -837,7 +885,7 @@ async function recordReceipt(page, meta, line) {
     const dir = path.join(DATA_DIR, 'ats-confirmations');
     fs.mkdirSync(dir, { recursive: true });
     screenshotPath = path.join(dir, `${(meta && meta.confirmationId) || Date.now().toString(36)}.png`);
-    await page.screenshot({ path: screenshotPath });
+    await (page.page ? page.page() : page).screenshot({ path: screenshotPath });
   } catch { screenshotPath = null; }
   logAts('log', { ...meta, stage: 'confirmation', result: 'confirmed' });
   return {
@@ -903,6 +951,7 @@ async function submitHostedForm({ reviewFirst = false, applyUrl, answers, confir
 }
 
 module.exports = {
+  blockForm,
   fillAnswers,
   clickSubmitAndConfirm,
   actionableWidget,
