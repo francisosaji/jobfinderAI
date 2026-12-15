@@ -17,6 +17,12 @@ function cleanLabel(label) {
 function standardKey(label) {
   const s = cleanLabel(label).toLowerCase();
   if (!s) return null;
+  // Reuse only a matching profile attribute. Verification belongs to the live employer form.
+  if (/\b(?:verification code|security code|one.time code|otp|passcode|password|captcha)\b/i.test(s)) return null;
+  if (/^(?:given name|forename|legal first name)$/.test(s)) return 'first_name';
+  if (/^(?:surname|family name|legal last name)$/.test(s)) return 'last_name';
+  if (/^(?:contact number|telephone|cell number)$/.test(s)) return 'phone';
+  if (/^(?:professional profile on linkedin|linked in profile url)$/.test(s)) return 'linkedin';
   if (/preferred/.test(s) && /name/.test(s)) return 'preferred_name';
   if (/first name/.test(s)) return 'first_name';
   if (/last name/.test(s)) return 'last_name';
