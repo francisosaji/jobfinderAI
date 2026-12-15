@@ -147,8 +147,8 @@ function mapFields(questions, ctx) {
     const pref = preferenceKey(label);
     if (pref) {
       const saved = ctx.savedAnswers || {};
-      const specific = key.startsWith("q:") ? saved[key] : null;
-      const answer = specific || saved[pref] || (key==='work_authorization' ? answerText(key, ctx) : '');
+      const specific = key === 'work_authorization' ? saved['q:us_authorization_reply'] : saved[key];
+      const answer = specific || saved[pref] || (key==='work_authorization' && !ctx.savedAnswers ? ctx.workAuthorization : '');
       const exact = options.find(o => answer && String(o.label).trim().toLowerCase() === String(answer).toLowerCase());
       const choice = exact || (pref==='reuse_gender' && (!answer || answer==='Prefer not to answer') ? declineOption(options) : null);
       if (choice) answers.push({...entry,key:pref==="reuse_gender" ? "eeo_gender" : key,value:choice.label,optionValue:choice.value});
@@ -221,5 +221,5 @@ function pushUnknown(list, seen, entry) {
   });
 }
 
-module.exports = { mapFields, standardKey, questionKey, slug, declineOption, splitName, isLegalKey };
+module.exports = { preferenceKey, mapFields, standardKey, questionKey, slug, declineOption, splitName, isLegalKey };
 
