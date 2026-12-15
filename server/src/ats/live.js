@@ -410,12 +410,57 @@ async function frameFor(userId, applicationId) {
   return { done: false, frame, ...openView(session) };
 }
 
+// Keep the selected DOM node in the approved employer frame. Never return its value.
+const textFields = 'textarea,input:is([type=text],[type=email],[type=tel],[type=number],[type=url],[type=search],:not([type]))';
+async function describeField(session) {
+  const target = session.inputFrame || session.page;
+  if (!target.evaluateHandle) return null;
+  const node = await target.evaluateHandle(() => document.activeElement);
+  const info = await node.evaluate((el, selector) => {
+    if (!document.hasFocus() || !el || el.disabled || el.readOnly ||
+        !(el.matches(selector) || el.isContentEditable)) return null;
+    const named = (el.getAttribute('aria-labelledby') || '').split(/\s+/)
+      .map(id => document.getElementById(id)?.innerText).filter(Boolean).join(' ');
+    const label = el.getAttribute('aria-label') || named || el.labels?.[0]?.innerText ||
+      el.placeholder || el.name || el.id || 'Text field';
+    return { label:label.replace(/[_\s]+/g,' ').trim().slice(0,110),
+      required:!!el.required || el.getAttribute('aria-required')==='true',
+      filled:!!(el.value || (el.isContentEditable && el.textContent)) };
+  }, textFields);
+  if (!info) { await node.dispose(); return null; }
+  session.selectedNode = node;
+  return { ...info, revision:session.fieldRevision };
+}
+
 async function applyInput(userId, applicationId, body) {
   const session = ownedOpen(userId, applicationId);
   if (!session) throw Object.assign(new Error('live session not found'), { status: 404 });
   session.lastActivity = Date.now();
   const type = body && body.type;
+  let field;
   await enqueueSession(session, async () => {
+    if (session.status !== 'open' || session.finishPromise || session.receiptFound)
+      throw Object.assign(new Error('The form is being checked.'), {status:409});
+    const perform = async () => {
+    if (type === 'inspect') return;
+    if (type === 'nextBlank') {
+      const target = session.inputFrame || session.page;
+      const found = await target.evaluate(selector => {
+        const inputs = Array.from(document.querySelectorAll(selector));
+        const start = inputs.indexOf(document.activeElement)+1;
+        for (const el of [...inputs.slice(start), ...inputs.slice(0,start)]) {
+          if (!el.matches(':required,[aria-required=true]') || el.matches(':disabled') ||
+              el.readOnly || el.value.trim() || !el.getClientRects().length ||
+              el.closest('[inert],[aria-hidden=true]') || getComputedStyle(el).visibility!=='visible') continue;
+          el.scrollIntoView({block:'center',behavior:'instant'});
+          el.focus({preventScroll:true});
+          if (el === document.activeElement) return true;
+        }
+        return false;
+      }, textFields);
+      if (!found) throw Object.assign(new Error('No empty required text field found. Check menus, uploads and verification separately.'),{status:409});
+      return;
+    }
     if (type === 'click') {
       const point = scalePoint(body, session.viewport);
       await session.page.mouse.click(point.x, point.y);
@@ -428,6 +473,11 @@ async function applyInput(userId, applicationId, body) {
         throw Object.assign(new Error('Enter up to 10,000 characters.'), { status: 400 });
       }
       const target = session.inputFrame || session.page;
+      if (body.revision != null && (session.fieldRevision !== body.revision ||
+          !session.selectedNode || !await session.selectedNode.evaluate(el =>
+            el.isConnected && document.activeElement === el).catch(() => false))) {
+        throw Object.assign(new Error('The selected field changed. Select it again. Your answer is still here.'),{status:409});
+      }
       const focused = await target.evaluate(() => {
         if (!document.hasFocus()) return false;
         const el = document.activeElement;
@@ -461,8 +511,14 @@ async function applyInput(userId, applicationId, body) {
       return;
     }
     throw Object.assign(new Error('unsupported input'), { status: 400 });
+    };
+    await perform();
+    if (session.selectedNode) await session.selectedNode.dispose().catch(()=>{});
+    session.selectedNode = null;
+    session.fieldRevision = (session.fieldRevision || 0) + 1;
+    field = await describeField(session).catch(()=>null);
   });
-  return openView(session);
+  return {...openView(session), field};
 }
 
 async function continueSession(userId, applicationId) {
@@ -574,4 +630,5 @@ module.exports = {
   awaitingReceipt: (userId, id) => !!ownedOpen(userId, id)?.checkOnly?.(),
   activeCount: () => activeSessions().length,
 };
+
 
