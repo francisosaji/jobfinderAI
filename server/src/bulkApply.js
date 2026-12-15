@@ -225,7 +225,7 @@ async function processBulkRun(runId, userId, { submit = false, reviewFirst = fal
   d.prepare(`UPDATE bulk_runs SET status='done', phase='done', credits_charged=?, updated_at=? WHERE id=?`).run(charged, nowIso(), runId);
 }
 
-async function approveBulkRun(userId, runId, { reviewFirst = false } = {}) {
+async function approveBulkRun(userId, runId, { reviewFirst = false, background = false } = {}) {
   const found = getRun(userId, runId);
   if (!found) throw Object.assign(new Error('application run not found'), { status: 404 });
   if (found.run.status === 'done') return found;
@@ -236,8 +236,8 @@ async function approveBulkRun(userId, runId, { reviewFirst = false } = {}) {
   const claim = getDb().prepare("UPDATE bulk_runs SET phase='running' WHERE id=? AND user_id=? AND phase='awaiting_approval' AND status='running'").run(runId, userId);
   if (!claim.changes) throw Object.assign(new Error('This run is no longer waiting for approval.'), { status: 409 });
   const processing = processBulkRun(runId, userId, { submit: true, reviewFirst });
-  // Review sessions may outlast the HTTP proxy timeout. The dashboard polls getRun.
-  if (reviewFirst) {
+  // The HTTP caller polls by run id. Internal callers can still await completion.
+  if (reviewFirst || background) {
     processing.catch(() => {
       const db = getDb();
       db.prepare("UPDATE bulk_run_items SET status='failed', reason=? WHERE run_id=? AND status IN ('working','queued')").run('Browser session interrupted. Check Job History before retrying.', runId);
@@ -430,3 +430,4 @@ function recoverInterruptedRuns() {
 module.exports = {
   LIVE_STEPS, startBulkRun, getRun, activeRunFor, approveBulkRun, cancelBulkRun, resumeFromAnswers, recoverInterruptedRuns, serializeJob,
 };
+
