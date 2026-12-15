@@ -606,7 +606,7 @@ async function reconcileContact(page, answer) {
   if (await input.count() !== 1) return null;
   if (!await input.evaluate(el => ['text','tel','email','url'].includes(el.type) && !el.readOnly && !el.disabled &&
       !el.hasAttribute('role') && el.autocomplete !== 'one-time-code')) return null;
-  const norm = v => answer.key === 'phone' ? v.replace(/\\D/g,'') : v.trim();
+  const norm = v => answer.key === 'phone' ? v.replace(/\D/g,'') : v.trim();
   const expected = norm(String(answer.value));
   if (!expected) return false;
   const read = async () => input.evaluate(async el => {
