@@ -24,3 +24,8 @@ test('gender uses exact choices only and per-job answers take precedence',()=>{
   assert.equal(map('Gender',{},['I self-identify as','Male']).answers.length,0);
   assert.equal(map('Gender',{...saved,'q:gender':'Other'},['Other','Male']).answers[0].value,'Other');
 });
+test('a generic saved authorization is not US-specific consent',()=>{
+  const prompt='Are you authorized to work in the United States?';
+  assert.equal(map(prompt,{work_authorization:'Yes'}).unknownRequired.length,1);
+  assert.equal(map(prompt,{'q:us_authorization_reply':'No',reuse_us_authorized:'Yes'}).answers[0].value,'No');
+});
