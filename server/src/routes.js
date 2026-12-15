@@ -322,7 +322,24 @@ router.post('/board-logins', auth.requireAuth, asyncHandler(async (req, res) => 
 router.delete('/board-logins/:board', auth.requireAuth, (req, res) => {
   res.json(boardLogins.deleteBoardLogin(req.user.id, req.params.board));
 });
+router.post('/applications/:id/retry-draft', auth.requireAuth, asyncHandler(async (req,res) => {
+  const row = getDb().prepare(`SELECT * FROM applications WHERE user_id=? AND id=?
+    AND status IN ('failed','cancelled') AND archived_at IS NULL AND submitted_at IS NULL
+    AND credits_charged=0 AND coalesce(stage,'Ready')='Ready'
+    AND NOT EXISTS (SELECT 1 FROM submission_claims WHERE user_id=applications.user_id)`).get(req.user.id,req.params.id);
+  if (!row || /unconfirmed|check for a receipt/i.test(row.failure_reason || ''))
+    return res.status(409).json({error:'Review the current application before retrying.'});
+  res.json(await prepareApplicationAsync(req.user.id,row.job_id,'manual'));
+}));
+router.put('/applications/archive', auth.requireAuth, (req, res) => {
+  const { ids, archived } = req.body || {};
+  if (!Array.isArray(ids) || !ids.length || ids.length > 500 || ids.some(id => typeof id !== 'string') || typeof archived !== 'boolean')
+    return res.status(400).json({error:'Select between 1 and 500 jobs.'});
+  const changed = require('./history').archive(getDb(), req.user.id, ids, archived);
+  res.json({ changed });
+});
 router.get('/applications', auth.requireAuth, (req, res) => {
+  require('./history').expireDrafts(getDb(), req.user.id);
   res.json({ applications: listJobHistory(req.user.id, { limit: Number(req.query.limit) || 50, offset: Number(req.query.offset) || 0 }) });
 });
 
@@ -464,3 +481,4 @@ router.get('/admin/audit', auth.requireAuth, admin.requireSuperAdmin, (req, res)
 });
 
 module.exports = router;
+
