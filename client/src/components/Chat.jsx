@@ -57,7 +57,7 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
   // (first name + credit balance); guests get the generic greeting.
   const firstName = (user?.name || '').trim().split(/\s+/)[0];
   const greeting = firstName
-    ? `Welcome back, ${firstName} — continuing where you left off. You have ${Number(user?.credits ?? 0).toLocaleString()} credits in your account. Scanning and tailoring are included; each confirmed submission costs 5 credits. Tell me what job you're looking for, or tap “Apply” on any posting, select up to 10 jobs, or say “apply all jobs” — I’ll ask for missing answers and verification. Schedule draft preparation under Automation.`
+    ? `Welcome back, ${firstName} — continuing where you left off. You have ${Number(user?.credits ?? 0).toLocaleString()} credits in your account. Scanning and tailoring are included; each confirmed submission costs 5 credits. Tell me what job you're looking for, or tap “Prepare draft” on any posting, select up to 10 jobs, or say “apply all jobs” — I’ll ask for missing answers and verification. Schedule draft preparation under Automation.`
     : `Hi! I'm Jobfinda AI. Tell me what job you're looking for and I'll scout the boards and apply for you — while you watch.`;
   const [messages, setMessages] = useState([
     { from: 'agent', text: greeting },
@@ -84,11 +84,20 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
   const fileRef = useRef(null);
   const messagesEndRef = useRef(null);
 
-  // Auto-scroll: whenever a message arrives, the agent starts typing, or
-  // the upload area opens, move the latest message into view so the user
-  // never has to scroll down manually to see the agent's response.
+  const activeTurn = useRef(null);
+  const request = messages[messages.length - 1]?.text || '';
+  const activity = /^prepare application|^apply/i.test(request)
+    ? 'Preparing application…'
+    : /\b(search|scan|find|jobs|show more)\b/i.test(request)
+      ? 'Searching for jobs…' : 'Thinking…';
+
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    if (messages.length < 2 && !busy && !showUpload) return;
+    const target = showUpload && !busy ? messagesEndRef.current : activeTurn.current;
+    target?.scrollIntoView({
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+      block: busy || showUpload ? 'end' : 'start',
+    });
   }, [messages, busy, showUpload]);
 
   const push = (from, text, extra) => setMessages((m) => [...m, { from, text, at: Date.now(), ...(extra || {}) }]);
@@ -120,7 +129,7 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
         if (typeof data.profile.step === 'number') setPromptIndex(Math.min(data.profile.step, PROMPTS.length));
       }
       const jobs = Array.isArray(data.jobs) ? data.jobs : [];
-      push('agent', data.reply || data.message || 'Got it.', jobs.length ? { jobs, jobsPage: data.jobsPage || null } : null);
+      push('agent', data.reply || data.message || 'Got it.', jobs.length ? { jobs, summary: ['prepare_applications', 'job_details'].includes(data.intent), jobsPage: data.jobsPage || null } : null);
       if (data.intent === 'upload_resume' || /drop your resume|upload your resume/i.test(data.reply || '')) setShowUpload(true);
     } catch {
       push('agent', 'I could not reach the agent just now. Try that again in a moment.');
@@ -188,14 +197,14 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
           </span>
           <div>
             <strong>Jobfinda AI agent</strong>
-            <span className="small muted" style={{ display: 'block' }}>{busy ? 'typing…' : 'online · replies instantly'}</span>
+            <span className="small muted" style={{ display: 'block' }}>{busy ? activity : 'Online'}</span>
           </div>
         </div>
 
         <div className="chat-box">
           <div className="chat-messages" aria-live="polite">
             {messages.map((m, i) => (
-              <div key={i} className={`msg-wrap msg-wrap-${m.from}`}>
+              <div key={i} ref={!busy && i === messages.length - 1 ? activeTurn : null} style={{ scrollMarginTop: 12 }} className={`msg-wrap msg-wrap-${m.from}`}>
                 {m.from === 'agent' ? (
                   <span className="msg-label">Jobfinda AI agent{m.at ? <span className="msg-time">{new Date(m.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span> : null}</span>
                 ) : (
@@ -203,20 +212,24 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
                 )}
                 <div className={`msg msg-${m.from}`}>{m.from === 'agent' ? <MarkdownMessage text={m.text} /> : m.text}</div>
                 {m.jobs && m.jobs.length > 0 && (
-                  <div className="chat-jobs">
+                  <div className="chat-jobs" style={{
+                    width: '100%', maxWidth: '100%', display: 'grid', gap: 12,
+                    gridTemplateColumns: m.summary ? '1fr' : 'repeat(auto-fit, minmax(min(100%, 320px), 1fr))',
+                  }}>
                     {m.jobs.map((job) => {
                       const pay = salaryLabel(job);
                       const place = [job.location, workTypeLabel(job.workType)].filter(Boolean).join(' · ');
                       return (
                         <article key={`${job.id}-${job.listIndex || ''}`} className="chat-job">
-                          <strong className="chat-job-title">{job.listIndex ? `${job.listIndex}. ` : ''}{job.title}</strong>
+                          <strong className="chat-job-title">{!m.summary && job.listIndex ? `${job.listIndex}. ` : ''}{job.title}</strong>
                           <div className="chat-job-meta">
                             {job.isSample ? 'Sample · ' : ''}{job.company}{place ? ` · ${place}` : ''}
                             {pay ? ` · ${pay}` : ''}
                             {' · '}{sourceLabel(job.source)}
                             {job.autoSubmitEnabled && job.canAutoSubmit ? <span className="pill pill-green" style={{ marginLeft: 6 }}>Auto-apply</span> : null}
                           </div>
-                          <div className="chat-job-actions">
+                          <div className="chat-job-actions" style={{ flexWrap: 'wrap' }}>
+                            {!m.summary && <>
                             <button
                               type="button"
                               className="btn btn-outline btn-sm"
@@ -231,8 +244,9 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
                               disabled={busy}
                               onClick={() => sendText(`prepare application for job ${job.listIndex || 1}`)}
                             >
-                              Apply
+                              Prepare draft
                             </button>
+                            </>}
                             {job.url && (
                               <a className="btn btn-outline btn-sm" href={job.url} target="_blank" rel="noopener noreferrer">View posting</a>
                             )}
@@ -240,7 +254,7 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
                         </article>
                       );
                     })}
-                    {m.jobsPage?.hasMore && (
+                    {!m.summary && m.jobsPage?.hasMore && (
                       <button type="button" className="btn btn-outline btn-sm" disabled={busy} onClick={() => sendText('show more')}>
                         Show more
                       </button>
@@ -250,11 +264,15 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
               </div>
             ))}
             {busy && (
-              <div className="msg-wrap msg-wrap-agent" aria-busy="true">
+              <div ref={activeTurn} className="msg-wrap msg-wrap-agent" aria-busy="true">
                 <span className="msg-label">Jobfinda AI agent</span>
-                <div className="msg msg-agent typing-bubble" role="status" aria-live="polite">
+                <div className="msg msg-agent typing-bubble" style={{
+                  width: '100%', maxWidth: '100%', boxSizing: 'border-box',
+                  background: '#eff6ff', color: '#153e95', border: '1px solid #93c5fd',
+                  borderLeft: '4px solid #2563eb', padding: 16, borderRadius: 12,
+                }} role="status" aria-live="polite">
                   <span className="typing-dots" aria-hidden="true"><span /><span /><span /></span>
-                  <span className="typing-label">Thinking…</span>
+                  <span className="typing-label">{activity}</span>
                 </div>
               </div>
             )}
