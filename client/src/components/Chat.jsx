@@ -263,7 +263,13 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
                       );
                     })}
                     {!m.summary && m.jobsPage?.hasMore && (
-                      <button type="button" className="btn btn-outline btn-sm" disabled={busy} onClick={() => sendText('show more')}>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        style={{ gridColumn: '1 / -1', placeSelf: 'center', width: 'fit-content', height: 'auto' }}
+                        disabled={busy}
+                        onClick={() => sendText('show more')}
+                      >
                         Show more
                       </button>
                     )}
