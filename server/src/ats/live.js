@@ -116,6 +116,7 @@ function tryAdopt(opts) {
     page: options.page,
     inputFrame: options.inputFrame || null,
     checkOnly: options.checkOnly,
+    readConfirmation: options.readConfirmation,
     browser: options.browser || null,
     confirm: typeof options.confirm === 'function' ? options.confirm : async () => ({ unrecognized: true }),
     viewport: { ...VIEWPORT },
@@ -240,10 +241,16 @@ function noteCaptcha(session, state) {
 
 async function capture(session) {
   let arm = false;
+  let receipt = null;
   await enqueueSession(session, async () => {
     const shot = await session.page.screenshot({ type: 'jpeg', quality: 60 });
     session.frame = Buffer.from(shot);
     session.frameAt = Date.now();
+    if (session.checkOnly?.() && session.readConfirmation && !session.finishPromise && !session.cancelRequested) {
+      receipt = await session.readConfirmation().catch(() => null);
+      if (receipt?.confirmed) session.receiptFound = true;
+      return;
+    }
     if (session.kind === 'captcha' && !session.autoTried && !session.finishPromise && !session.cancelRequested) {
       const state = await readCaptchaState(session.page);
       if (noteCaptcha(session, state)) arm = true;
@@ -252,6 +259,10 @@ async function capture(session) {
       noteCaptcha(session, state);
     }
   });
+  if (receipt?.confirmed) {
+    await closeWith(session, { ...receipt, code:'confirmed' });
+    return session.frame;
+  }
   if (arm) {
     session.autoTried = true;
     session.sawSolved = true;
@@ -272,6 +283,7 @@ async function finishSession(session, { manual }) {
     logAts('log', { ...metaOf(session), stage: 'submit', result: 'click' });
     let result;
     try {
+      if (session.receiptFound) return;
       result = await session.confirm();
     } catch (err) {
       logAts('error', { ...metaOf(session), stage: 'submit', result: 'error', error: err });
@@ -390,6 +402,7 @@ async function frameFor(userId, applicationId) {
   let frame = session.frame;
   try {
     frame = await capture(session);
+    if (session.receiptFound) return { done:true, ...publicStatus(userId, applicationId) };
   } catch (err) {
     logAts('error', { ...metaOf(session), stage: 'live_session', result: 'frame_error', error: err });
     if (!frame) throw Object.assign(new Error('live frame unavailable'), { status: 503 });
