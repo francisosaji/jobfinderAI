@@ -118,7 +118,7 @@ test('Block Apply reveals only the matching board frame and accepts applicant in
   t.after(async () => { live.resetForTests(); await browser.close(); });
   const page = await browser.newPage();
   const url = 'https://block.xyz/careers/jobs/123?gh_jid=123';
-  await page.route('**/*', route => route.fulfill({contentType:'text/html',
+  await page.route('**/*', route => route.fulfill({contentType:'text/html; charset=utf-8',
     body:route.request().url() === url ?
       `<iframe src="https://boards.greenhouse.io/embed/job_app?token=321"></iframe>
        <button onclick="this.insertAdjacentHTML('afterend',document.querySelector('template').innerHTML)">Apply →</button>
