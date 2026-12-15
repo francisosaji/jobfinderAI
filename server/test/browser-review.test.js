@@ -111,3 +111,28 @@ test('controlled fields persist and email verification never repeats submission'
   await page.setContent('<p>Thank you for applying!</p>');
   assert.equal((await clickSubmitAndConfirm(page, meta)).confirmed, true);
 });
+
+test('Block Apply reveals only the matching board frame and accepts applicant input', async t => {
+  const { blockForm, fillAnswers } = require('../src/ats/browser');
+  const browser = await require('playwright').chromium.launch();
+  t.after(async () => { live.resetForTests(); await browser.close(); });
+  const page = await browser.newPage();
+  const url = 'https://block.xyz/careers/jobs/123?gh_jid=123';
+  await page.route('**/*', route => route.fulfill({contentType:'text/html',
+    body:route.request().url() === url ?
+      `<iframe src="https://boards.greenhouse.io/embed/job_app?token=321"></iframe>
+       <button onclick="this.insertAdjacentHTML('afterend',document.querySelector('template').innerHTML)">Apply →</button>
+       <template><iframe src="https://boards.greenhouse.io/embed/job_app?token=123"></iframe></template>` :
+      '<form><input id="first_name" required><input id="last_name" required></form>'
+  }));
+  await page.goto(url);
+  const frame = await blockForm(page,url,async () => true);
+  assert.match(frame.url(), /token=123$/);
+  assert.deepEqual(await fillAnswers(frame,[{name:'first_name',label:'First Name',value:'Alex',required:true}]),[]);
+  assert.equal(await frame.locator('#first_name').inputValue(),'Alex');
+  live.tryAdopt({page,inputFrame:frame,applicationId:'embed',userId:'candidate'});
+  await frame.locator('#last_name').click();
+  await live.applyInput('candidate','embed',{type:'insert',text:'Example'});
+  assert.equal(await frame.locator('#last_name').inputValue(),'Example');
+  assert.equal(await page.frame({url:/token=321$/}).locator('#first_name').inputValue(),'');
+});
