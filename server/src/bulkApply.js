@@ -299,7 +299,7 @@ function recordSubmitResult(userId, item, job, result) {
     updateItem(item.id, {
       status: 'needs_account', step: 'Submitting application', step_index: STEPS.length,
       credits_charged: 0,
-      reason: result.explanation || `Your packet is ready. Open it on ${boardLabel(job.source)} and submit it yourself. Nothing was sent, and no credits were charged.`,
+      reason: result.explanation || `Your application is ready. Open it on ${boardLabel(job.source)} and submit it yourself. Nothing was sent, and no credits were charged.`,
     });
   } else {
     updateItem(item.id, {
@@ -430,4 +430,3 @@ function recoverInterruptedRuns() {
 module.exports = {
   LIVE_STEPS, startBulkRun, getRun, activeRunFor, approveBulkRun, cancelBulkRun, resumeFromAnswers, recoverInterruptedRuns, serializeJob,
 };
-

@@ -98,6 +98,13 @@ function valueFor(key, ctx) {
 // are independent. Combined questions require an application-specific answer.
 function preferenceKey(label) {
   const s = cleanLabel(label).toLowerCase().replace(/\./g,'').replace(/[?:]+$/,'').trim();
+  if (/^(?:are you willing to relocate|are you open to relocation|willing to relocate)$/.test(s)) return 'reuse_relocate';
+  if (/^are you hispanic or latino(?: \(optional\))?$/.test(s)) return 'reuse_ethnicity';
+  if (/^(?:desired|expected) annual (?:base )?salary (?:in usd|\(usd\)|usd)$/.test(s)) return 'reuse_salary_usd';
+  if (/^(?:total years of (?:professional |work )?experience|how many years of professional experience do you have)$/.test(s)) return 'reuse_years';
+  if (/^(?:notice period (?:in days|\(days\))|how many days of notice do you require)$/.test(s)) return 'reuse_notice';
+  if (/^(?:highest level of education(?: completed)?|highest degree earned)$/.test(s)) return 'reuse_education';
+  if (/^(?:professional certifications|list your professional certifications)$/.test(s)) return 'reuse_certifications';
   if (/^(?:are you (?:a )?us citizen|are you a citizen of (?:the )?united states(?: of america)?|us citizen)$/.test(s)) return 'reuse_us_citizen';
   if (/^are you (?:currently )?(?:legally )?authori[sz]ed to work in (?:the )?(?:us|usa|united states(?: of america)?)$/.test(s)) return 'reuse_us_authorized';
   if (/^(?:will|do) you now or in the future require (?:visa sponsorship|sponsorship for (?:an )?employment visa(?: status)?) (?:to work )?in (?:the )?(?:us|usa|united states)$/.test(s)) return 'reuse_us_sponsor';
@@ -150,9 +157,11 @@ function mapFields(questions, ctx) {
       const specific = key === 'work_authorization' ? saved['q:us_authorization_reply'] : saved[key];
       const answer = specific || saved[pref] || (key==='work_authorization' && !ctx.savedAnswers ? ctx.workAuthorization : '');
       const exact = options.find(o => answer && String(o.label).trim().toLowerCase() === String(answer).toLowerCase());
-      const choice = exact || (pref==='reuse_gender' && (!answer || answer==='Prefer not to answer') ? declineOption(options) : null);
+      const demographic = pref === 'reuse_gender' || pref === 'reuse_ethnicity';
+      const declines = demographic && answer === 'Prefer not to answer';
+      const choice = exact || (declines || (pref === 'reuse_gender' && !answer) ? declineOption(options) : null);
       if (choice) answers.push({...entry,key:pref==="reuse_gender" ? "eeo_gender" : key,value:choice.label,optionValue:choice.value});
-      else if (!options.length && answer && (specific || pref!=='reuse_gender') && ['text','textarea'].includes(type))
+      else if (!options.length && answer && (specific || !demographic) && (['text','textarea'].includes(type) || (type === 'number' && ['reuse_salary_usd','reuse_years','reuse_notice'].includes(pref))))
         answers.push({...entry,value:answer});
       else if (required) pushUnknown(unknownRequired,seenUnknown,entry);
       continue;
@@ -222,4 +231,3 @@ function pushUnknown(list, seen, entry) {
 }
 
 module.exports = { preferenceKey, mapFields, standardKey, questionKey, slug, declineOption, splitName, isLegalKey };
-

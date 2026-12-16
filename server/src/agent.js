@@ -97,7 +97,7 @@ const TOOLS = [
     type: 'function',
     function: {
       name: 'prepare_applications',
-      description: 'Prepare application packets for review. Does NOT submit and does NOT charge credits. The user must approve before anything is sent. Never prepare a job that was already submitted.',
+      description: 'Prepare applications for review. Does NOT submit and does NOT charge credits. The user must approve before anything is sent. Never prepare a job that was already submitted.',
       parameters: {
         type: 'object',
         properties: {
@@ -564,7 +564,7 @@ function runDetails(ctx, slots) {
     pay ? `Pay: ${pay}` : 'Salary not listed',
     `Source: ${job.source}`,
     blurb,
-    `Say “prepare application for job ${index}” when you want a packet. I won’t submit it until you approve.`,
+    `Say “prepare application for job ${index}” when you want an application. I won’t submit it until you approve.`,
   ].filter(Boolean).join('\n');
   return {
     reply, intent: 'job_details', done: true, jobs: [job],
@@ -666,12 +666,12 @@ async function runPrepare(ctx, slots) {
   if (ready.length) {
     const names = ready.map((j) => `${j.title} at ${j.company}`).join('; ');
     const auto = ready.filter((j) => j.autoSubmitEnabled && j.canAutoSubmit).length;
-    reply = `I prepared ${ready.length} application packet${ready.length === 1 ? '' : 's'} for your review: ${names}. Nothing has been submitted and no credits were charged. Review your drafts in Job History. Each submission uses 5 credits, and I won’t apply to a job that’s already submitted.`;
+    reply = `I prepared ${ready.length} application${ready.length === 1 ? '' : 's'} for your review: ${names}. Nothing has been submitted and no credits were charged. Review your drafts in Job History. Each submission uses 5 credits, and I won’t apply to a job that’s already submitted.`;
     if (auto) reply += ` ${auto} of these can be submitted directly on the company site after you approve.`;
     const clickOnly = ready.length - auto;
     if (clickOnly && ready.some((j) => j.atsType)) reply += ' Some forms require you to finish on the employer site.';
   } else {
-    reply = 'I didn’t prepare a new packet.';
+    reply = 'I didn’t prepare a new application.';
   }
   if (pending.length) reply += ` ${pending[0].prompt || `I still need your answer to “${pending[0].label}”.`} I won’t guess on that.`;
   if (skipped.length) reply += ` Skipped: ${skipped.join('; ')}.`;
@@ -685,7 +685,7 @@ async function runPrepare(ctx, slots) {
 function runStatus(ctx) {
   if (!ctx.userId) {
     return {
-      reply: 'Sign in and I’ll tell you which applications were actually submitted. Until you approve a packet, nothing is sent.',
+      reply: 'Sign in and I’ll tell you which applications were actually submitted. Until you approve an application, nothing is sent.',
       intent: 'applications', done: false,
     };
   }
@@ -701,7 +701,7 @@ function runStatus(ctx) {
   ]);
   if (waiting) reply += ' Open Job History to complete the employer CAPTCHA for ' + waiting + ' application(s).';
   if (needsLive) reply += ` ${needsLive} ${needsLive === 1 ? 'form is' : 'forms are'} open in JobFinda waiting for you to finish. Nothing is submitted until the company site confirms.`;
-  if (needsClick) reply += ` ${needsClick} ${needsClick === 1 ? 'is' : 'are'} ready and need your click — the packet and apply link are in Job History, and no credits were charged.`;
+  if (needsClick) reply += ` ${needsClick} ${needsClick === 1 ? 'is' : 'are'} ready and need your click — the application and apply link are in Job History, and no credits were charged.`;
   return { reply, intent: 'applications', done: true, tool: { submitted, tracking, needsClick, needsLive } };
 }
 
@@ -741,7 +741,7 @@ function nextStepsReply(profile) {
     lines.push('Tell me the job in your own words, for example “find remote IT support jobs”.');
   }
   lines.push('I’ll list matches in this chat. You can say “show more”, “only remote”, or “tell me about job 1”.');
-  lines.push('When you want to apply, I prepare the packet and wait for your approval. Each submission uses 5 credits, and I never submit the same job twice.');
+  lines.push('When you want to apply, I prepare the application and wait for your approval. Each submission uses 5 credits, and I never submit the same job twice.');
   return lines.join('\n\n');
 }
 
@@ -803,7 +803,7 @@ function handleIntent(ctx, interpreted) {
   if (intent === 'prepare_applications') return runPrepare(ctx, slots);
   if (intent === 'apply_all') {
     return {
-      reply: 'To bulk-apply, pick up to 10 jobs from your matches and confirm. I prepare each packet and wait for your approval before anything is submitted. I will never apply to the same job twice, and each submission uses 5 credits.',
+      reply: 'To bulk-apply, pick up to 10 jobs from your matches and confirm. I prepare each application and wait for your approval before anything is submitted. I will never apply to the same job twice, and each submission uses 5 credits.',
       intent, done: true,
     };
   }
@@ -929,7 +929,7 @@ function systemPrompt(profile, resume, thread) {
     'Use the tools to search, list results, explain one job, tailor a resume, prepare applications, or check status.',
     'When a tool returns jobs, the screen already shows job cards. Reply with one short sentence, for example "Found 3 remote IT security roles at $70k+." You may add which card numbers fit best. Do not repeat titles, companies, locations, salaries, or a numbered list. Do not add a menu of options. Quick-action chips cover next steps. Do not invent job listings.',
     'Do not mention credits, prices, or packs unless the user asked about cost or credits. Use real newlines. Every ** must have a closing **.',
-    'Never submit an application. prepare_applications only builds a packet for the user to approve. Never apply twice.',
+    'Never submit an application. prepare_applications only builds an application for the user to approve. Never apply twice.',
     'Greenhouse, Lever, and Ashby jobs may be auto-submitted after approval when the server allows it. Workday always needs the user to click. Never invent answers to work authorization, sponsorship, eligibility, or prior-employment questions — ask the user.',
     'If the user is following up (“show them”, “the first one”, “only remote”, “job 3”), use the last results instead of starting a new keyword search. A bare number is never a search query.',
     'Search with related titles when the exact title is thin (cybersecurity includes security analyst, information security, SOC analyst, security engineer, GRC, IAM, cloud security, and penetration tester; IT includes system administrator, network admin, IT support, and help desk). Keep postings that do not list a salary, and say so. Do not drop a search to 0 if a wider pass still has matches.',
@@ -1000,7 +1000,7 @@ async function runLlmTurn(ctx) {
       if (cardIntent && last.reply) text = last.reply;
       else text = preferStructuredReply(text, last);
       if (last && last.intent === 'prepare_applications' && !/approve|not submitted|nothing has been submitted|has not been submitted/i.test(text)) {
-        text += '\n\nNothing has been submitted — approve the packet before I send it.';
+        text += '\n\nNothing has been submitted — approve the application before I send it.';
       }
       return {
         reply: text,

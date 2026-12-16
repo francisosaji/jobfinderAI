@@ -19,7 +19,7 @@ const LIVE_STEPS = [
   'Tailoring your resume to this',
   'Writing your cover letter',
   'Filling in your application fields',
-  'Review your application packet',
+  'Review your application',
   'Submitting application',
 ];
 
@@ -528,7 +528,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
           disabled={selectedJobs.length === 0}
           onClick={() => setConfirming(true)}
         >
-          Prepare selected ({selectedJobs.length})
+          {selectedJobs.length ? 'Review selection (' + selectedJobs.length + ')' : 'Select jobs to apply'}
         </button>
       </div>
 
@@ -545,14 +545,14 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
             {needsAccount.length > 0 && <> · {needsAccount.length} stay with you to submit on the posting (no charge, no board password)</>}
             {user ? ` (balance: ${user.credits ?? 0})` : ''}?
           </p>
-          <p className="small">Jobfinda prepares each packet first. Nothing is submitted until you approve it on the next screen.</p>
+          <p className="small">Jobfinda will tailor your resume, write a cover letter and fill in the details it knows. Review everything before sending. Preparing applications is free.</p>
           {needsAccount.length > 0 && (
             <p className="small">
               <AlertIcon size={14} /> Open these listings yourself to finish with the prepared materials. {needsAccount.map((j) => j.title).join(', ')}
             </p>
           )}
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-            <button type="button" className="btn" disabled={!selectedJobs.length} onClick={doApply}>Prepare packets</button>
+            <button type="button" className="btn" disabled={!selectedJobs.length} onClick={doApply}>{selectedJobs.length > 1 ? `Prepare my ${selectedJobs.length} applications` : 'Prepare my application'}</button>
             <button type="button" className="btn btn-outline" onClick={() => setConfirming(false)}>Cancel</button>
           </div>
         </div>
@@ -564,7 +564,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
         <div className="card live-progress" style={{ marginBottom: 20 }} aria-live="polite">
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
             <h3 style={{ margin: 0 }}>
-              {run.status === 'done' ? 'Application results' : run.phase === 'awaiting_approval' ? 'Review your packets — nothing is submitted yet' : run.phase === 'needs_live' ? 'Finish the open application' : `Processing ${run.total} selected`}
+              {run.status === 'done' ? 'Application results' : run.phase === 'awaiting_approval' ? 'Review your applications before sending' : run.phase === 'needs_live' ? 'Finish the open application' : `Processing ${run.total} selected`}
             </h3>
             {run.status !== 'done' && <span className="pill pill-blue">{run.phase === 'awaiting_approval' ? 'Needs approval' : run.phase === 'needs_live' ? 'Your turn' : 'Live'}</span>}
           </div>
@@ -578,7 +578,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
             <div className="needs-login-banner">
               <AlertIcon size={18} />
               <div>
-                <strong>{needsClickCount} packet{needsClickCount === 1 ? '' : 's'} ready — needs your click</strong>
+                <strong>{needsClickCount} application{needsClickCount === 1 ? '' : 's'} ready — needs your click</strong>
                 <span> — the filled answers, resume, and cover letter are saved with the direct apply link. Nothing was sent, and no credits were charged.</span>
               </div>
             </div>
@@ -587,7 +587,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
             <div className="needs-login-banner">
               <AlertIcon size={18} />
               <div>
-                <strong>{selfSubmitCount} packet{selfSubmitCount === 1 ? '' : 's'} ready for you to submit</strong>
+                <strong>{selfSubmitCount} application{selfSubmitCount === 1 ? '' : 's'} ready for you to submit</strong>
                 <span> — Jobfinda does not store LinkedIn or Indeed passwords and did not send these. Open the posting and apply there yourself. No credits were charged.</span>
               </div>
             </div>
@@ -679,11 +679,14 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
           {runError && !(run.status==='done' && runItems.length && runItems.every(item=>item.status==='submitted')) && <div className="error" ref={runErrorRef} role="alert">{runError}</div>}
           {run.phase === 'awaiting_approval' && run.status !== 'done' && (
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 12 }}>
+              <p className="small" style={{flexBasis:'100%'}}>Nothing sent yet. Only supported applications can be sent here. Each confirmed submission costs 5 credits. Check Job History if confirmation is delayed.</p>
               {runItems.length === 1 && runItems[0].browserAvailable && <>
                 <p className="small" style={{flexBasis:'100%'}}>Open the employer form with your details filled in. You can finish missing answers before handing control back. The employer may save entries as you type.</p>
-                <button type="button" className="btn btn-outline btn-sm" disabled={approving || dirty[runItems[0].applicationId]} onClick={() => approveRun(true)}>Review in browser</button>
+                <button type="button" className="btn btn-outline btn-sm" disabled={approving || dirty[runItems[0].applicationId]} onClick={() => approveRun(true)}>Review employer’s form</button>
               </>}
-              <button type="button" className="btn btn-sm" disabled={approving || runItems.some(i => dirty[i.applicationId])} onClick={() => approveRun(false)}>{approving ? 'Working…' : 'Approve and submit'}</button>
+              <button type="button" className="btn btn-sm" disabled={approving || runItems.some(i => dirty[i.applicationId])} onClick={() => approveRun(false)}>{approving ? 'Working…' : runItems.some(i => i.browserAvailable || i.job?.applyType === 'email')
+                ? (runItems.length === 1 ? 'Submit my application' : 'Submit eligible applications')
+                : 'Continue to manual steps'}</button>
               <button type="button" className="btn btn-outline btn-sm" disabled={approving} onClick={cancelRun}>Cancel — don’t submit</button>
             </div>
           )}
@@ -735,7 +738,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
                 <div style={{ marginTop: 6, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   {match != null && <span className="pill pill-green">{match}% match</span>}
                   <span className="pill">{sourceLabel(job.source)}</span>
-                  {job.autoSubmitEnabled && job.canAutoSubmit && <span className="pill pill-green">Auto-apply</span>}
+                  {job.autoSubmitEnabled && job.canAutoSubmit && <span className="pill pill-green">Auto-apply supported</span>}
                   {salary(job) && <span className="pill pill-grey">{salary(job)}</span>}
                   {(job.applyType || '') === 'board' && !job.canAutoSubmit && <span className="pill pill-amber">Needs your board account</span>}
                 </div>
@@ -753,7 +756,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
                   className="btn btn-sm"
                   onClick={() => applyLive(job)}
                 >
-                  <PlayIcon size={15} /> {job.autoSubmitEnabled && job.canAutoSubmit ? 'Review and apply · 5 credits' : 'Prepare application'}
+                  <PlayIcon size={15} /> {job.autoSubmitEnabled && job.canAutoSubmit ? 'Apply for me · 5 credits' : 'Prepare application'}
                 </button>
                 {applyNotice && applyNotice.jobId === job.id && (
                   <div className="error" role="alert" style={{ margin: '4px 0 0', width: '100%' }}>
@@ -774,4 +777,3 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
     </div>
   );
 }
-

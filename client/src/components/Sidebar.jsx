@@ -35,7 +35,7 @@ export default function Sidebar({ themePicker, user, activeTab, onSelect, counts
     let label = tab.label;
     if (tab.id === 'jobs' && counts.jobs != null) label = `Jobs (${counts.jobs})`;
     if (tab.id === 'history' && counts.history != null) label = `Job History (${counts.history})`;
-    if (tab.id === 'automation' && counts.automationOn) label = 'Automation · On';
+    if (tab.id === 'automation' && counts.automationOn) label = 'Automation · ' + counts.automationOn;
     if (tab.id === 'credits' && counts.credits != null) label = `Credits (${Number(counts.credits).toLocaleString()})`;
     if (tab.id === 'settings' && isSuperAdmin) label = 'Settings · Super Admin';
     return label;

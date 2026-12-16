@@ -29,3 +29,19 @@ test('a generic saved authorization is not US-specific consent',()=>{
   assert.equal(map(prompt,{work_authorization:'Yes'}).unknownRequired.length,1);
   assert.equal(map(prompt,{'q:us_authorization_reply':'No',reuse_us_authorized:'Yes'}).answers[0].value,'No');
 });
+
+test('reuse only unambiguous preferences and matching units', () => {
+  const savedAnswers = {reuse_salary_usd:'90000', reuse_notice:'14', reuse_years:'5',
+    reuse_education:'MBA', reuse_certifications:'AWS', reuse_relocate:'Yes', reuse_ethnicity:'No'};
+  const field = label => mapFields([{label, required:true, type:'text'}], {savedAnswers}).answers[0]?.value;
+  assert.equal(field('Desired annual base salary (USD)'), '90000');
+  assert.equal(field('Notice period (days)'), '14');
+  assert.equal(field('Total years of experience'), '5');
+  assert.equal(field('Highest degree earned'), 'MBA');
+  assert.equal(field('Professional certifications'), 'AWS');
+  assert.equal(map('Are you willing to relocate?', savedAnswers).answers[0].value,'Yes');
+  assert.equal(map('Are you Hispanic or Latino?', savedAnswers).answers[0].value,'No');
+  for (const label of ['Expected annual salary (CAD)','Total years of experience in nursing',
+    'Notice period in weeks','Are you willing to relocate to London?','Are you Hispanic or Latino?'])
+    assert.equal(field(label),undefined);
+});
