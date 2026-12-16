@@ -282,7 +282,7 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
                 <span className="msg-label">Jobfinda AI agent</span>
                 <div className="msg msg-agent typing-bubble" style={{
                   width: '100%', maxWidth: '100%', boxSizing: 'border-box',
-                  background: '#eff6ff', color: '#153e95', border: '1px solid #93c5fd',
+                  background: 'var(--blue-soft)', color: 'var(--blue-dark)', border: '1px solid #93c5fd',
                   borderLeft: '4px solid #2563eb', padding: 16, borderRadius: 12,
                 }} role="status" aria-live="polite">
                   <span className="typing-dots" aria-hidden="true"><span /><span /><span /></span>

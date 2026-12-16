@@ -28,7 +28,7 @@ export const DASH_TABS = [
   { id: 'settings', label: 'Settings', short: 'Settings' },
 ];
 
-export default function Sidebar({ user, activeTab, onSelect, counts = {} }) {
+export default function Sidebar({ themePicker, user, activeTab, onSelect, counts = {} }) {
   const isSuperAdmin = user?.role === 'super_admin';
   const initial = (user?.name || user?.email || 'J').trim().charAt(0).toUpperCase();
   const labelFor = (tab) => {
@@ -69,6 +69,7 @@ export default function Sidebar({ user, activeTab, onSelect, counts = {} }) {
           </button>
         )}
       </nav>
+      {themePicker}
       <div className="sidebar-user">
         <div className="sidebar-avatar" aria-hidden="true">{initial}</div>
         <strong>{user?.name || 'Job seeker'}</strong>

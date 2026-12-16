@@ -262,7 +262,7 @@ export default function Applications({ refreshUser, onHistoryChange }) {
             </div>
             {open && <div className="jh-body">
               {archived && <p>Select this job and choose Restore selected to continue.</p>}
-              {tab===groups[2] && <div style={{background:'#eff6ff',padding:14,borderRadius:12,marginBottom:12}}>
+              {tab===groups[2] && <div style={{background:'var(--blue-soft)',padding:14,borderRadius:12,marginBottom:12}}>
                 <strong>{nextStep(a)}</strong>
                 <p style={{margin:'6px 0 10px'}}>{guidance[nextStep(a)]}</p>
                 {a.reviewState==='reopen' && !held && <button type="button" className="btn btn-sm"
@@ -281,7 +281,7 @@ export default function Applications({ refreshUser, onHistoryChange }) {
                     onSaved={coverLetter => setHistory(old => old.map(h => h.id === a.id ? { ...h, coverLetter } : h))} />
                 )}
                 {a.status === 'in_review' && (
-                  <details open={selected || group(a)===groups[1]} style={{ padding: 12, background: '#eff6ff', borderRadius: 12 }}>
+                  <details open={selected || group(a)===groups[1]} style={{ padding: 12, background: 'var(--blue-soft)', borderRadius: 12 }}>
                     <summary style={{ cursor: 'pointer', fontWeight: 600 }}>Review application</summary>
                     <p style={{whiteSpace:'pre-wrap'}}>{a.packet?.resumeTailored}</p>
                     <AnswerCopies fields={a.packet?.fields} resumeId={a.resumeId} />
@@ -317,7 +317,7 @@ export default function Applications({ refreshUser, onHistoryChange }) {
                   disabled={editing || !!answering}
                   value={stageOf(a)}
                   onChange={(e) => setStage(a, e.target.value)}
-                  style={{ padding: '8px 12px', border: '1.5px solid var(--border)', borderRadius: 10, background: '#fff', fontWeight: 600, color: 'var(--navy)' }}
+                  style={{ padding: '8px 12px', border: '1.5px solid var(--border)', borderRadius: 10, background: 'var(--card)', fontWeight: 600, color: 'var(--navy)' }}
                 >
                   {STAGES.map((s) => <option key={s}>{s}</option>)}
                 </select>
