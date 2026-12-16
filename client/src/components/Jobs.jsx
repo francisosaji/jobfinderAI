@@ -497,7 +497,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
           value={boardFilter}
           onChange={(e) => setBoardFilter(e.target.value)}
           aria-label="Board"
-          style={{ padding: '7px 12px', border: '1.5px solid var(--border)', borderRadius: 999, background: '#fff', fontWeight: 600, color: 'var(--navy)' }}
+          style={{ padding: '7px 12px', border: '1.5px solid var(--border)', borderRadius: 999, background: 'var(--card)', fontWeight: 600, color: 'var(--navy)' }}
         >
           <option>All boards</option>
           {BOARDS.map((b) => <option key={b}>{b}</option>)}
