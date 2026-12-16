@@ -113,6 +113,7 @@ function preferenceKey(label) {
 }
 
 function questionKey(q) {
+  if (preferenceKey(q.label)==='reuse_relocate') return 'relocation';
   if (preferenceKey(q.label)==='reuse_us_authorized') return 'work_authorization';
   if (/citizen/i.test(q.label) || preferenceKey(q.label) || /gender/i.test(q.label)) return 'q:' + slug(q.label);
   return standardKey(q.label) || `q:${slug(q.label) || q.id || q.name || 'question'}`;
