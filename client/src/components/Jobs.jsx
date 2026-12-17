@@ -564,7 +564,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
         <div className="card live-progress" style={{ marginBottom: 20 }} aria-live="polite">
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
             <h3 style={{ margin: 0 }}>
-              {run.status === 'done' ? 'Application results' : run.phase === 'awaiting_approval' ? 'Review your applications before sending' : run.phase === 'needs_live' ? 'Finish the open application' : `Processing ${run.total} selected`}
+              {run.status === 'done' ? 'Application results' : run.phase === 'awaiting_approval' ? 'Review your applications before sending' : run.phase === 'needs_live' ? 'Complete your application' : `Processing ${run.total} selected`}
             </h3>
             {run.status !== 'done' && <span className="pill pill-blue">{run.phase === 'awaiting_approval' ? 'Needs approval' : run.phase === 'needs_live' ? 'Your turn' : 'Live'}</span>}
           </div>
@@ -613,7 +613,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
                     </div>
                     {isDone && <span className="pill pill-green"><CheckIcon size={13} /> Submitted</span>}
                     {isAsking && <span className="pill pill-amber"><AlertIcon size={13} /> Needs your answer</span>}
-                    {isLiveForm && <span className="pill pill-amber"><AlertIcon size={13} /> {item.status === 'needs_captcha' ? 'Solve the captcha' : 'Finish the form'}</span>}
+                    {isLiveForm && <span className="pill pill-amber"><AlertIcon size={13} /> {item.status === 'needs_captcha' ? 'Solve the captcha' : 'Needs your input'}</span>}
                     {isNeedsLogin && !isAsking && <span className="pill pill-amber"><AlertIcon size={13} /> {/needs your click/i.test(item.reason || '') ? 'Ready — needs your click' : 'Submit it yourself'}</span>}
                     {awaitingItem && <span className="pill pill-amber">Waiting for approval</span>}
                     {isCurrent && <span className="pill pill-blue">Preparing…</span>}
@@ -647,7 +647,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
                     />
                   )}
                   {isLiveForm && item.applicationId && (
-                    <LiveForm
+                    <LiveForm jobTitle={job.title} company={job.company}
                       applicationId={item.applicationId}
                       kind={item.status === 'needs_captcha' ? 'captcha' : (item.liveKind || 'review')}
                       onDone={() => api.getBulkRun(run.id).then((data) => { setRun(data.run); setRunItems(data.items || []); }).catch(() => {})}

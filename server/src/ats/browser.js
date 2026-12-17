@@ -622,6 +622,44 @@ async function reconcileContact(page, answer) {
   return actual !== null && norm(actual) === expected;
 }
 
+// Only use the listbox owned by this input. Never select by position or type a guess.
+async function fillCombo(page, answer) {
+  if (!answer.name || !answer.value || !page.locator) return null;
+  const id = JSON.stringify(String(answer.name));
+  const input = page.locator(`input[role=combobox][id=${id}]:visible,input[role=combobox][name=${id}]:visible`);
+  const count = await input.count();
+  if (!count) return null;
+  if (count !== 1 || !/^(location|reuse_\w+|work_authorization|sponsorship|prior_employment|relocation|eeo_gender|reuse_gender|q:.+)$/.test(answer.key)) return false;
+  if (/signatur|consent|certify|agree|arbitration|verification|security code|password|captcha|one.time|otp|interview expectations/i.test(answer.label)) return false;
+  const norm = s => String(s || '').trim().toLowerCase().replace(/\s+/g,' ');
+  const expected = norm(answer.value);
+  if (!expected || expected.length > 140 || !await input.isEnabled()) return false;
+  const selected = () => input.evaluate(el => {
+    const root = el.parentElement?.parentElement;
+    return root?.querySelector('[class*="singleValue"],[class*="multiValue"]')?.textContent || el.value;
+  });
+  const current = await selected();
+  if (current) return norm(current) === expected;
+  const timeout = 1400;
+  await input.click({timeout});
+  try {
+    if (answer.key === 'location') await input.fill(String(answer.value),{timeout});
+    const owner = await input.getAttribute('aria-controls');
+    if (!owner || /\s/.test(owner)) return false;
+    const list = page.locator(`[role=listbox][id=${JSON.stringify(owner)}]:visible`);
+    const choice = list.getByRole('option',{name:String(answer.value),exact:true});
+    await choice.first().waitFor({state:'visible',timeout});
+    if (await list.count() !== 1 || await choice.count() !== 1 ||
+        await input.getAttribute('aria-controls') !== owner || !await choice.isEnabled() ||
+        norm(await choice.innerText()) !== expected) return false;
+    await choice.click({timeout});
+    await list.waitFor({state:'hidden',timeout});
+    return norm(await selected()) === expected;
+  } finally {
+    if (await input.getAttribute('aria-expanded') === 'true') await input.press('Escape',{timeout});
+  }
+}
+
 async function fillAnswers(page, answers) {
   const missed = [];
   for (const answer of answers || []) {
@@ -636,6 +674,11 @@ async function fillAnswers(page, answers) {
         continue;
       }
       if (answer.required) missed.push(answer.label);
+      continue;
+    }
+    const combo = await fillCombo(page, answer).catch(() => false);
+    if (combo !== null) {
+      if (!combo && answer.required) missed.push(answer.label);
       continue;
     }
     const filled = await page.evaluate((a) => {

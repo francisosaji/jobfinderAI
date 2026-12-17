@@ -119,7 +119,7 @@ export function AnswerCopies({ fields, coverLetter, resumeId, reason }) {
   );
 }
 
-export default function LiveForm({ applicationId, kind, onDone }) {
+export default function LiveForm({ applicationId, kind, onDone, jobTitle, company }) {
   const [frameUrl, setFrameUrl] = useState('');
   const [notice, setNotice] = useState('');
   const [statusText, setStatusText] = useState('Opening the employer page…');
@@ -150,6 +150,9 @@ export default function LiveForm({ applicationId, kind, onDone }) {
       try {
         const result = await api.liveInput(applicationId, body);
         setField(result.field || null);
+        if (body.type === 'insert' || body.type === 'choose') {
+          setNotice(old => /^Please check .+more fields\.$/.test(old) ? '' : old);
+        }
         setFeedback('');
         if (body.type === 'insert' || body.type === 'choose') {
           setDraft('');
@@ -160,7 +163,7 @@ export default function LiveForm({ applicationId, kind, onDone }) {
             setField(null);
             setFeedback('Choose a text field for this draft or clear it to use the menu.');
           } else if (result.field) requestAnimationFrame(() => editor.current?.focus());
-          else setFeedback('For text, select the inside of a text box or use Find next blank.');
+          else setFeedback('For text, select the inside of a text box or use Find missing field.');
         }
         requestFrame.current?.();
       } catch (err) {
@@ -294,10 +297,14 @@ export default function LiveForm({ applicationId, kind, onDone }) {
     <dialog ref={panel} aria-label="Application browser" className="guided-form"
       onCancel={event => { event.preventDefault(); setExpanded(false); }}>
       <header>
-        <strong>Application browser</strong>
+        <div className="guide-title"><small>{company || 'Application browser'}</small><strong>{jobTitle || 'Complete your application'}</strong></div>
         <span role="status">{offline ? 'Reconnecting…' : frameUrl ? 'Connected' : 'Connecting…'}</span>
         <button type="button" className="btn btn-outline btn-sm" onClick={() => setExpanded(!expanded)}>{expanded ? 'Back to dashboard' : 'Expand browser'}</button>
       </header>
+      <div className="guide-step">
+        <strong>{checkOnly ? 'Verify your application' : kind === 'captcha' ? 'Complete verification' : 'Your turn'}</strong>
+        <span>{checkOnly ? 'Finish the employer’s verification below. Checking the receipt won’t submit again.' : 'Choose a field in the employer form. Jobfinda will wait for you to continue.'}</span>
+      </div>
       {statusText && <p className="small">{statusText}</p>}
       <div className="guided-layout">
       <div className="guided-preview">
@@ -326,13 +333,14 @@ export default function LiveForm({ applicationId, kind, onDone }) {
         {kind === 'captcha' && <p>Complete any visible CAPTCHA yourself. A protection badge alone requires no action. The agent may resume after verification.</p>}
         {notice && <p role="status" className="guided-note">{notice}</p>}
         <div className="guided-tools">
-          <button type="button" className="btn btn-sm" disabled={disabled || !!pending || !!draft} onClick={()=>sendInput({type:'nextBlank'})}>Find next blank</button>
+          <button type="button" className="btn btn-sm" disabled={disabled || !!pending || !!draft} onClick={()=>sendInput({type:'nextBlank'})}>Find missing field</button>
           {['Shift+Tab','Tab'].map(key=><button key={key} type="button" className="btn btn-outline btn-sm" disabled={disabled || !!pending || !!draft}
             onClick={()=>sendInput({type:'key',key})}>{key==='Tab'?'Next field':'Previous field'}</button>)}
         </div>
-        <p className="small muted">Select a text field or dropdown, or find the next blank required field. Check uploads and custom menus separately. Never enter passwords.</p>
+        <p className="small muted">Check uploads and dropdowns in the employer form. Never enter passwords.</p>
+        <div className="guide-answer">
         <label htmlFor={'live-type-' + applicationId} aria-live="polite">
-          {field ? field.label + (field.required?' · Required':'') : 'Select a field'}
+          {field ? field.label + (field.required?' · Required':'') : 'Choose a field in the form'}
         </label>
         {field?.choices && !draft ? <select ref={editor} id={'live-type-'+applicationId}
           style={{width:'100%',padding:12,borderRadius:10,fontSize:16}} disabled={disabled || !!pending} value=""
@@ -343,8 +351,8 @@ export default function LiveForm({ applicationId, kind, onDone }) {
           <option value="" disabled>Choose an employer option</option>
           {field.choices.map(o=><option key={o.index} value={o.index}>{o.label}</option>)}
         </select> : <>
-        {field?.filled && <small>This field already has text. Inserting adds text at the cursor.</small>}
-        <textarea ref={editor} id={'live-type-' + applicationId} rows={3} maxLength={10000} readOnly={!!pending || busy || !field || offline}
+        {field?.filled && <small>Already filled. New text goes at the cursor.</small>}
+        <textarea ref={editor} id={'live-type-' + applicationId} rows={2} maxLength={10000} readOnly={!!pending || busy || !field || offline}
           value={draft} placeholder={field?'Type your answer here':'Choose a field to start typing'} onChange={event=>{setDraft(event.target.value);setFeedback('');}} autoComplete="off" />
         <div className="guided-tools">
           <button type="button" className="btn btn-sm" disabled={disabled || !!pending || !draft || !field || !!field.choices}
@@ -352,6 +360,7 @@ export default function LiveForm({ applicationId, kind, onDone }) {
           <button type="button" className="btn-ghost btn-sm" disabled={!!pending || !draft} onClick={()=>setDraft('')}>Clear draft</button>
         </div>
         </>}
+        </div>
         <p role="status" className="small">{pending?'Updating the form…':feedback || (draft?'Insert or clear this answer before continuing.':'')}</p>
         {inputError && <div role="alert">{inputError} <button type="button" onClick={()=>setInputError('')}>I checked the form</button></div>}
         <details>
@@ -362,7 +371,7 @@ export default function LiveForm({ applicationId, kind, onDone }) {
           </div>
         </details>
         <footer>
-          <small>{checkOnly?'Check for a receipt without sending again.':'Review all fields before continuing. Continue can send your application.'}</small>
+          <small>{checkOnly?'Check for a receipt without sending again.':'Continue lets Jobfinda submit this application. Check your answers first.'}</small>
           <div className="guided-tools">
             <button type="button" className="btn btn-sm" disabled={disabled || !!pending || !!draft || !!inputError} onClick={()=>finish('continue')}>{busy?'Checking…':checkOnly?'Check receipt':'Continue to submit'}</button>
             <button type="button" className="btn btn-outline btn-sm" disabled={busy || !!pending} onClick={()=>finish('cancel')}>Cancel session</button>
@@ -373,4 +382,3 @@ export default function LiveForm({ applicationId, kind, onDone }) {
     </dialog>
   );
 }
-

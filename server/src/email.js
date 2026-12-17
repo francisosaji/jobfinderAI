@@ -198,7 +198,7 @@ function branded({ subject, preheader, greeting, paragraphs = [], details = [], 
         const shown = /^https?:\/\//i.test(String(value))
           ? `<a href="${esc(value)}" style="color:#3c65f5;word-break:break-all;">${esc(value)}</a>`
           : esc(value);
-        return `<tr><td style="padding:6px 12px 6px 0;font-size:14px;color:#5b6b8c;vertical-align:top;white-space:nowrap;">${esc(label)}</td><td style="padding:6px 0;font-size:14px;color:#1c2b4a;vertical-align:top;">${shown}</td></tr>`;
+        return `<tr><td class="receipt-key" style="padding:6px 12px 6px 0;font-size:14px;color:#5b6b8c;vertical-align:top;white-space:nowrap;">${esc(label)}</td><td class="receipt-value" style="overflow-wrap:anywhere;padding:6px 0;font-size:14px;color:#1c2b4a;vertical-align:top;">${shown}</td></tr>`;
       }).join('')
     }</table>`
     : '';
@@ -208,7 +208,12 @@ function branded({ subject, preheader, greeting, paragraphs = [], details = [], 
 
   const html = `<!DOCTYPE html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(subject)}</title></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(subject)}</title>
+<style>@media only screen and (max-width:520px){
+.receipt-key,.receipt-value{display:block!important;width:auto!important;white-space:normal!important}
+.receipt-key{padding:12px 0 2px!important;font-size:13px!important}
+.receipt-value{padding:0 0 10px!important;border-bottom:1px solid #dde5ef;font-size:16px!important}
+}</style></head>
 <body style="margin:0;padding:0;background:#eff3fb;">
   <div style="display:none;max-height:0;overflow:hidden;mso-hide:all;">${esc(preheader || subject)}</div>
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#eff3fb;">
