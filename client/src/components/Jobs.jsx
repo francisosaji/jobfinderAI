@@ -54,6 +54,11 @@ function descriptionPoints(job) {
   return raw.split(/\n+|; /).map((s) => s.trim()).filter(Boolean).filter((s) => s.toLowerCase() !== title).slice(0, 3);
 }
 
+// One long paragraph with no line breaks used to render as a single
+// point running for many screens (Dec 14 review). Cap each point and let
+// the user expand it — collapsed by default.
+const DESCRIPTION_PREVIEW = 200;
+
 function AgentDetails() {
   const [open,setOpen] = useState(false);
   return <details style={{marginBottom:20}} onToggle={e=>setOpen(e.currentTarget.open)}>
@@ -91,6 +96,9 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
   // found and per-board status from the server, so the user can see the
   // scan actually ran and which boards answered.
   const [scanInfo, setScanInfo] = useState(null);
+  // Per-job description expansion: collapsed by default, "Show more"
+  // reveals the full point, "Show less" collapses it again.
+  const [expandedDesc, setExpandedDesc] = useState(new Set());
   // Live application run: the server works through the selected jobs one
   // at a time and this state is refreshed by polling, so each job's step
   // changes on screen as it happens — the user watches it submit live.
@@ -714,6 +722,9 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
       ) : (
         visible.map((job) => {
           const match = job.matchScore ?? job.match ?? null;
+          const reasons = Array.isArray(job.matchReasons) ? job.matchReasons : [];
+          const descExpanded = expandedDesc.has(job.id);
+          const applyUrl = job.applyUrl && job.applyUrl !== job.url ? job.applyUrl : null;
           return (
             <div key={job.id} className="job-row">
               <input
@@ -730,9 +741,32 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
                 <span className="small muted">{job.company} · {job.location}{workTypeLabel(job.workType || job.type) ? ` · ${workTypeLabel(job.workType || job.type)}` : ''}</span>
                 {descriptionPoints(job).length > 0 && (
                   <ul className="job-points">
-                    {descriptionPoints(job).map((point, idx) => (
-                      <li key={idx}><CheckIcon size={15} /> {point}</li>
-                    ))}
+                    {descriptionPoints(job).map((point, idx) => {
+                      const long = point.length > DESCRIPTION_PREVIEW;
+                      const shown = !long || descExpanded ? point : `${point.slice(0, DESCRIPTION_PREVIEW).trimEnd()}…`;
+                      return (
+                        <li key={idx}>
+                          <CheckIcon size={15} />
+                          <span>{shown}{' '}
+                            {long && (
+                              <button
+                                type="button"
+                                className="btn-ghost btn-sm"
+                                style={{ padding: '0 2px' }}
+                                onClick={() => setExpandedDesc((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(job.id)) next.delete(job.id);
+                                  else next.add(job.id);
+                                  return next;
+                                })}
+                              >
+                                {descExpanded ? 'Show less' : 'Show more'}
+                              </button>
+                            )}
+                          </span>
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
                 <div style={{ marginTop: 6, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -741,7 +775,14 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
                   {job.autoSubmitEnabled && job.canAutoSubmit && <span className="pill pill-green">Auto-apply supported</span>}
                   {salary(job) && <span className="pill pill-grey">{salary(job)}</span>}
                   {(job.applyType || '') === 'board' && !job.canAutoSubmit && <span className="pill pill-amber">Needs your board account</span>}
+                  {job.closed && <span className="pill pill-amber">Posting may be closed</span>}
                 </div>
+                {match != null && reasons.length > 0 && (
+                  <p className="small muted" style={{ margin: '6px 0 0' }}>Why {match}%: {reasons.join(' · ')}</p>
+                )}
+                {job.closed && (
+                  <p className="small muted" style={{ margin: '4px 0 0' }}>The listing text says applications are closed or the role is filled. Check the posting before applying.</p>
+                )}
               </div>
               <div className="job-actions">
                 <button
@@ -767,6 +808,11 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
                 {job.url && (
                   <a className="btn-ghost btn-sm job-view-link" href={job.url} target="_blank" rel="noreferrer">
                     View posting <ExternalIcon size={14} />
+                  </a>
+                )}
+                {applyUrl && (
+                  <a className="btn-ghost btn-sm job-view-link" href={applyUrl} target="_blank" rel="noreferrer">
+                    Open application form <ExternalIcon size={14} />
                   </a>
                 )}
               </div>

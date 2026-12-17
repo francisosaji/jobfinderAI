@@ -146,10 +146,12 @@ function setRole(admin, targetUserId, role) {
 
 function allUsersJobHistory({ limit = 100, offset = 0 } = {}) {
   const rows = getDb().prepare(
-    `SELECT a.*, u.email AS user_email, j.title AS job_title, j.company AS job_company, j.source AS job_source
+    `SELECT a.*, u.email AS user_email, j.title AS job_title, j.company AS job_company, j.source AS job_source, j.url AS job_url
      FROM applications a JOIN users u ON u.id=a.user_id JOIN jobs j ON j.id=a.job_id
      ORDER BY a.created_at DESC LIMIT ? OFFSET ?`).all(limit, offset);
-  return rows;
+  // Same posting twice for one user must not inflate the admin view either.
+  const deduped = require('./history').dedupeHistoryRows(rows.map((r) => ({ ...r, job: { title: r.job_title, company: r.job_company, source: r.job_source, url: r.job_url } })));
+  return deduped.map(({ job, ...r }) => r);
 }
 
 module.exports = {

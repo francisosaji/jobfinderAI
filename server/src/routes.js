@@ -11,7 +11,8 @@ const { asyncHandler } = require('./middleware');
 const { chatTurn, startChat, publicProfile, getProfileFor } = require('./agent');
 const { BOARDS, scanJobs, listJobs, serializeJob, getLastScanStatus, rankStoredJobs } = require('./jobs');
 const { prepareApplicationAsync, submitApplication, listJobHistory } = require('./apply');
-const { listAnswers, saveAnswers } = require('./ats/answers');
+const { listAnswers, saveAnswers, listFlaggedAnswers, validateProfileEntries } = require('./ats/answers');
+const { validContact } = require('./ats/contact');
 const { startBulkRun, getRun, approveBulkRun, cancelBulkRun, resumeFromAnswers } = require('./bulkApply');
 const live = require('./ats/live');
 const boardLogins = require('./boardLogins');
@@ -40,6 +41,20 @@ const router = express.Router();
 // ---- Health / meta ----
 router.get('/health', (_req, res) => res.json({ ok: true, service: 'jobfinda-ai', time: nowIso() }));
 router.get('/boards', (_req, res) => res.json({ boards: BOARDS }));
+
+// Build identity shown in the Settings footer, so support can tell which
+// code a user is actually running. The commit comes from the deploy
+// environment when set, otherwise from the git checkout the server runs
+// from; when neither is available it is null, never a guess.
+let appCommit = process.env.GIT_COMMIT || process.env.JOBFINDA_COMMIT || null;
+if (!appCommit) {
+  try {
+    appCommit = require('child_process').execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: __dirname, encoding: 'utf8', timeout: 5000 }).trim() || null;
+  } catch { appCommit = null; }
+}
+let appVersion = '1.0.0';
+try { appVersion = require('../package.json').version || appVersion; } catch { /* keep default */ }
+router.get('/version', (_req, res) => res.json({ version: appVersion, commit: appCommit }));
 
 // ---- Auth ----
 router.post('/auth/signup', asyncHandler(async (req, res) => {
@@ -132,7 +147,7 @@ router.put('/profile', auth.requireAuth, asyncHandler(async (req, res) => {
   res.json({ profile: publicProfile(d.prepare('SELECT * FROM profiles WHERE id=?').get(p.id)), user: auth.publicUser(userRow) });
 }));
 router.get('/profile/application-answers', auth.requireAuth, (req, res) => {
-  res.json({ applicationAnswers: listAnswers(req.user.id) });
+  res.json({ applicationAnswers: listAnswers(req.user.id), flaggedAnswers: listFlaggedAnswers(req.user.id) });
 });
 router.put('/profile/application-answers', auth.requireAuth, (req, res) => {
   const body = req.body || {};
@@ -160,15 +175,23 @@ router.put('/profile/application-answers', auth.requireAuth, (req, res) => {
     if (key in entries && (typeof entries[key] !== 'string' || (entries[key].trim() && !pattern.test(entries[key].trim()))))
       return res.status(400).json({error:'Check your saved answers. Use whole numbers for salary, experience and notice.'});
   }
+  // A consent sentence must never again land in a contact field: reject
+  // it at the door with a message that says which field to fix.
+  if (typeof entries.location === 'string' && entries.location.trim() && !validContact('location', entries.location))
+    return res.status(400).json({ error: 'That city looks like an answer to a consent question, not a place. Enter a city and region, or leave it blank.' });
+  if (typeof entries.phone === 'string' && entries.phone.trim() && !validContact('phone', entries.phone))
+    return res.status(400).json({ error: 'Enter a phone number with 7 to 15 digits, or leave it blank.' });
+  const entriesError = validateProfileEntries(entries);
+  if (entriesError) return res.status(400).json({ error: entriesError });
   if (body.clearEmpty === true) {
     if (/^remote$/i.test(String(entries.location || "").trim())) return res.status(400).json({ error: "Use a city or leave the location blank." });
-    for (const key of ["location", "phone", "linkedin", "website", ...Object.keys(allowed), ...Object.keys(formats)]) {
+    for (const key of ["location", "phone", "linkedin", "website", "education_entries", "employment_entries", "consent_text_messages", "consent_expectations", ...Object.keys(allowed), ...Object.keys(formats)]) {
       if (typeof entries[key] === "string" && !entries[key].trim()) {
         getDb().prepare("DELETE FROM application_answers WHERE user_id=? AND question_key=?").run(req.user.id, key);
       }
     }
   }
-  res.json({ applicationAnswers: saveAnswers(req.user.id, entries), saved: listAnswers(req.user.id) });
+  res.json({ applicationAnswers: saveAnswers(req.user.id, entries), saved: listAnswers(req.user.id), flaggedAnswers: listFlaggedAnswers(req.user.id) });
 });
 
 function scoringProfileFor(userId) {
