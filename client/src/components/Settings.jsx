@@ -3,7 +3,7 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { BanIcon, CheckIcon, CoinsIcon, GearIcon, SendIcon, ShieldCheckIcon, TrashIcon, UserPlusIcon, WalletIcon } from '../lib/icons.jsx';
 import { api, setToken } from '../lib/api.js';
-import { sourceLabel } from '../lib/jobLabels.js';
+import { sourceLabel, statusLabel, formatHistoryDate } from '../lib/jobLabels.js';
 
 // Settings (Muse v34) — for a Super Admin: "Settings · Admin dashboard" with
 // the Super Admin badge, full-access line, four admin stat cards, and the
@@ -43,6 +43,12 @@ export default function Settings({ user, onLogout, onSelectTab, refreshUser, mod
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [prefs, setPrefs] = useState({ emailLogin: true, emailApplications: true, emailCredits: true });
+  // Build identity for the footer, so support can tell which code this
+  // account is running (version + git commit from the server).
+  const [version, setVersion] = useState(null);
+  useEffect(() => {
+    api.getVersion().then((data) => setVersion(data)).catch(() => {});
+  }, []);
   const navigate = useNavigate();
 
   const isAdmin = user?.role === 'admin' || user?.role === 'super_admin';
@@ -418,8 +424,8 @@ export default function Settings({ user, onLogout, onSelectTab, refreshUser, mod
                   <tr key={h.id}>
                     <td data-label="User">{h.user_email || h.userEmail || '—'}</td>
                     <td data-label="Job"><strong>{h.job_title || h.job?.title}</strong><br /><span className="small muted">{h.job_company || h.job?.company}</span></td>
-                    <td data-label="Date">{h.submitted_at ? new Date(h.submitted_at).toLocaleDateString() : '—'}</td>
-                    <td data-label="Status">{h.status}</td>
+                    <td data-label="Date">{formatHistoryDate(h.submitted_at || h.created_at)}</td>
+                    <td data-label="Status">{statusLabel(h.status)}</td>
                     <td data-label="Credits">{h.credits_charged ?? h.creditsCharged ?? 0}</td>
                   </tr>
                 ))}
@@ -441,8 +447,8 @@ export default function Settings({ user, onLogout, onSelectTab, refreshUser, mod
           <ul style={{ listStyle: 'none', margin: '0 0 12px', padding: 0 }}>
             {boardLogins.map((l) => (
               <li key={l.board} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '8px 0', borderBottom: '1px solid var(--border)' }}>
-                <span><strong>{sourceLabel(l.board)}</strong> <span className="small muted">· saved earlier · not used for new applications</span></span>
-                <button type="button" className="btn-ghost btn-sm" onClick={() => removeBoardLogin(l.board)}>
+                <span style={{ flex: '1 1 auto', minWidth: 0 }}><strong>{sourceLabel(l.board)}</strong> <span className="small muted">· saved earlier · not used for new applications</span></span>
+                <button type="button" className="btn-ghost btn-sm" style={{ whiteSpace: 'nowrap', flexShrink: 0 }} onClick={() => removeBoardLogin(l.board)}>
                   <TrashIcon size={14} /> Remove
                 </button>
               </li>
@@ -517,6 +523,9 @@ export default function Settings({ user, onLogout, onSelectTab, refreshUser, mod
       {mode === 'admin' && !isAdmin && (
         <div className="card"><p style={{ marginBottom: 0 }}>Admin tools are only available to admin accounts.</p></div>
       )}
+      <p className="small muted" style={{ marginTop: 24, textAlign: 'center' }}>
+        Jobfinda AI{version?.version ? ` v${version.version}` : ''}{version?.commit ? ` · commit ${version.commit}` : ' · version unavailable'}
+      </p>
     </div>
   );
 }

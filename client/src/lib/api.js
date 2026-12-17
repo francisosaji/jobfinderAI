@@ -88,6 +88,7 @@ export const api = {
   resendVerification: () => request('/auth/resend-verification', { method: 'POST' }),
   logout: () => request('/auth/logout', { method: 'POST' }),
   me: () => request('/auth/me'),
+  getVersion: () => request('/version'),
   getApplicantDetails: () => request('/profile/application-answers'),
   saveApplicantDetails: answers => request('/profile/application-answers', { method: 'PUT', body: { answers, clearEmpty: true } }),
   updateProfile: (payload) => request('/profile', { method: 'PUT', body: payload }),

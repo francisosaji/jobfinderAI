@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { BoltIcon, CheckIcon } from '../lib/icons.jsx';
 import { api } from '../lib/api.js';
+import { formatHistoryDate, formatHistoryDay } from '../lib/jobLabels.js';
 
 const PACKS = [
   { id: 'starter', name: 'Starter', credits: 50, price: 19 },
@@ -196,15 +197,15 @@ export default function Credits({ user, refreshUser }) {
           {history.length === 0 ? (
             <p className="small muted">No credit activity yet — your 15 welcome credits and any top-ups will show here.</p>
           ) : (
-            <div className="table-wrap">
+            <div className="table-wrap stacked-table">
               <table>
                 <thead><tr><th>Date</th><th>Change</th><th>Reason</th></tr></thead>
                 <tbody>
                   {history.map((h, i) => (
                     <tr key={h.id || i}>
-                      <td>{h.created_at ? new Date(h.created_at).toLocaleDateString() : '—'}</td>
-                      <td>{h.amount > 0 ? `+${h.amount}` : h.amount}</td>
-                      <td>{h.reason || h.description || '—'}</td>
+                      <td data-label="Date">{formatHistoryDay(h.created_at)}</td>
+                      <td data-label="Change">{h.amount > 0 ? `+${h.amount}` : h.amount}</td>
+                      <td data-label="Reason">{h.reason || h.description || '—'}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -225,7 +226,7 @@ export default function Credits({ user, refreshUser }) {
               <div key={p.id} style={{ borderBottom: '1px solid var(--border)', padding: '10px 0' }}>
                 <strong>{p.pack} — {p.credits} credits · ${(p.amount_cents / 100).toFixed(2)}</strong>
                 <p className="small muted" style={{ margin: '2px 0' }}>
-                  {p.created_at ? new Date(p.created_at).toLocaleString() : ''}{' '}
+                  {formatHistoryDate(p.created_at)}{' '}
                   <span className={`pill ${p.status === 'paid' ? 'pill-green' : 'pill-amber'}`}>
                     {p.status === 'paid' ? 'Paid — credits added' : p.status === 'pending' ? 'Awaiting payment' : p.status}
                   </span>
@@ -251,15 +252,15 @@ export default function Credits({ user, refreshUser }) {
         {emails.length === 0 ? (
           <p className="small muted">No emails recorded yet.</p>
         ) : (
-          <div className="table-wrap">
+          <div className="table-wrap stacked-table">
             <table>
               <thead><tr><th>Date</th><th>Subject</th><th>Status</th></tr></thead>
               <tbody>
                 {emails.map((e) => (
                   <tr key={e.id}>
-                    <td>{e.created_at ? new Date(e.created_at).toLocaleDateString() : '—'}</td>
-                    <td>{e.subject}</td>
-                    <td>
+                    <td data-label="Date">{formatHistoryDay(e.created_at)}</td>
+                    <td data-label="Subject">{e.subject}</td>
+                    <td data-label="Status">
                       <span className={`pill ${e.status === 'sent' ? 'pill-green' : 'pill-amber'}`}>{e.status}</span>
                       {isAdmin && e.error ? <span className="small muted"> {e.error}</span> : null}
                     </td>
