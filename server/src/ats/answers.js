@@ -82,6 +82,14 @@ const ANSWER_KEYS = new Set([
   'work_authorization', 'sponsorship', 'prior_employment', 'relocation',
   'salary_expectation', 'notice_period', 'how_heard',
   'eeo_gender', 'eeo_race', 'eeo_veteran', 'eeo_disability',
+  // Reusable screening preferences (PR #30) — formats enforced in routes.
+  'reuse_salary_usd', 'reuse_years', 'reuse_notice', 'reuse_education',
+  'reuse_certifications', 'reuse_us_citizen', 'reuse_us_authorized',
+  'reuse_us_sponsor', 'reuse_relocate', 'reuse_ethnicity', 'reuse_gender',
+  // Education/employment history as JSON (PR #35) — validated below.
+  'education_entries', 'employment_entries',
+  // Consent flags (PR #35) — 'Yes' only; never free text, never a contact value.
+  'consent_text_messages', 'consent_expectations',
 ]);
 
 function baseKey(key) {
@@ -101,6 +109,69 @@ function listAnswers(userId) {
   return getDb().prepare(
     'SELECT question_key AS key, answer, updated_at AS updatedAt FROM application_answers WHERE user_id=? ORDER BY question_key'
   ).all(userId).filter(row => require("./contact").validContact(row.key, row.answer));
+}
+
+// Rows the read filter above hides: consent / signature text that an
+// older client stored under a contact key (e.g. "Yes - I consent to
+// receiving text messages" in phone, "I agree to these expectations" in
+// city). They are never reused, but the user must see them and be able
+// to clear them — otherwise Settings silently shows a blank field while
+// the bad row still sits in the database.
+function listFlaggedAnswers(userId) {
+  if (!userId) return [];
+  const rows = getDb().prepare(
+    'SELECT question_key AS key, answer FROM application_answers WHERE user_id=? ORDER BY question_key'
+  ).all(userId);
+  return rows
+    .filter(row => !require('./contact').validContact(row.key, row.answer))
+    .map(row => ({
+      key: row.key,
+      answer: String(row.answer || '').slice(0, 200),
+      reason: row.key === 'phone'
+        ? 'not a phone number'
+        : row.key === 'location'
+          ? 'not a city or region'
+          : 'not valid for this field',
+    }));
+}
+
+// Structured education / employment history, stored as JSON under the
+// application-answers keys `education_entries` / `employment_entries`.
+// Dates are YYYY-MM (month inputs) or YYYY. Returns an error string, or
+// null when the value is fine. The keys never match a form field
+// (see ats/mapFields), so the JSON is never pasted into an employer form.
+const DATE_RE = /^\d{4}(-\d{2})?$/;
+function validateHistoryEntries(key, value) {
+  let entries;
+  try { entries = JSON.parse(String(value || '')); } catch { return `${key} is not valid saved data.`; }
+  if (!Array.isArray(entries)) return `${key} must be a list.`;
+  const max = key === 'education_entries' ? 10 : 15;
+  if (entries.length > max) return `Keep ${key === 'education_entries' ? 'education' : 'employment'} to ${max} entries.`;
+  const textFields = key === 'education_entries'
+    ? ['school', 'degree', 'field']
+    : ['employer', 'title'];
+  for (const [i, e] of entries.entries()) {
+    if (!e || typeof e !== 'object' || Array.isArray(e)) return `Entry ${i + 1} is not valid.`;
+    for (const f of textFields) {
+      if (e[f] != null && (typeof e[f] !== 'string' || e[f].length > 200)) return `Entry ${i + 1}: keep ${f} under 200 characters.`;
+    }
+    for (const f of ['start', 'end']) {
+      if (e[f] != null && e[f] !== '' && (typeof e[f] !== 'string' || !DATE_RE.test(e[f]))) return `Entry ${i + 1}: use a year or year-month for ${f}.`;
+    }
+    if (e.start && e.end && !e.current && e.end < e.start) return `Entry ${i + 1}: the end date is before the start date.`;
+    if (e.current != null && typeof e.current !== 'boolean') return `Entry ${i + 1}: "current" must be yes or no.`;
+  }
+  return null;
+}
+
+function validateProfileEntries(entries) {
+  for (const key of ['education_entries', 'employment_entries']) {
+    if (key in (entries || {}) && String(entries[key] || '').trim()) {
+      const err = validateHistoryEntries(key, entries[key]);
+      if (err) return err;
+    }
+  }
+  return null;
 }
 
 function scopedKey(key, jobId) {
@@ -129,6 +200,8 @@ function validAnswer(key, value) {
   if (!value || /^(how are my applications doing|what should i do next|find me fresh jobs|apply all jobs|tailor my resume|upload my resume)\??$/i.test(value.trim())) return false;
   const k = baseKey(key);
   if (!isAllowedKey(key)) return false;
+  if (k === 'education_entries' || k === 'employment_entries') return validateHistoryEntries(k, value) === null;
+  if (k === 'consent_text_messages' || k === 'consent_expectations') return /^(yes|no)$/i.test(value.trim());
   // Typed validation: a consent reply or free text must never be stored
   // as a phone number or a city again (Dec 15, 2026 corruption).
   if (k === 'phone') return isValidPhone(value);
@@ -142,6 +215,10 @@ function validAnswer(key, value) {
 function validationError(key, value) {
   const k = baseKey(key);
   if (!isAllowedKey(key)) return { status: 400, field: k, message: `“${k}” is not a recognised application field.` };
+  if (k === 'education_entries' || k === 'employment_entries') {
+    const herr = validateHistoryEntries(k, value);
+    if (herr) return { status: 400, field: k, message: herr };
+  }
   const reason = needsCorrection(k, value);
   if (reason) return { status: 400, field: k, message: reason };
   if (k === 'email') return { status: 400, field: k, message: 'Enter a valid email address.' };
@@ -214,7 +291,8 @@ function takePendingAnswer(state, message) {
 
 module.exports = {
   scopedKey, listAnswers, answersMap, saveAnswer, saveAnswers, requireAnswers, isAnswerableQuestion,
-  takePendingAnswer, looksLikeNewRequest, validAnswer,
+  takePendingAnswer, looksLikeNewRequest, listFlaggedAnswers, validateProfileEntries,
+  validAnswer,
   isConsentText, isValidPhone, isValidLocation, isValidEmail, needsCorrection,
   quarantinedAnswers, isAllowedKey, ANSWER_KEYS, validationError,
 };

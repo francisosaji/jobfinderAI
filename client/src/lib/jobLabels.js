@@ -35,3 +35,57 @@ export function workTypeLabel(workType) {
   if (!workType) return '';
   return map[String(workType).toLowerCase()] || String(workType);
 }
+
+// Single status vocabulary for Job History, used by the user view and the
+// admin "all users" table alike — a raw status like `needs_account` must
+// never leak into the UI.
+const HISTORY_STATUS_LABELS = {
+  submitted: 'Applied',
+  needs_account: 'Needs your account',
+  needs_click: 'Ready — needs your click',
+  needs_captcha: 'Solve the captcha',
+  needs_live: 'Finish in JobFinda',
+  needs_verification: 'Check with employer',
+  needs_answers: 'Needs your answer',
+  in_review: 'Ready',
+  draft: 'Draft',
+  failed: 'Failed',
+  cancelled: 'Cancelled',
+};
+
+export function statusLabel(applicationOrStatus) {
+  const status = typeof applicationOrStatus === 'string'
+    ? applicationOrStatus
+    : applicationOrStatus?.status;
+  if (!status) return 'Ready';
+  if (status === 'needs_click' && applicationOrStatus?.reasonCode === 'board_login_required') return 'Needs your board account';
+  return HISTORY_STATUS_LABELS[status] || String(status);
+}
+
+// Parse the server's SQLite timestamps ('2026-12-14 10:23:00', stored in
+// UTC) the same way everywhere, and render them in the viewer's timezone
+// with the zone abbreviation attached, e.g. "Dec 14, 2026, 10:23 AM EST".
+// Never render a bare date for a submission — the Dec 14 review found
+// timestamps that looked future-dated because no zone was shown.
+export function parseHistoryDate(value) {
+  if (!value) return null;
+  const d = new Date(String(value).replace(/^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)$/, '$1T$2Z'));
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+export function formatHistoryDate(value) {
+  const d = parseHistoryDate(value);
+  if (!d) return '—';
+  // Explicit fields (not dateStyle/timeStyle): those shorthands cannot be
+  // combined with timeZoneName, and the zone is the whole point here.
+  return new Intl.DateTimeFormat(undefined, {
+    month: 'short', day: 'numeric', year: 'numeric',
+    hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+  }).format(d);
+}
+
+export function formatHistoryDay(value) {
+  const d = parseHistoryDate(value);
+  if (!d) return '—';
+  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(d);
+}

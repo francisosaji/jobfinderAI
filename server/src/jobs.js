@@ -478,13 +478,16 @@ function listingConflict(job, profile = {}, automatic = false) {
 
 function scoreJob(job, profile = {}) {
   const conflict = listingConflict(job, profile);
-  if (conflict) return { score: 0, excluded: true, reason: conflict };
+  if (conflict) return { score: 0, excluded: true, reason: conflict, reasons: [] };
   const dealbreakers = profile.dealbreakers || [];
   const text = `${job.title} ${job.company} ${job.location} ${job.description || ''}`.toLowerCase();
   for (const d of dealbreakers) {
-    if (d && text.includes(String(d).toLowerCase())) return { score: 0, excluded: true, reason: `dealbreaker: ${d}` };
+    if (d && text.includes(String(d).toLowerCase())) return { score: 0, excluded: true, reason: `dealbreaker: ${d}`, reasons: [] };
   }
   let score = 15;
+  // Why this score: short, human-readable reasons shown under the match
+  // pill on the Jobs card, so a percentage is never unexplained.
+  const reasons = [];
   const wanted = roleTokens(profile.roleTitle || profile.query || '');
   const titleHay = String(job.title || '').toLowerCase();
   const titleTokens = new Set(roleTokens(job.title));
@@ -493,10 +496,10 @@ function scoreJob(job, profile = {}) {
     const ratio = hits.length / wanted.length;
     const queryText = profile.roleTitle || profile.query || '';
     const related = titleMatchesFamily(job.title, queryText);
-    if (ratio === 1) score += 50;
-    else if (ratio >= 0.5 || related) score += 32;
-    else if (hits.length > 0) score += 12;
-    else score -= 35;
+    if (ratio === 1) { score += 50; reasons.push(`Title matches “${queryText.trim()}”`); }
+    else if (ratio >= 0.5 || related) { score += 32; reasons.push(`Title is closely related to “${queryText.trim()}”`); }
+    else if (hits.length > 0) { score += 12; reasons.push(`Title shares “${hits.join('", "')}” with your search`); }
+    else { score -= 35; reasons.push('Title does not match your search'); }
   }
   const wantLoc = String(profile.location || '').trim();
   const jobLoc = String(job.location || '');
@@ -504,25 +507,26 @@ function scoreJob(job, profile = {}) {
   const jobRemote = job.workType === 'remote' || /remote/i.test(jobLoc);
   if (wantLoc && !/^remote\b/i.test(wantLoc)) {
     const city = wantLoc.split(',')[0].trim().toLowerCase();
-    if (city && jobLoc.toLowerCase().includes(city)) score += 28;
-    else if (jobRemote && !wantRemote) score -= 22;
-    else score -= 16;
-  } else if (wantRemote && jobRemote) score += 12;
+    if (city && jobLoc.toLowerCase().includes(city)) { score += 28; reasons.push(`In ${wantLoc.split(',')[0].trim()}`); }
+    else if (jobRemote && !wantRemote) { score -= 22; reasons.push('Remote, but you searched a place'); }
+    else { score -= 16; reasons.push(`Not in ${wantLoc.split(',')[0].trim()}`); }
+  } else if (wantRemote && jobRemote) { score += 12; reasons.push('Remote, as you wanted'); }
   const wantType = normalizeWorkType(profile.workType);
   const gotType = normalizeWorkType(job.workType);
   if (wantType !== 'any') {
-    if (gotType === wantType) score += 8;
-    else if (gotType !== 'any') score -= 8;
+    if (gotType === wantType) { score += 8; reasons.push(`${gotType === 'remote' ? 'Remote' : gotType === 'hybrid' ? 'Hybrid' : 'On-site'} work type`); }
+    else if (gotType !== 'any') { score -= 8; reasons.push(`Work type is ${gotType}, not ${wantType}`); }
   }
   const mustHaves = profile.mustHaves || profile.must_haves || [];
-  for (const m of mustHaves) if (m && text.includes(String(m).toLowerCase())) score += 4;
-  if (profile.salaryMin && job.salaryMax && job.salaryMax >= profile.salaryMin) score += 3;
+  for (const m of mustHaves) if (m && text.includes(String(m).toLowerCase())) { score += 4; reasons.push(`Mentions “${m}”`); }
+  if (profile.salaryMin && job.salaryMax && job.salaryMax >= profile.salaryMin) { score += 3; reasons.push('Pay meets your minimum'); }
   const queryText = profile.roleTitle || profile.query || '';
   score += handsOnAdjustment(job.title, queryText);
   if ((profile.workType === 'remote' || /^remote\b/i.test(String(profile.location || ''))) && isForeignPlace(job.location)) {
     score -= 24;
+    reasons.push('Outside the US');
   }
-  return { score: Math.max(0, Math.min(100, Math.round(score))), excluded: false, reason: null };
+  return { score: Math.max(0, Math.min(100, Math.round(score))), excluded: false, reason: null, reasons };
 }
 
 function scoringProfile(params, profile) {
@@ -553,12 +557,12 @@ function findExistingJob(d, job) {
 function rankAndFilter(jobs, scoring, minMatch) {
   const ranked = [];
   for (const job of jobs) {
-    const { score, excluded } = scoreJob(job, scoring);
+    const { score, excluded, reasons } = scoreJob(job, scoring);
     if (excluded) continue;
     if (score < minMatch) continue;
     // A real role query should not keep cards that share no title terms.
     if (scoring.roleTitle && roleTokens(scoring.roleTitle).length && score < 25) continue;
-    ranked.push({ ...job, matchScore: score });
+    ranked.push({ ...job, matchScore: score, matchReasons: reasons || [] });
   }
   ranked.sort((a, b) => b.matchScore - a.matchScore
     || (b.canAutoSubmit === true) - (a.canAutoSubmit === true)
@@ -687,12 +691,19 @@ function serializeJob(row) {
   let raw = {};
   try { raw = JSON.parse(row.raw_json || '{}'); } catch { /* ignore */ }
   const salary = cleanSalary(row.salary_min, row.salary_max);
+  // Dead-posting flag: the listing text itself says applications are
+  // closed / the role is filled. This is a text signal, not a live fetch
+  // of the employer link — the card says "may be closed" for that reason.
+  const listingText = `${row.title || ''} ${row.description || ''}`;
+  const closed = /applications? (?:are )?closed|no longer accepting applications|position has been filled|this (?:job|position) (?:is|has been) closed/i.test(listingText);
   return {
     id: row.id, externalId: row.external_id, source: row.source, title: row.title,
     company: row.company, location: row.location, workType: row.work_type,
     salaryMin: salary.salaryMin, salaryMax: salary.salaryMax, description: row.description,
     url: row.url, applyType: row.apply_type, applyEmail: row.apply_email,
-    matchScore: row.match_score, postedAt: row.posted_at, createdAt: row.created_at,
+    matchScore: row.match_score, matchReasons: Array.isArray(raw.matchReasons) ? raw.matchReasons : [],
+    closed,
+    postedAt: row.posted_at, createdAt: row.created_at,
     isSample: !!raw.isSample, submitMode: raw.submitMode || null,
     atsType: raw.atsType || (['greenhouse', 'lever', 'ashby'].includes(row.source) ? row.source : null),
     applyUrl: raw.applyUrl || null,

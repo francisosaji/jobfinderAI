@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../lib/api.js';
-import { sourceLabel } from '../lib/jobLabels.js';
+import { sourceLabel, statusLabel, formatHistoryDate, parseHistoryDate } from '../lib/jobLabels.js';
 import { ChevronDownIcon, ChevronUpIcon, ExternalIcon } from '../lib/icons.jsx';
 import ApplicationQuestions, { answerableQuestions } from './ApplicationQuestions.jsx';
 import LiveForm, { AnswerCopies, LetterEditor } from './LiveHandoff.jsx';
@@ -23,21 +23,9 @@ function group(a) {
       supported(a) && stageOf(a)==='Ready') return groups[1];
   return groups[2];
 }
-const dateOf = a => new Date((a.submittedAt || a.createdAt || '').replace(/^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)$/, '$1T$2Z'));
+const dateOf = a => parseHistoryDate(a.submittedAt || a.createdAt) || new Date(NaN);
 const STAGES = ['Ready', 'Applied', 'Interviewing', 'Offer', 'Rejected'];
 
-function statusLabel(a) {
-  if (a.status === 'submitted') return 'Applied';
-  if (a.status === 'needs_verification') return 'Check with employer';
-  if (a.status === 'needs_answers') return 'Needs your answer';
-  if (a.status === 'needs_click') return a.reasonCode === 'board_login_required' ? 'Needs your board account' : 'Ready — needs your click';
-  if (a.status === 'needs_captcha') return 'Solve the captcha';
-  if (a.status === 'needs_live') return 'Finish in JobFinda';
-  if (a.status === 'in_review') return 'Ready';
-  if (a.status === 'failed') return 'Failed';
-  if (a.status === 'cancelled') return 'Cancelled';
-  return a.status || 'Ready';
-}
 
 function stageOf(a) {
   return a.stage || (a.status === 'submitted' ? 'Applied' : 'Ready');
@@ -163,6 +151,10 @@ export default function Applications({ refreshUser, onHistoryChange }) {
   const interviewing = history.filter((h) => stageOf(h) === 'Interviewing').length;
   const offers = history.filter((h) => stageOf(h) === 'Offer').length;
   const totalCredits = history.reduce((sum, h) => sum + (h.creditsCharged ?? h.creditsUsed ?? h.credits ?? 0), 0);
+  // Only confirmed submissions count — the other groups are explained
+  // here so "X confirmed" is never read as "X applied".
+  const needsAction = history.filter((h) => group(h) === groups[2]).length;
+  const awaitingConfirmation = history.filter((h) => group(h) === groups[3]).length;
 
   const waitForRun = async (runId) => {
     for (let i = 0; i < 120; i++) {
@@ -257,6 +249,13 @@ export default function Applications({ refreshUser, onHistoryChange }) {
     <div>
       <h1>Job History</h1>
       <p className="muted">{submitted.length} confirmed · {totalCredits} credits used · {interviewing} interviewing · {offers} offers</p>
+      {(needsAction > 0 || awaitingConfirmation > 0) && (
+        <p className="small muted" style={{ marginTop: -8 }}>
+          Only confirmed submissions count above. {needsAction > 0 && `${needsAction} need action from you (see “Needs your attention”). `}
+          {awaitingConfirmation > 0 && `${awaitingConfirmation} are awaiting confirmation — check for an employer receipt before applying again; they have not been charged.`}
+          {' '}Times are shown in your local time.
+        </p>
+      )}
       <section className="jh" aria-label="Application history">
         <nav aria-label="Application groups">
           {groups.map(g => <button disabled={editing || !!answering} key={g} aria-pressed={tab===g} onClick={() => {
@@ -306,7 +305,7 @@ export default function Applications({ refreshUser, onHistoryChange }) {
               <button disabled={editing || !!answering} aria-expanded={open} onClick={()=>expand(open?'':a.id)}>
                 <span><strong>{a.job?.title}</strong><small>{a.job?.company} · {sourceLabel(a.job?.source)}{a.origin==='scheduled'?' · Scheduled':''}</small></span>
                 <span className="jh-tag">{done ? stageOf(a) : archived ? 'Archived' : pending(a) ? 'Check receipt' : group(a)===groups[1] ? 'Review draft' : nextStep(a)}</span>
-                <small>{dateOf(a).toLocaleDateString()} · {a.creditsCharged || 0} credits</small>
+                <small>{formatHistoryDate(a.submittedAt || a.createdAt)} · {a.creditsCharged || 0} credits</small>
                 {open ? <ChevronUpIcon size={16}/> : <ChevronDownIcon size={16}/>}
               </button>
             </div>
@@ -320,7 +319,11 @@ export default function Applications({ refreshUser, onHistoryChange }) {
                   {answering===a.id?'Opening…':'Reopen for review'}
                 </button>}
                 {['Job board','Check with employer','Review form'].includes(nextStep(a)) && (a.packet?.applyUrl || a.job?.url) &&
-                  <a className="btn btn-outline btn-sm" href={a.packet?.applyUrl || a.job.url} target="_blank" rel="noreferrer">Open posting <ExternalIcon size={14}/></a>}
+                  <>
+                    <a className="btn btn-outline btn-sm" href={a.job?.url || a.packet?.applyUrl} target="_blank" rel="noreferrer">View posting <ExternalIcon size={14} /></a>{' '}
+                    {a.packet?.applyUrl && a.packet.applyUrl !== a.job?.url &&
+                      <a className="btn btn-outline btn-sm" href={a.packet.applyUrl} target="_blank" rel="noreferrer">Open application form <ExternalIcon size={14} /></a>}
+                  </>}
               </div>}
               {a.status === 'needs_verification' && (
                 <div style={{background:'#fff7ed',padding:14,borderRadius:12,marginBottom:12}}>
@@ -410,15 +413,24 @@ export default function Applications({ refreshUser, onHistoryChange }) {
             </>}
             {a.coverLetter && (archived || held || !['in_review','needs_answers','needs_click'].includes(a.status)) && (
               <div style={{ marginTop: 12 }}>
-                <button type="button" className="btn-ghost btn-sm" onClick={() => setOpenCover((o) => ({ ...o, [a.id]: !o[a.id] }))}>
+                <button type="button" className="btn-ghost btn-sm" onClick={() => {
+                  // Cover letters used to open scrolled mid-letter (Dec 14).
+                  // Open at the top of the letter, every time.
+                  const opening = !openCover[a.id];
+                  setOpenCover((o) => ({ ...o, [a.id]: opening }));
+                  if (opening) requestAnimationFrame(() => document.getElementById(`cover-${a.id}`)?.scrollIntoView({ block: 'start' }));
+                }}>
                   {openCover[a.id] ? 'Hide cover letter' : a.status === 'submitted' ? 'View application cover letter' : 'Preview draft cover letter'} {openCover[a.id] ? <ChevronUpIcon size={14} /> : <ChevronDownIcon size={14} />}
                 </button>
-                {openCover[a.id] && <p className="small" style={{ whiteSpace: 'pre-wrap', marginTop: 8 }}>{a.coverLetter}</p>}
+                {openCover[a.id] && <p id={`cover-${a.id}`} className="small" style={{ whiteSpace: 'pre-wrap', marginTop: 8 }}>{a.coverLetter}</p>}
               </div>
             )}
             {!(tab===groups[2] && ['Job board','Check with employer','Review form'].includes(nextStep(a))) && (a.packet?.applyUrl || a.job?.url) && a.status !== 'needs_captcha' && a.status !== 'needs_live' && (
               <p className="small" style={{ margin: '10px 0 0' }}>
-                <a href={a.packet?.applyUrl || a.job.url} target="_blank" rel="noreferrer">{a.status === 'needs_click' ? 'Open application form' : 'Reopen posting'} <ExternalIcon size={14} /></a>
+                <a href={a.job?.url || a.packet?.applyUrl} target="_blank" rel="noreferrer">{a.status === 'needs_click' ? 'View posting' : 'Reopen posting'} <ExternalIcon size={14} /></a>
+                {a.packet?.applyUrl && a.packet.applyUrl !== a.job?.url && (
+                  <>{' · '}<a href={a.packet.applyUrl} target="_blank" rel="noreferrer">Open application form <ExternalIcon size={14} /></a></>
+                )}
               </p>
             )}
             </div>}

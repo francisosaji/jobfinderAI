@@ -694,7 +694,9 @@ function listJobHistory(userId, { limit = 50, offset = 0 } = {}) {
     `SELECT a.*, j.title AS job_title, j.company AS job_company, j.source AS job_source, j.url AS job_url, j.raw_json AS job_raw
      FROM applications a JOIN jobs j ON j.id = a.job_id
      WHERE a.user_id=? ORDER BY a.created_at DESC, a.id DESC LIMIT ? OFFSET ?`).all(userId, limit, offset);
-  return rows.map((r) => ({ ...serializeApplication(r), attempts: listAttempts(r.id), reviewState: historyReview(r, {source:r.job_source,raw_json:r.job_raw}), job: { title: r.job_title, company: r.job_company, source: r.job_source, url: r.job_url } }));
+  const serialized = rows.map((r) => ({ ...serializeApplication(r), attempts: listAttempts(r.id), reviewState: historyReview(r, {source:r.job_source,raw_json:r.job_raw}), job: { title: r.job_title, company: r.job_company, source: r.job_source, url: r.job_url } }));
+  // Same posting re-scanned under a new job id must not appear twice.
+  return require('./history').dedupeHistoryRows(serialized);
 }
 
 const liveSessions = require('./ats/live');

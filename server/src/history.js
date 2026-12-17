@@ -23,6 +23,46 @@ function expireDrafts(db,userId) {
 }
 module.exports = {archive,expireDrafts};
 
+// One posting, one History row. The same job can be re-scanned under a
+// new jobs row (new id, same posting URL), and retries create new
+// application rows, so the Dec 14 review saw the same employer twice.
+// Dedupe by the normalized posting URL (falling back to title+company),
+// keeping the newest row — which is also the row carrying the latest
+// status, credits and receipt state.
+function normalizePostingUrl(url) {
+  if (!url) return '';
+  try {
+    const u = new URL(String(url).trim());
+    // Tracking params do not make it a different posting.
+    for (const key of [...u.searchParams.keys()]) {
+      if (/^(utm_|gclid|fbclid|msclkid|_ga)/i.test(key)) u.searchParams.delete(key);
+    }
+    return `${u.protocol}//${u.hostname.toLowerCase()}${u.pathname.replace(/\/+$/, '')}${u.search}`.toLowerCase();
+  } catch {
+    return String(url).trim().toLowerCase().replace(/\/+$/, '');
+  }
+}
+
+function dedupeHistoryRows(rows) {
+  const seen = new Map();
+  for (const row of rows || []) {
+    const job = row.job || {};
+    const url = normalizePostingUrl(job.url || row.job_url || row.url || '');
+    const posting = url || `${String(job.title || row.job_title || '').trim().toLowerCase()} @ ${String(job.company || row.job_company || '').trim().toLowerCase()}`;
+    // Admin history mixes users: the same posting for two people is two rows.
+    const key = `${row.userId || row.user_id || ''}|${posting}`;
+    const prev = seen.get(key);
+    if (!prev) { seen.set(key, row); continue; }
+    // Rows arrive newest-first; keep the first (newest) unless it is an
+    // old draft and the later row is a confirmed submission for the same
+    // posting — a submission is the record that matters.
+    if (prev.status !== 'submitted' && row.status === 'submitted') seen.set(key, row);
+  }
+  return [...seen.values()];
+}
+module.exports.normalizePostingUrl = normalizePostingUrl;
+module.exports.dedupeHistoryRows = dedupeHistoryRows;
+
 
 // Only reopen attempts that stopped before submission. A missing receipt
 // after a possible click needs reconciliation, even on older packets.
