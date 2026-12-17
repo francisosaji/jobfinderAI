@@ -34,6 +34,10 @@ export default function ApplicantDetails() {
   }, []);
   const save = async e => {
     e.preventDefault();
+    if (values.phone?.trim() && (!/^[+]?[-0-9 ().]+$/.test(values.phone.trim()) || !/^[0-9]{7,15}$/.test(values.phone.replace(/[^0-9]/g,'')))) {
+      setMessage('Enter a phone number with 7 to 15 digits, or leave it blank.');
+      return;
+    }
     setBusy(true);
     setMessage('');
     try {
@@ -44,7 +48,7 @@ export default function ApplicantDetails() {
   };
   return <section className="card" style={{ marginBottom: 20 }}>
     <h3>Application details</h3>
-    <p className="small muted">Save only details you want shared automatically on matching forms, including scheduled applications. Leave any field blank to opt out. Use your current city here. Set remote work preferences in Jobs. Clear a field and save to remove it.</p>
+    <p className="small muted">Jobfinda can fill these details on matching forms, including scheduled applications. Clear a field and save to stop sharing it. Keep your search location separate from your home city.</p>
     {values && <form onSubmit={save}>
       <div className="grid-2">
         {fields.map(([key, label, type]) => <div key={key} className="field">

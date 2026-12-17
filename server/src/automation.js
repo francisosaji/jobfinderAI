@@ -135,7 +135,7 @@ async function runAutomation(input) {
         summary.prepared++;
         const questions = (draft.unknownQuestions || []).filter(require('./ats/answers').isAnswerableQuestion);
         if (questions.length) require('./agent').setPendingAts(user.id, questions.map(q => ({...q, jobId:job.id})));
-        if (!auto) continue;
+        if (!auto) { summary.forReview = (summary.forReview || 0) + 1; continue; }
         if (smart && !(Number.isFinite(job.matchScore) && job.matchScore >= 70 && job.matchScore <= 100)) {
           summary.forReview++;
           continue;

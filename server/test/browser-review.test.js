@@ -196,3 +196,22 @@ test('guided menu only updates the selected field and rejects stale options', as
   assert.equal(await page.locator('select').inputValue(),'Night');
   await assert.rejects(input(pick),{status:409});
 });
+
+test('agent chooses a unique exact option from the linked list only',async t=>{
+  const {fillAnswers}=require('../src/ats/browser');
+  const browser=await require('playwright').chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  await page.setContent(`<input role="combobox" id="eligible" aria-controls="mine" onclick="document.getElementById('mine').hidden=false">
+    <div role="listbox"><div role="option" onclick="throw Error('wrong list')">Yes</div></div>
+    <div role="listbox" id="mine" hidden><div role="option">Yes with conditions</div>
+    <div role="option" onclick="document.getElementById('eligible').value='Yes';this.parentElement.hidden=true">Yes</div></div>`);
+  const q={name:'eligible',label:'Eligible',key:'work_authorization',value:'Yes',required:true};
+  assert.deepEqual(await fillAnswers(page,[q]),[]);
+  assert.deepEqual(await fillAnswers(page,[{...q,value:'No'}]),['Eligible']);
+  assert.equal(await page.locator('#eligible').inputValue(),'Yes');
+  await page.locator('#eligible').fill('');
+  await page.locator('#mine').evaluate(el=>el.append(el.lastElementChild.cloneNode(true)));
+  assert.deepEqual(await fillAnswers(page,[q]),['Eligible']);
+  assert.equal(await page.locator('#eligible').inputValue(),'');
+});

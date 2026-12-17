@@ -31,3 +31,52 @@ dialog.guided-form:modal {position:fixed;inset:0;margin:auto;width:min(1120px,98
   .guided-preview {padding:6px}
   .guided-screen {max-width: min(100%, max(270px, 34dvh))}
 }
+
+/* Application workspace and job results share the dashboard palette. */
+.dash,dialog.guided-form {
+  --jf-line:#dce5f0;--jf-paper:#fff;--jf-soft:#f3f7fc;--jf-ink:#162d4b;--jf-sub:#455f80;
+  --jf-accent:#244dc6;--jf-tint:#edf3ff;--jf-good:#146454;--jf-note:#fff6de;--jf-warn:#794400
+}
+[data-theme="dark"] .dash,[data-theme="dark"] dialog.guided-form {
+  --jf-line:#334762;--jf-paper:#142238;--jf-soft:#0f1c30;--jf-ink:#edf4ff;--jf-sub:#bfd0e8;
+  --jf-accent:#a8c4ff;--jf-tint:#223959;--jf-good:#79dfc1;--jf-note:#392d19;--jf-warn:#ffe0a0
+}
+.dash-main{min-width:0}
+.dash-main .card,.dash-main .live-job{border-radius:16px;border-color:var(--jf-line)}
+.dash-main .job-row{padding-block:20px;gap:16px;border-color:var(--jf-line)}
+.dash-main .job-title-row{line-height:1.4;overflow-wrap:anywhere}
+.dash-main .job-meta{min-width:0}
+.dash-main .job-actions{gap:8px;flex-wrap:wrap}
+.dash-main .live-progress{border:1px solid var(--jf-line);box-shadow:0 8px 28px #152e5910}
+.dash-main .live-job-current{box-shadow:inset 3px 0 var(--jf-accent)}
+dialog.guided-form,.guided-form>header,.guided-controls footer{background:var(--jf-paper);color:var(--jf-ink);border-color:var(--jf-line)}
+.guide-title{display:grid;gap:3px;flex:1 1 220px;line-height:1.35}
+.guide-title small{color:var(--jf-sub);font-weight:600}
+.guided-form>header span{color:var(--jf-good);font-weight:600}
+.guide-step{display:flex;gap:6px 14px;flex-wrap:wrap;padding:12px 14px;margin-bottom:14px;background:var(--jf-tint);border-radius:12px;font-size:14px;line-height:1.5}
+.guide-step strong{color:var(--jf-accent)}
+.guided-preview,.guided-controls textarea:read-only{background:var(--jf-soft)}
+.guided-controls{position:static;grid-template-columns:minmax(0,1fr);gap:12px}
+.guided-controls small,.guided-controls .muted{color:var(--jf-sub)}
+.guided-controls .guided-note,.guided-controls [role=alert]{background:var(--jf-note);color:var(--jf-warn)}
+.guide-answer{display:grid;gap:9px;padding:14px;background:var(--jf-soft);border:1px solid var(--jf-line);border-radius:14px;line-height:1.45;min-width:0}
+.guide-answer select,.guide-answer textarea{background:var(--jf-paper);color:var(--jf-ink);border:1px solid var(--jf-line);max-width:100%;min-width:0}
+.guided-form :focus-visible{outline:3px solid var(--jf-accent);outline-offset:2px}
+.guided-controls footer .btn:first-child{flex:1;min-height:46px}
+.guided-form:modal .guided-screen{width:min(100%,412px,max(260px,calc((96dvh - 204px)*.5282)))}
+@container (min-width:671px){
+  .guided-preview{position:sticky;top:0}
+}
+@container (max-width:670px){
+  .guided-form .guided-screen{max-width:100%}
+  .guided-form:modal .guided-screen{width:min(100%,412px)}
+  .guided-tools{gap:6px}
+  .guided-controls .guided-tools button{flex:1 1 auto}
+  .guide-answer{padding:10px}
+  .guided-controls footer{padding-bottom:env(safe-area-inset-bottom)}
+}
+@media(max-width:600px){
+  dialog.guided-form{padding:10px}
+  .dash-main .job-row{gap:10px}
+  .dash-main .job-actions button{min-height:44px}
+}
