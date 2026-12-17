@@ -215,3 +215,233 @@ test('agent chooses a unique exact option from the linked list only',async t=>{
   assert.deepEqual(await fillAnswers(page,[q]),['Eligible']);
   assert.equal(await page.locator('#eligible').inputValue(),'');
 });
+
+test('live date and checkbox fields are described, set, and found by nextBlank', async t => {
+  const browser = await require('playwright').chromium.launch();
+  t.after(() => { live.resetForTests(); browser.close(); });
+  const page = await browser.newPage();
+  await page.setContent(`<form>
+    <label>Full name <input type="text" name="full_name" required></label>
+    <label>Start date <input type="date" name="start" required></label>
+    <label><input type="checkbox" name="consent" required> I consent</label>
+  </form>`);
+  live.tryAdopt({ page, browser, userId: 'candidate', applicationId: 'live-dates', atsType: 'greenhouse', kind: 'review', applyUrl: 'https://boards.greenhouse.io/example/jobs/1' });
+  const input = body => live.applyInput('candidate', 'live-dates', body);
+  await page.locator('input[type=date]').click();
+  const dateField = (await input({ type: 'inspect' })).field;
+  assert.equal(dateField.kind, 'date');
+  assert.equal(dateField.filled, false);
+  await input({ type: 'date', value: '2026-03-01', revision: dateField.revision });
+  assert.equal(await page.locator('input[type=date]').inputValue(), '2026-03-01');
+  await page.locator('input[type=checkbox]').focus();
+  const boxField = (await input({ type: 'inspect' })).field;
+  assert.equal(boxField.kind, 'checkbox');
+  assert.equal(boxField.filled, false);
+  await input({ type: 'toggle', revision: boxField.revision });
+  assert.equal(await page.locator('input[type=checkbox]').isChecked(), true);
+  // Date and checkbox are filled; the empty required text field is next.
+  const next = (await input({ type: 'nextBlank' })).field;
+  assert.equal(next.kind, 'text');
+  assert.equal(next.label, 'Full name');
+});
+
+test('live upload attaches a file to the employer form and rejects a form without one', async t => {
+  const browser = await require('playwright').chromium.launch();
+  t.after(() => { live.resetForTests(); browser.close(); });
+  const filePath = require('node:path').join(process.env.DATA_DIR, 'live-resume.pdf');
+  fs.writeFileSync(filePath, '%PDF-1.4\n%live test\n');
+  const page = await browser.newPage();
+  await page.setContent('<form><input type="file" id="resume"></form>');
+  live.tryAdopt({ page, browser, userId: 'candidate', applicationId: 'live-upload', atsType: 'greenhouse', kind: 'review' });
+  const attached = await live.uploadToSession('candidate', 'live-upload', { path: filePath, name: 'resume.pdf' });
+  assert.deepEqual(attached, { attached: true, fileName: 'resume.pdf' });
+  assert.equal(await page.locator('#resume').evaluate(el => el.files.length), 1);
+  const plain = await browser.newPage();
+  await plain.setContent('<form><input type="text" name="name"></form>');
+  live.tryAdopt({ page: plain, browser, userId: 'candidate', applicationId: 'live-upload-none', atsType: 'greenhouse', kind: 'review' });
+  await assert.rejects(live.uploadToSession('candidate', 'live-upload-none', { path: filePath, name: 'resume.pdf' }), { status: 409 });
+});
+
+test('live toolbar data and durable metadata survive a restart', async t => {
+  const browser = await require('playwright').chromium.launch();
+  t.after(() => { live.resetForTests(); browser.close(); });
+  const page = await browser.newPage();
+  await page.setContent('<form><input type="text" name="name"></form>');
+  // The durable record references users(id), so the session belongs to a real account.
+  const user = await require('../src/auth').signup({ email: 'live-meta@example.test', password: 'Test-live-321', name: 'Meta User' });
+  live.tryAdopt({ page, browser, userId: user.id, applicationId: 'live-meta', atsType: 'greenhouse', kind: 'review', applyUrl: 'https://boards.greenhouse.io/example/jobs/1' });
+  const view = live.publicStatus(user.id, 'live-meta');
+  assert.equal(view.domain, 'boards.greenhouse.io');
+  assert.ok(view.expiresAt > Date.now() && view.expiresAt <= Date.now() + 10 * 60 * 1000);
+  const record = live.liveSessionRecord(user.id, 'live-meta');
+  assert.equal(record.status, 'open');
+  assert.equal(record.apply_url, 'https://boards.greenhouse.io/example/jobs/1');
+  // A restart clears in-memory sessions; the durable record still explains it.
+  live.resetForTests();
+  const afterRestart = live.publicStatus(user.id, 'live-meta');
+  assert.equal(afterRestart.status, 'needs_click');
+});
+
+test('a lost employer frame is re-verified and the session survives on the top page', async t => {
+  const browser = await require('playwright').chromium.launch();
+  t.after(() => { live.resetForTests(); browser.close(); });
+  const fixture = http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    if (req.url === '/frame') return res.end('<form><input type="text" name="name" required></form>');
+    res.end('<iframe src="/frame" style="width:400px;height:600px"></iframe>');
+  });
+  await new Promise(resolve => fixture.listen(0, '127.0.0.1', resolve));
+  t.after(() => fixture.close());
+  const base = 'http://127.0.0.1:' + fixture.address().port;
+  const page = await browser.newPage();
+  await page.goto(base + '/form');
+  const frame = page.frame({ url: /\/frame$/ });
+  assert.ok(frame, 'frame found');
+  const session = live.tryAdopt({ page, browser, userId: 'candidate', applicationId: 'live-frame', atsType: 'greenhouse', kind: 'review', applyUrl: base + '/form', inputFrame: frame });
+  assert.ok(session);
+  await page.evaluate(() => document.querySelector('iframe').remove());
+  await live.capture(session);
+  assert.equal(session.inputFrame, null);
+  assert.match(session.notice, /could not find/i);
+  assert.equal(live.publicStatus('candidate', 'live-frame').status, 'open');
+});
+
+async function blockTestUser(email) {
+  const user = await require('../src/auth').signup({ email, password: 'Test-block-321', name: 'Block User' });
+  getDb().prepare('UPDATE users SET email_verified_at=? WHERE id=?').run(new Date().toISOString(), user.id);
+  return user;
+}
+
+function blockSeedResume(userId, text, fileName) {
+  const filePath = fileName ? require('node:path').join(process.env.DATA_DIR, fileName) : null;
+  if (filePath) fs.writeFileSync(filePath, '%PDF-1.4\n%original resume file\n');
+  getDb().prepare(`INSERT INTO resumes (id, user_id, original_name, mime_type, storage_path, text_content) VALUES (?,?,?,?,?,?)`)
+    .run('res_block_' + Math.random().toString(36).slice(2, 8), userId, fileName || 'resume.pdf', 'application/pdf', filePath, text);
+  return filePath;
+}
+
+function blockSeedJob(id, url, raw) {
+  getDb().prepare(`INSERT INTO jobs (id,external_id,source,title,company,url,apply_type,raw_json) VALUES (?,?,?,?,?,?,?,?)`)
+    .run(id, id, 'greenhouse', 'Analyst', 'Fixture', url, 'ats', JSON.stringify(raw));
+}
+
+test('Block fixture: no confirmation after click needs verification, never auto-retries', async t => {
+  const fixture = http.createServer((req, res) => {
+    if (req.url === '/robots.txt') return res.end('User-agent: *\nAllow: /');
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    if (req.method === 'POST') return res.end('<p>Thanks, we will be in touch soon.</p>');
+    res.end('<form method="post"><input type="text" name="notes"><button type="submit">Submit</button></form>');
+  });
+  await new Promise((resolve) => fixture.listen(0, '127.0.0.1', resolve));
+  t.after(() => { live.resetForTests(); fixture.close(); });
+  const url = 'http://127.0.0.1:' + fixture.address().port + '/form';
+  const user = await blockTestUser('block-no-receipt@example.test');
+  t.after(async () => { await live.cancelForUser(user.id).catch(() => {}); live.resetForTests(); });
+  blockSeedResume(user.id, 'Analyst with five years of experience.');
+  blockSeedJob('job_block_noreceipt', url, { atsType: 'greenhouse', applyUrl: url, canAutoSubmit: true, atsQuestions: [] });
+  const { submitApplication, verifyApplication } = require('../src/apply');
+  const result = await submitApplication(user.id, 'job_block_noreceipt');
+  assert.equal(result.application.status, 'needs_verification');
+  assert.equal(result.application.reasonCode, 'not_confirmed');
+  assert.equal(result.needsVerification, true);
+  assert.equal(getBalance(user.id), 15);
+  // A second attempt is blocked, not retried: the employer may already have it.
+  await assert.rejects(submitApplication(user.id, 'job_block_noreceipt'), /may already have been sent|check with the employer/i);
+  assert.equal(getBalance(user.id), 15);
+  // The applicant says it was not received: failed, still no charge.
+  const denied = await verifyApplication(user.id, result.application.id, false);
+  assert.equal(denied.application.status, 'failed');
+  assert.equal(getBalance(user.id), 15);
+  // A second job, same silent form: the applicant confirms it did arrive.
+  blockSeedJob('job_block_noreceipt2', url + '?job=2', { atsType: 'greenhouse', applyUrl: url + '?job=2', canAutoSubmit: true, atsQuestions: [] });
+  const second = await submitApplication(user.id, 'job_block_noreceipt2');
+  assert.equal(second.application.status, 'needs_verification');
+  const before = getDb().prepare("SELECT COUNT(*) AS c FROM emails WHERE user_id=? AND kind='application_submitted'").get(user.id).c;
+  const confirmed = await verifyApplication(user.id, second.application.id, true);
+  assert.equal(confirmed.application.status, 'submitted');
+  assert.equal(getBalance(user.id), 15);
+  const after = getDb().prepare("SELECT COUNT(*) AS c FROM emails WHERE user_id=? AND kind='application_submitted'").get(user.id).c;
+  assert.equal(after - before, 1);
+});
+
+test('Block fixture: confirmation number is captured from the receipt', async t => {
+  const { parseConfirmationNumber } = require('../src/ats/browser');
+  const browser = await require('playwright').chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent('<p>Thank you for applying. Your confirmation number is ABC-123456.</p>');
+  assert.equal(await parseConfirmationNumber(page), 'ABC-123456');
+  await page.setContent('<p>Application received. Reference #: GH-98765.</p>');
+  assert.equal(await parseConfirmationNumber(page), 'GH-98765');
+  await page.setContent('<p>Thanks for your interest. We will review your application.</p>');
+  assert.equal(await parseConfirmationNumber(page), null);
+  // End to end: the number lands on the confirmed application.
+  const fixture = http.createServer((req, res) => {
+    if (req.url === '/robots.txt') return res.end('User-agent: *\nAllow: /');
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    if (req.method === 'POST') return res.end('<p>Thank you for applying. Your confirmation number is BLK-2026-7788.</p>');
+    res.end('<form method="post"><input type="text" name="notes"><button type="submit">Submit</button></form>');
+  });
+  await new Promise((resolve) => fixture.listen(0, '127.0.0.1', resolve));
+  t.after(() => { live.resetForTests(); fixture.close(); });
+  const url = 'http://127.0.0.1:' + fixture.address().port + '/form';
+  const user = await blockTestUser('block-receipt@example.test');
+  t.after(async () => { await live.cancelForUser(user.id).catch(() => {}); live.resetForTests(); });
+  blockSeedResume(user.id, 'Analyst with five years of experience.');
+  blockSeedJob('job_block_receipt', url, { atsType: 'greenhouse', applyUrl: url, canAutoSubmit: true, atsQuestions: [] });
+  const { submitApplication } = require('../src/apply');
+  const result = await submitApplication(user.id, 'job_block_receipt');
+  assert.equal(result.application.status, 'submitted');
+  assert.equal(result.application.confirmation.confirmationNumber, 'BLK-2026-7788');
+  assert.equal(getBalance(user.id), 10);
+});
+
+test('Block fixture: the original resume file is uploaded, not a regeneration', async t => {
+  const fixture = http.createServer((req, res) => {
+    if (req.url === '/robots.txt') return res.end('User-agent: *\nAllow: /');
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    if (req.method === 'POST') {
+      let data = '';
+      req.on('data', (b) => { data += b; });
+      req.on('end', () => { fixture.posts.push(data); res.end('<p>Thank you for applying</p>'); });
+      return;
+    }
+    res.end('<form method="post" enctype="multipart/form-data"><input type="file" name="resume" required><button type="submit">Submit</button></form>');
+  });
+  fixture.posts = [];
+  await new Promise((resolve) => fixture.listen(0, '127.0.0.1', resolve));
+  t.after(() => { live.resetForTests(); fixture.close(); });
+  const url = 'http://127.0.0.1:' + fixture.address().port + '/form';
+  const user = await blockTestUser('block-upload@example.test');
+  t.after(async () => { await live.cancelForUser(user.id).catch(() => {}); live.resetForTests(); });
+  blockSeedResume(user.id, 'Analyst with five years of experience.', 'Francis_Osaji_Resume_2026.pdf');
+  blockSeedJob('job_block_upload', url, {
+    atsType: 'greenhouse', applyUrl: url, canAutoSubmit: true,
+    atsQuestions: [{ id: 'resume', label: 'Resume', type: 'file', required: true }],
+  });
+  const { submitApplication } = require('../src/apply');
+  const result = await submitApplication(user.id, 'job_block_upload');
+  assert.equal(result.application.status, 'submitted');
+  assert.equal(fixture.posts.length, 1);
+  assert.match(fixture.posts[0], /Francis_Osaji_Resume_2026\.pdf/);
+  assert.doesNotMatch(fixture.posts[0], /filename="Resume\.pdf"/);
+});
+
+test('Block fixture: education option mismatch asks instead of recording the wrong degree', async t => {
+  const user = await blockTestUser('block-education@example.test');
+  blockSeedResume(user.id, 'PhD Information Security, University of the Cumberlands.');
+  require('../src/ats/answers').saveAnswer(user.id, 'reuse_education', 'PhD Information Security');
+  blockSeedJob('job_block_edu', 'http://127.0.0.1/form', {
+    atsType: 'greenhouse', applyUrl: 'http://127.0.0.1/form', canAutoSubmit: true,
+    atsQuestions: [{ id: 'education_degree', label: 'Highest level of education', type: 'select', required: true, options: ['Information Systems', 'Computer Science'] }],
+  });
+  const { submitApplication } = require('../src/apply');
+  const result = await submitApplication(user.id, 'job_block_edu');
+  assert.equal(result.needsAnswers, true);
+  assert.equal(result.application.status, 'needs_answers');
+  const unknown = result.application.packet.unknownQuestions || [];
+  assert.equal(unknown.length, 1);
+  assert.match(unknown[0].prompt || '', /Information Systems/);
+  assert.match(unknown[0].prompt || '', /Information Security/);
+  assert.equal(getBalance(user.id), 15);
+});

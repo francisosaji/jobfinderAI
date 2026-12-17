@@ -45,6 +45,8 @@ const HISTORY_STATUS_LABELS = {
   needs_click: 'Ready — needs your click',
   needs_captcha: 'Solve the captcha',
   needs_live: 'Finish in JobFinda',
+  needs_answers: 'Needs your answers',
+  needs_verification: 'Awaiting confirmation',
   in_review: 'Ready',
   draft: 'Draft',
   failed: 'Failed',

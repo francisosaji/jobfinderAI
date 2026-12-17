@@ -98,6 +98,7 @@ export const api = {
 
   // Agent chat
   startAgent: () => request('/agent/start', { method:'POST' }),
+  refreshJobs: () => request('/agent/refresh-jobs', { method:'POST' }),
   chatMessage: (payload) => request('/agent/chat', { method: 'POST', body: { ...guestIdentity(), message: payload.message } }),
 
   // Resume
@@ -138,6 +139,8 @@ export const api = {
   retryApplication: (jobId) => request(`/applications/${encodeURIComponent(jobId)}/retry`, { method: 'POST' }),
   approveBulkRun: (runId, reviewFirst = false) => request(`/applications/bulk/${encodeURIComponent(runId)}/approve`, { method: 'POST', body: { reviewFirst } }),
   submitDraft: (id) => request(`/applications/${encodeURIComponent(id)}/submit`, { method: 'POST' }),
+  getApplication: (id) => request(`/applications/${encodeURIComponent(id)}`),
+  verifyApplication: (id, confirmed) => request(`/applications/${encodeURIComponent(id)}/verify`, { method: 'POST', body: { confirmed: !!confirmed } }),
   answerApplication: (id, answers) => request(`/applications/${encodeURIComponent(id)}/answers`, { method: 'POST', body: { answers } }),
   liveStatus: (id) => request(`/applications/${encodeURIComponent(id)}/live`),
   liveInput: (id, body) => request(`/applications/${encodeURIComponent(id)}/live/input`, { method: 'POST', body }),
@@ -164,7 +167,20 @@ export const api = {
     }
     const message = res.headers.get('X-Live-Notice');
     const notice = message ? JSON.parse(decodeURIComponent(message)) : '';
-    return { done: false, blob: await res.blob(), notice };
+    const expiresAt = Number(res.headers.get('X-Live-Expires-At') || '') || null;
+    const domain = res.headers.get('X-Live-Domain') || null;
+    return { done: false, blob: await res.blob(), notice, expiresAt, domain };
+  },
+  liveUpload: async (id, { file, resumeId } = {}) => {
+    if (file) {
+      const form = new FormData();
+      form.append('file', file);
+      return request(`/applications/${encodeURIComponent(id)}/live/upload`, { method: 'POST', body: form, isForm: true });
+    }
+    if (resumeId) {
+      return request(`/applications/${encodeURIComponent(id)}/live/upload`, { method: 'POST', body: { resumeId } });
+    }
+    throw new Error('attach a file or a saved resume');
   },
   cancelBulkRun: (runId) => request(`/applications/bulk/${encodeURIComponent(runId)}/cancel`, { method: 'POST' }),
   getSavedJobs: () => request('/saved-jobs'),

@@ -423,6 +423,119 @@ const MIGRATIONS = [
       UPDATE applications SET history_activity=datetime('now'), archived_at=NULL WHERE id=NEW.id;
     END;
   `],
+  // 0031 auto-apply status machine (Phases 0-2 prerequisites, re-implemented
+  // on main — PR #29 carried these but is not mergeable into current main).
+  // - applications: needs_verification (click may have happened, no receipt)
+  //   and needs_answers join the CHECK; confirmation_json / reason_code /
+  //   attempt_count / last_attempt_at / ats_type / apply_url become columns.
+  // - submission_claims: PK becomes (user_id, job_id) with a 15-minute
+  //   expiry — the old PK (user_id) could permanently block a user.
+  // - application_attempts: one row per submit attempt (audit trail).
+  // - live_sessions: durable metadata for in-app browser sessions.
+  [`0031_auto_apply_status`, `
+    CREATE TABLE applications_auto (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      job_id TEXT NOT NULL REFERENCES jobs(id),
+      status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','in_review','submitted','needs_account','needs_click','needs_captcha','needs_live','needs_answers','needs_verification','failed','cancelled')),
+      origin TEXT NOT NULL DEFAULT 'manual' CHECK (origin IN ('manual','scheduled','bulk')),
+      credits_charged INTEGER NOT NULL DEFAULT 0,
+      packet_json TEXT, cover_letter TEXT, tailored_resume_id TEXT,
+      submitted_at TEXT, failure_reason TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      stage TEXT,
+      archived_at TEXT,
+      history_activity TEXT,
+      confirmation_json TEXT,
+      reason_code TEXT,
+      attempt_count INTEGER NOT NULL DEFAULT 0,
+      last_attempt_at TEXT,
+      ats_type TEXT,
+      apply_url TEXT
+    );
+    INSERT INTO applications_auto (id, user_id, job_id, status, origin, credits_charged, packet_json, cover_letter, tailored_resume_id, submitted_at, failure_reason, created_at, stage, archived_at, history_activity)
+      SELECT id, user_id, job_id, status, origin, credits_charged, packet_json, cover_letter, tailored_resume_id, submitted_at, failure_reason, created_at, stage, archived_at, history_activity FROM applications;
+    DROP TABLE applications;
+    ALTER TABLE applications_auto RENAME TO applications;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_apps_user_job ON applications(user_id, job_id);
+    CREATE INDEX IF NOT EXISTS idx_apps_user ON applications(user_id);
+    CREATE TRIGGER application_history_touch AFTER UPDATE OF status,stage,packet_json,cover_letter,failure_reason ON applications
+    BEGIN
+      UPDATE applications SET history_activity=datetime('now'), archived_at=NULL WHERE id=NEW.id;
+    END;
+
+    CREATE TABLE submission_claims_auto (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      job_id TEXT NOT NULL,
+      started_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, job_id)
+    );
+    INSERT INTO submission_claims_auto (user_id, job_id, started_at, expires_at)
+      SELECT user_id, job_id, started_at, datetime(started_at, '+15 minutes') FROM submission_claims;
+    DROP TABLE submission_claims;
+    ALTER TABLE submission_claims_auto RENAME TO submission_claims;
+    CREATE INDEX IF NOT EXISTS idx_claims_expiry ON submission_claims(expires_at);
+
+    CREATE TABLE IF NOT EXISTS application_attempts (
+      id TEXT PRIMARY KEY,
+      application_id TEXT NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      job_id TEXT NOT NULL,
+      started_at TEXT NOT NULL DEFAULT (datetime('now')),
+      ended_at TEXT,
+      stage TEXT,
+      reason_code TEXT,
+      diagnostics_json TEXT,
+      confirmation_json TEXT,
+      credits_charged INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_attempts_app ON application_attempts(application_id);
+    CREATE INDEX IF NOT EXISTS idx_attempts_user ON application_attempts(user_id);
+
+    CREATE TABLE IF NOT EXISTS live_sessions (
+      application_id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      job_id TEXT,
+      ats_type TEXT,
+      kind TEXT,
+      status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','confirmed','handoff','lost')),
+      notice TEXT,
+      apply_url TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      last_activity_at TEXT NOT NULL DEFAULT (datetime('now')),
+      ended_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_live_sessions_user ON live_sessions(user_id);
+  `],
+  // 0032 conversational memory + resume-driven saved searches.
+  // - agent_memory: durable per-user facts the agent remembers across
+  //   sessions (key/value JSON), so it never re-asks what it already knows.
+  //   Guests keep memory only in chat_state; this table is for accounts.
+  // - resume_searches: saved searches derived from the applicant's resume
+  //   and profile, refreshed daily into the Jobs section.
+  [`0032_agent_memory`, `
+    CREATE TABLE IF NOT EXISTS agent_memory (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      key TEXT NOT NULL,
+      value_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (user_id, key)
+    );
+    CREATE TABLE IF NOT EXISTS resume_searches (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      query TEXT NOT NULL,
+      location TEXT,
+      work_type TEXT,
+      min_match INTEGER NOT NULL DEFAULT 0,
+      source TEXT NOT NULL DEFAULT 'resume',
+      last_run_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(user_id, query)
+    );
+    CREATE INDEX IF NOT EXISTS idx_resume_searches_user ON resume_searches(user_id);
+  `],
 ];
 
 function getDb() {

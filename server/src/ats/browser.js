@@ -13,10 +13,81 @@ const { DATA_DIR } = require('../db');
 const { urlAllowed } = require('./robots');
 const { logAts, makeAtsDiagnostics, trimAtsError } = require('./diagnostics');
 const live = require('./live');
+// The Block/Greenhouse frame check lives in the Greenhouse adapter;
+// browser.js keeps re-exporting it for existing callers and tests.
+const { blockForm } = require('./adapters/greenhouse');
 
 let missingLogged = false;
 let launchLogged = false;
-let queue = Promise.resolve();
+
+/**
+ * Browser concurrency (Phase 3): one slow employer form must not block
+ * every user. Each user gets their own serial chain (their submissions
+ * never run in parallel with each other), and a global semaphore caps
+ * concurrent Chromium work (ATS_BROWSER_CONCURRENCY, default 3).
+ */
+const MAX_CONCURRENT = Math.max(1, Number(process.env.ATS_BROWSER_CONCURRENCY || 3) || 3);
+const userQueues = new Map(); // userId -> Promise chain
+let running = 0;
+const waiting = [];
+
+function queueStats() {
+  return {
+    maxConcurrent: MAX_CONCURRENT,
+    running,
+    waiting: waiting.length,
+    usersQueued: [...userQueues.values()].filter((chain) => chain && chain._pending).length,
+  };
+}
+
+function acquireSlot() {
+  if (running < MAX_CONCURRENT) {
+    running += 1;
+    return Promise.resolve(() => {
+      running -= 1;
+      const next = waiting.shift();
+      if (next) {
+        running += 1;
+        next();
+      }
+    });
+  }
+  return new Promise((resolve) => {
+    waiting.push(() => resolve(() => {
+      running -= 1;
+      const next = waiting.shift();
+      if (next) {
+        running += 1;
+        next();
+      }
+    }));
+  });
+}
+
+function enqueue(fn, userId) {
+  const key = userId || 'anonymous';
+  const prior = userQueues.get(key) || Promise.resolve();
+  const run = prior.then(async () => {
+    const release = await acquireSlot();
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }, async () => {
+    const release = await acquireSlot();
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  });
+  const tracked = run.then(() => {}, () => {});
+  tracked._pending = true;
+  run.then(() => { tracked._pending = false; }, () => { tracked._pending = false; });
+  userQueues.set(key, tracked);
+  return run;
+}
 
 const FORM_WAIT_MS = 15000;
 const FORM_FIELD_SELECTOR = [
@@ -72,12 +143,6 @@ function loadPlaywright(requireImpl = require) {
   }
 }
 
-function enqueue(fn) {
-  const run = queue.then(fn, fn);
-  queue = run.then(() => {}, () => {});
-  return run;
-}
-
 async function launchChromium(pw) {
   try {
     return await pw.chromium.launch({ headless: true });
@@ -85,6 +150,49 @@ async function launchChromium(pw) {
     logLaunch(err);
     return null;
   }
+}
+
+let readinessCache = null; // { at, ready, error }
+let readinessCheck = null;
+/**
+ * Boot / health self-check: can Chromium actually launch on this server?
+ * Cached for ATS_SELFCHECK_TTL_MS (default 5 min) so health endpoints do
+ * not launch a browser on every call. When ATS_AUTOSUBMIT=true but this
+ * returns false, the server must say so loudly instead of silently
+ * degrading every submit to needs_click.
+ */
+async function checkBrowserReady() {
+  const ttl = Number(process.env.ATS_SELFCHECK_TTL_MS || 5 * 60 * 1000) || 5 * 60 * 1000;
+  if (readinessCache && Date.now() - readinessCache.at < ttl) return readinessCache.ready;
+  if (readinessCheck) return readinessCheck;
+  readinessCheck = (async () => {
+    let ready = false;
+    let error = null;
+    try {
+      const pw = loadPlaywright();
+      if (!pw) {
+        error = 'playwright_missing';
+      } else {
+        const launched = await launchChromium(pw);
+        if (!launched) error = 'chromium_launch_failed';
+        else {
+          await launched.close().catch(() => {});
+          ready = true;
+        }
+      }
+    } catch (err) {
+      error = err && err.message ? err.message : String(err);
+    }
+    readinessCache = { at: Date.now(), ready, error };
+    readinessCheck = null;
+    if (!ready) logAts('error', { stage: 'browser_launch', result: 'not_ready', reason: 'browser_unavailable', error });
+    return ready;
+  })();
+  return readinessCheck;
+}
+
+function browserReadiness() {
+  return readinessCache ? { ready: readinessCache.ready, error: readinessCache.error || null, checkedAt: new Date(readinessCache.at).toISOString() } : { ready: null, error: null, checkedAt: null };
 }
 
 /**
@@ -390,45 +498,8 @@ function extractFormQuestions(rootDoc) {
   return questions.filter((q) => q.label && !/g-recaptcha-response/i.test(q.name));
 }
 
-// Block renders the posting first and mounts the Greenhouse form after Apply.
-// Only trust a board frame tied to the job in the original posting.
-async function blockForm(page, posting, allowed = urlAllowed) {
-  const original = new URL(posting);
-  const id = original.searchParams.get('gh_jid');
-  if (!/^\d+$/.test(id || '') || !/^(www\.)?block\.xyz$/.test(original.hostname)) return page;
-  const selector = 'input[type="file"], input#first_name, input[name="first_name"]';
-  let opened = false;
-  const deadline = Date.now() + 12000;
-  while (Date.now() < deadline) {
-    const current = new URL(page.url());
-    if (current.protocol !== 'https:' || !/^(www\.)?block\.xyz$/.test(current.hostname) ||
-        current.pathname.replace(/\/$/, '') !== original.pathname.replace(/\/$/, '') ||
-        (current.searchParams.has('gh_jid') && current.searchParams.get('gh_jid') !== id)) break;
-    for (const frame of page.mainFrame().childFrames()) {
-      const url = new URL(frame.url() || 'about:blank');
-      if (url.protocol !== 'https:' || !/^(boards|job-boards)\.greenhouse\.io$/.test(url.host)) continue;
-      const match = url.pathname === '/embed/job_app' ?
-        url.searchParams.get('token') === id : url.pathname.endsWith('/jobs/' + id);
-      if (!match || !await frame.locator(selector).count()) continue;
-      const host = await frame.frameElement();
-      if (!await host.isVisible()) continue;
-      if (!await allowed(url.href) || frame.url() !== url.href) break;
-      await host.scrollIntoViewIfNeeded({timeout: 2500});
-      return frame;
-    }
-    if (await page.locator('input#first_name:visible, input[name="first_name"]:visible').count()) return page;
-    if (!opened) {
-      const apply = page.locator('a,button').filter({hasText:/^\s*apply(?: now)?\s*[→↗]?\s*$/i,visible:true}).first();
-      if (await apply.count() && await apply.evaluate(el => !el.closest('form') && !el.form &&
-          (!el.href || (new URL(el.href).origin === location.origin && new URL(el.href).pathname === location.pathname)))) {
-        opened = true;
-        await apply.click({timeout:2500});
-      }
-    }
-    await new Promise(resolve => setTimeout(resolve, 250));
-  }
-  throw new Error('Could not identify the Block application for this posting.');
-}
+// Block/Greenhouse frame handling lives in ./adapters/greenhouse.js and is
+// re-exported below. Generic (non-Block) forms use the top-level page.
 
 async function withPage(applyUrl, fn, ctx) {
   const meta = {
@@ -513,7 +584,7 @@ async function withPage(applyUrl, fn, ctx) {
         return { unrecognized: true, error: 'Block application could not be verified. Review the original posting.',
           diagnostics: makeAtsDiagnostics({stage:'navigation',reason:'form_timeout'}) };
       }
-      const held = await maybeHoldLive(page, browser, ctx, meta, 'unreadable');
+      const held = await maybeHoldLive(page, browser, { ...ctx, applyUrl }, meta, 'unreadable');
       if (held) {
         keepOpen = true;
         return held;
@@ -583,7 +654,7 @@ async function readFormQuestions(applyUrl, ctx) {
       };
     }, ctx);
     return result;
-  });
+  }, ctx && ctx.userId);
 }
 
 async function pageBlocked(page) {
@@ -596,30 +667,71 @@ async function pageBlocked(page) {
   return null;
 }
 
-// Re-read controlled fields after the employer's change handlers run. Retry only
-// blank contact fields, never overwrite an employer or applicant correction.
-async function reconcileContact(page, answer) {
-  if (!['first_name','last_name','full_name','email','phone','linkedin','website'].includes(answer.key) ||
-      !answer.name || !answer.value || typeof page.locator !== 'function') return null;
+// Re-read mapped answers after the employer's change handlers run. Blank
+// fields are retried once; a value that differs from what was sent is never
+// silently accepted — it goes to missed[] and the live handoff. Controlled
+// comboboxes and verification-code fields are left alone (fillCombo and
+// the live form own those).
+async function reconcileAnswer(page, answer) {
+  if (!answer || !answer.name || answer.value == null || answer.value === '' || answer.filePath) return null;
+  if (typeof page.locator !== 'function') return null;
   const name = JSON.stringify(answer.name);
-  const input = page.locator(`input[name=${name}]:visible,input[id=${name}]:visible`);
+  const input = page.locator(`input[name=${name}]:visible, textarea[name=${name}]:visible, select[name=${name}]:visible, input[id=${name}]:visible, textarea[id=${name}]:visible, select[id=${name}]:visible`);
   if (await input.count() !== 1) return null;
-  if (!await input.evaluate(el => ['text','tel','email','url'].includes(el.type) && !el.readOnly && !el.disabled &&
-      !el.hasAttribute('role') && el.autocomplete !== 'one-time-code')) return null;
-  const norm = v => answer.key === 'phone' ? v.replace(/\D/g,'') : v.trim();
-  const expected = norm(String(answer.value));
-  if (!expected) return false;
-  const read = async () => input.evaluate(async el => {
-    await new Promise(resolve => setTimeout(resolve, 80));
-    return el.isConnected ? el.value : null;
-  });
+  const kind = await input.evaluate((el) => {
+    if (el.disabled || el.readOnly) return 'skip';
+    if (el.getAttribute('role') === 'combobox' || el.autocomplete === 'one-time-code') return 'skip';
+    const tag = el.tagName;
+    if (tag === 'SELECT') return 'select';
+    if (tag === 'TEXTAREA') return 'text';
+    if (['text', 'tel', 'email', 'url', 'number', 'search'].includes(el.type)) return 'text';
+    return 'skip';
+  }).catch(() => 'skip');
+  if (kind === 'skip') return null;
+  const norm = (v) => (answer.key === 'phone' ? String(v || '').replace(/\D/g, '') : String(v || '').trim());
+  const expected = norm(answer.value);
+  const expectedOption = norm(answer.optionValue || '');
+  if (!expected && !expectedOption) return false;
+  const read = async () => input.evaluate((el) => {
+    if (el.tagName === 'SELECT') {
+      const opt = el.options[el.selectedIndex];
+      return opt ? (opt.label || opt.value) : '';
+    }
+    return el.value;
+  }).catch(() => null);
   let actual = await read();
   if (actual === '') {
-    await input.fill(String(answer.value), {timeout:1500});
-    await input.blur({timeout:1500});
+    await input.fill(String(answer.optionValue || answer.value), { timeout: 1500 }).catch(() => {});
+    await input.blur({ timeout: 1500 }).catch(() => {});
     actual = await read();
   }
-  return actual !== null && norm(actual) === expected;
+  if (actual === null) return null;
+  const got = norm(actual);
+  return got === expected || (!!expectedOption && got === expectedOption);
+}
+
+/**
+ * Live-DOM re-read immediately before filling: the static question list
+ * (boards API / hosted HTML) and the live form can disagree — Greenhouse
+ * renders different question sets per visit. The live DOM is authoritative
+ * for required fields: anything required there that no mapped answer covers
+ * is reported as unmapped, never silently skipped.
+ */
+async function findUnmappedRequired(page, answers) {
+  let domQuestions = [];
+  try {
+    domQuestions = await page.evaluate(extractFormQuestions);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(domQuestions)) return [];
+  const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const coveredNames = new Set((answers || []).map((a) => norm(a.name)));
+  const coveredLabels = new Set((answers || []).map((a) => norm(a.label)));
+  return domQuestions
+    .filter((q) => q.required && q.type !== 'file')
+    .filter((q) => !coveredNames.has(norm(q.name)) && !coveredLabels.has(norm(q.label)))
+    .map((q) => q.label);
 }
 
 // Only use the listbox owned by this input. Never select by position or type a guess.
@@ -773,7 +885,7 @@ async function fillAnswers(page, answers) {
       if (/g-recaptcha-response|h-captcha-response/i.test(`${el.getAttribute('name') || ''} ${el.id || ''}`)) return false;
       return setText(el, String(a.optionValue || a.value || ''));
     }, { name: answer.name, label: answer.label, value: answer.value, optionValue: answer.optionValue || '' });
-    const retained = await reconcileContact(page, answer).catch(() => false);
+    const retained = await reconcileAnswer(page, answer).catch(() => false);
     if (retained === false || (!filled && retained === null && answer.required)) missed.push(answer.label);
   }
   return missed;
@@ -840,6 +952,7 @@ async function maybeHoldLive(page, browser, ctx, meta, kind) {
     userId: ctx.userId,
     applicationId: ctx.applicationId,
     jobId: ctx.jobId,
+    applyUrl: ctx.applyUrl || null,
     atsType: ctx.atsType || meta.atsType,
     kind,
     confirm: () => clickSubmitAndConfirm(page, meta),
@@ -899,7 +1012,9 @@ async function clickSubmitAndConfirm(page, meta) {
   if (current && initialReceipts.has(page) && current !== initialReceipts.get(page)) {
     return recordReceipt(page, meta, current);
   }
-  if (pendingPages.has(page)) return { unrecognized: true, notice: await emailChallenge(page) ? emailNotice : pendingNotice };
+  // A second Continue while a first click is still pending: the first click
+  // may already have submitted. Never assume it did not.
+  if (pendingPages.has(page)) return { unrecognized: true, mayHaveSubmitted: true, notice: await emailChallenge(page) ? emailNotice : pendingNotice };
   if (current) return { unrecognized: true, notice: 'Check for an existing receipt before applying again.' };
   if (await emailChallenge(page)) return { unrecognized:true, notice:emailNotice };
   initialReceipts.set(page, current);
@@ -924,15 +1039,19 @@ async function clickSubmitAndConfirm(page, meta) {
   try {
     await button.click({ timeout: 8000 });
   } catch {
-    return { unrecognized: true, notice: pendingNotice };
+    // The click threw — it may still have dispatched (e.g. navigation
+    // interrupted it). Treat as possibly submitted, never as safe to retry.
+    return { unrecognized: true, mayHaveSubmitted: true, notice: pendingNotice };
   }
   try {
     await page.waitForFunction(pattern => (document.body?.innerText || '').split('\n').some(s => new RegExp(pattern, 'i').test(s.trim())), receipt.source, { timeout: 15000 });
   } catch {
     // A verification step is neither a receipt nor permission to repeat the POST.
-    if (await emailChallenge(page)) return { unrecognized: true, notice: emailNotice };
+    if (await emailChallenge(page)) return { unrecognized: true, mayHaveSubmitted: true, notice: emailNotice };
     const notice = await fieldPrompt(page).catch(() => '');
     if (notice) {
+      // A validation error after the click proves the form was rejected:
+      // no submission happened, so this one is safe to fix and retry.
       pendingPages.delete(page);
       return { unrecognized: true, notice };
     }
@@ -945,14 +1064,14 @@ async function clickSubmitAndConfirm(page, meta) {
     }
     if (after && after.loginWall) {
       logAts('error', { ...meta, stage: 'confirmation', result: 'none', reason: 'login_wall' });
-      return { loginWall: true, diagnostics: makeAtsDiagnostics({ stage: 'submit', reason: 'login_wall' }) };
+      return { loginWall: true, mayHaveSubmitted: true, diagnostics: makeAtsDiagnostics({ stage: 'submit', reason: 'login_wall' }) };
     }
     logAts('error', { ...meta, stage: 'confirmation', result: 'missing', reason: 'not_confirmed' });
-    return { unrecognized: true, notice: pendingNotice, diagnostics: makeAtsDiagnostics({ stage: 'confirmation', reason: 'not_confirmed' }) };
+    return { unrecognized: true, mayHaveSubmitted: true, notice: pendingNotice, diagnostics: makeAtsDiagnostics({ stage: 'confirmation', reason: 'not_confirmed' }) };
   }
   const text = await page.locator('body').innerText().catch(() => '');
   const line = (text || '').split('\n').map((s) => s.trim()).find((s) => receipt.test(s));
-  if (!line) return { unrecognized: true };
+  if (!line) return { unrecognized: true, mayHaveSubmitted: true };
   return recordReceipt(page, meta, line);
 }
 
@@ -965,14 +1084,32 @@ async function recordReceipt(page, meta, line) {
     screenshotPath = path.join(dir, `${(meta && meta.confirmationId) || Date.now().toString(36)}.png`);
     await (page.page ? page.page() : page).screenshot({ path: screenshotPath });
   } catch { screenshotPath = null; }
+  const confirmationNumber = await parseConfirmationNumber(page);
   logAts('log', { ...meta, stage: 'confirmation', result: 'confirmed' });
   return {
     ok: true,
     confirmed: true,
     confirmationText: line.slice(0, 500),
+    confirmationNumber,
     screenshotPath,
     diagnostics: makeAtsDiagnostics({ stage: 'confirmation', reason: 'confirmed' }),
   };
+}
+
+// Confirmation / application / reference number on the receipt page, when
+// the employer prints one (e.g. "Confirmation number: ABC-123456" or
+// "Your confirmation number is ABC-123456"). The number may carry a
+// letter prefix separated by a hyphen ("GH-2026-8841").
+const CONFIRMATION_NUMBER = /(?:confirmation|application|reference|submission)\s*(?:number|#|id|no\.?)?\s*(?:is\s+|was\s+)?[:#]?\s*([A-Za-z]{0,4}[-\s]?\d[\w-]{3,40})/i;
+async function parseConfirmationNumber(page) {
+  try {
+    const target = page.page ? page.page() : page;
+    const text = await target.locator('body').innerText({ timeout: 3000 });
+    const m = String(text || '').match(CONFIRMATION_NUMBER);
+    return m ? m[1].slice(0, 60) : null;
+  } catch {
+    return null;
+  }
 }
 
 async function submitHostedForm({ reviewFirst = false, applyUrl, answers, confirmationId, applicationId, atsType, userId, jobId }) {
@@ -981,12 +1118,15 @@ async function submitHostedForm({ reviewFirst = false, applyUrl, answers, confir
       logAts('error', { ...meta, stage: 'submit', result: 'not_clicked', reason: 'login_wall' });
       return { loginWall: true, diagnostics: makeAtsDiagnostics({ stage: 'submit', reason: 'login_wall' }) };
     }
-    const missed = await fillAnswers(page, answers);
+    const filled = await fillAnswers(page, answers);
+    // Live-DOM re-read: required questions the static list never saw.
+    const domUnknown = await findUnmappedRequired(page, answers).catch(() => []);
+    const missed = [...new Set([...filled, ...domUnknown])];
     const notice = missed.length ? 'Please check ' + missed.slice(0, 3).join(', ').slice(0,180) +
       (missed.length > 3 ? ' and ' + (missed.length - 3) + ' more fields.' : '.') : '';
     // Explicit applicant review must never fall through to the automatic click.
     if (reviewFirst) {
-      const held = await maybeHoldLive(page, browser, { liveHandoff: true, userId, applicationId, jobId, atsType, notice }, meta, 'applicant');
+      const held = await maybeHoldLive(page, browser, { liveHandoff: true, userId, applicationId, jobId, atsType, notice, applyUrl }, meta, 'applicant');
       return held || { browserUnavailable: true, liveUnavailable: 'cap' };
     }
     const showCaptcha = await captchaTarget(page);
@@ -994,11 +1134,12 @@ async function submitHostedForm({ reviewFirst = false, applyUrl, answers, confir
       logAts('error', {
         ...meta, stage: 'mapping', result: 'unmapped_required', counts: { requiredUnmapped: missed.length },
       });
-      const held = await maybeHoldLive(page, browser, { liveHandoff: true, userId, applicationId, jobId, atsType, confirmationId, notice }, meta, 'unmapped');
+      const held = await maybeHoldLive(page, browser, { liveHandoff: true, userId, applicationId, jobId, atsType, confirmationId, notice, applyUrl }, meta, 'unmapped');
       if (held) return held;
       logAts('error', { ...meta, stage: 'submit', result: 'not_clicked', reason: 'unmapped_required' });
       return {
         unrecognized: true,
+        unknownLabels: missed,
         liveUnavailable: 'cap',
         diagnostics: makeAtsDiagnostics({
           stage: 'mapping', reason: 'unmapped_required', counts: { requiredUnmapped: missed.length },
@@ -1007,7 +1148,7 @@ async function submitHostedForm({ reviewFirst = false, applyUrl, answers, confir
     }
     if (showCaptcha) {
       logAts('error', { ...meta, stage: 'captcha', result: 'detected' });
-      const held = await maybeHoldLive(page, browser, { liveHandoff: true, userId, applicationId, jobId, atsType, confirmationId }, meta, 'captcha');
+      const held = await maybeHoldLive(page, browser, { liveHandoff: true, userId, applicationId, jobId, atsType, confirmationId, applyUrl }, meta, 'captcha');
       if (held) return held;
       logAts('error', { ...meta, stage: 'submit', result: 'not_clicked', reason: 'captcha' });
       return { captcha: true, liveUnavailable: 'cap', diagnostics: makeAtsDiagnostics({ stage: 'captcha', reason: 'captcha' }) };
@@ -1015,27 +1156,37 @@ async function submitHostedForm({ reviewFirst = false, applyUrl, answers, confir
     const clicked = await clickSubmitAndConfirm(page, meta);
     if (clicked && clicked.confirmed) return clicked;
     if (clicked && clicked.loginWall) return clicked;
+    // A click that may have dispatched must go to needs_verification, never
+    // back to the applicant for another click — that risks a duplicate.
+    if (clicked && clicked.mayHaveSubmitted) return clicked;
     if (clicked && clicked.captcha) {
-      const held = await maybeHoldLive(page, browser, { liveHandoff: true, userId, applicationId, jobId, atsType, confirmationId }, meta, 'captcha');
+      const held = await maybeHoldLive(page, browser, { liveHandoff: true, userId, applicationId, jobId, atsType, confirmationId, applyUrl }, meta, 'captcha');
       if (held) return held;
       return { ...clicked, liveUnavailable: 'cap' };
     }
-    const held = await maybeHoldLive(page, browser, { liveHandoff: true, userId, applicationId, jobId, atsType, confirmationId, notice: clicked?.notice }, meta, 'review');
+    const held = await maybeHoldLive(page, browser, { liveHandoff: true, userId, applicationId, jobId, atsType, confirmationId, notice: clicked?.notice, applyUrl }, meta, 'review');
     if (held) return held;
     return clicked || {
       unrecognized: true,
       liveUnavailable: 'cap',
       diagnostics: makeAtsDiagnostics({ stage: 'confirmation', reason: 'not_confirmed' }),
     };
-  }, { applicationId, atsType, userId, jobId, confirmationId, liveHandoff: true }));
+  }, { applicationId, atsType, userId, jobId, confirmationId, liveHandoff: true }), userId);
 }
 
 module.exports = {
   blockForm,
   fillAnswers,
   clickSubmitAndConfirm,
+  reconcileAnswer,
+  findUnmappedRequired,
+  parseConfirmationNumber,
+  queueStats,
   actionableWidget,
   loadPlaywright,
+  launchChromium,
+  checkBrowserReady,
+  browserReadiness,
   submitHostedForm,
   readFormQuestions,
   logMissing,

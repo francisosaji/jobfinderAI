@@ -244,7 +244,7 @@ test('required ashby questions are asked before a browser submit is launched', a
     assert.strictEqual(launched, false);
     assert.strictEqual(result.needsAnswers, true);
     assert.strictEqual(result.needsClick, false);
-    assert.strictEqual(result.application.status, 'in_review');
+    assert.strictEqual(result.application.status, 'needs_answers');
     assert.strictEqual(result.application.creditsCharged, 0);
     assert.ok(result.questions.some((q) => q.key === 'prior_employment'));
     assert.ok(result.questions.some((q) => q.key === 'sponsorship'));

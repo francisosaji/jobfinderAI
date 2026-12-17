@@ -4,10 +4,8 @@
  * Greenhouse: public jobs/{id}?questions=true.
  * Lever and Ashby: fields from the hosted application page (HTML).
  * Ashby's /api/ path is disallowed by robots.txt and is not requested.
+ * Per-ATS loading lives in ./adapters; this file keeps the parsers.
  */
-const { urlAllowed } = require('./robots');
-
-const UA = 'JobfindaAI/1.0 (+https://jobfinda.app; job application assistant)';
 
 function clean(s) {
   return String(s || '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
@@ -119,43 +117,11 @@ function parseAshbyFormHtml(html) {
   return questions;
 }
 
-async function fetchText(url) {
-  const response = await fetch(url, {
-    headers: { 'User-Agent': UA, Accept: 'text/html,application/json' },
-    signal: AbortSignal.timeout(12000),
-  });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  return response.text();
-}
-
-async function fetchJson(url) {
-  const response = await fetch(url, {
-    headers: { 'User-Agent': UA, Accept: 'application/json' },
-    signal: AbortSignal.timeout(12000),
-  });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  return response.json();
-}
-
 async function loadQuestions(ats) {
-  if (!ats || !ats.atsType) return { questions: [], unreadable: true };
-  try {
-    if (ats.atsType === 'greenhouse' && ats.boardToken && ats.atsJobId) {
-      const data = await fetchJson(`https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(ats.boardToken)}/jobs/${encodeURIComponent(ats.atsJobId)}?questions=true`);
-      return { questions: parseGreenhouseQuestions(data), unreadable: false };
-    }
-    if ((ats.atsType === 'lever' || ats.atsType === 'ashby') && ats.applyUrl) {
-      const allowed = await urlAllowed(ats.applyUrl);
-      if (!allowed) return { questions: [], unreadable: true, reason: 'robots' };
-      const html = await fetchText(ats.applyUrl);
-      const questions = ats.atsType === 'lever' ? parseLeverForm(html) : parseAshbyFormHtml(html);
-      if (!questions.length) return { questions: [], unreadable: true };
-      return { questions, unreadable: false };
-    }
-  } catch (err) {
-    return { questions: [], unreadable: true, reason: err && err.message ? err.message : 'form unavailable' };
-  }
-  return { questions: [], unreadable: true };
+  // Single dispatcher lives in ./adapters (one module per ATS). This
+  // wrapper stays for older callers and tests; it defers the require so
+  // the adapters can keep importing the parsers above without a cycle.
+  return require('./adapters').loadQuestions(ats);
 }
 
 module.exports = {

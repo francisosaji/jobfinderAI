@@ -4,6 +4,9 @@
  * Auth: Bearer JWT (see auth.requireAuth). Guest endpoints accept guestId.
  */
 const express = require('express');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const multer = require('multer');
 const { getDb, uid, nowIso } = require('./db');
 const auth = require('./auth');
@@ -39,7 +42,21 @@ function guestId(req) { return req.body?.guestId || req.query?.guestId || req.he
 const router = express.Router();
 
 // ---- Health / meta ----
-router.get('/health', (_req, res) => res.json({ ok: true, service: 'jobfinda-ai', time: nowIso() }));
+router.get('/health', asyncHandler(async (_req, res) => {
+  const submit = require('./ats/submit');
+  const browser = require('./ats/browser');
+  const enabled = submit.autoSubmitEnabled();
+  const ready = enabled ? await submit.autosubmitReady() : null;
+  res.json({
+    ok: true, service: 'jobfinda-ai', time: nowIso(),
+    ats: {
+      autosubmitEnabled: enabled,
+      autosubmitReady: ready,
+      stagingVerified: submit.stagingVerified(),
+      browser: browser.browserReadiness(),
+    },
+  });
+}));
 router.get('/boards', (_req, res) => res.json({ boards: BOARDS }));
 
 // Build identity shown in the Settings footer, so support can tell which
@@ -117,6 +134,12 @@ router.get('/auth/me', auth.requireAuth, (req, res) => {
 router.post('/agent/start', auth.requireAuth, asyncHandler(async (req, res) => {
   const userId = req.user?.id || null;
   res.json(startChat({ userId, guestId: guestId(req) }));
+}));
+// Refresh the resume-driven saved searches now and add new matches to Jobs.
+router.post('/agent/refresh-jobs', auth.requireAuth, asyncHandler(async (req, res) => {
+  const { refreshResumeSearches, listResumeSearches } = require('./resumeSearch');
+  const result = await refreshResumeSearches(req.user.id, { force: true });
+  res.json({ ...result, searches: listResumeSearches(req.user.id) });
 }));
 router.post('/agent/chat', asyncHandler(async (req, res) => {
   // Optional auth: if a Bearer token is present and valid, attach the user.
@@ -281,6 +304,21 @@ router.put('/preferences', auth.requireAuth, (req, res) => {
 });
 
 // ---- Applications ----
+router.get('/applications/:id', auth.requireAuth, (req, res) => {
+  const row = getDb().prepare('SELECT * FROM applications WHERE id=? AND user_id=?').get(req.params.id, req.user.id);
+  if (!row) return res.status(404).json({ error: 'application not found' });
+  const attempts = getDb().prepare('SELECT id, started_at, ended_at, stage, reason_code, diagnostics_json, confirmation_json, credits_charged FROM application_attempts WHERE application_id=? ORDER BY started_at ASC, rowid ASC').all(row.id)
+    .map((a) => ({
+      ...a,
+      diagnostics: a.diagnostics_json ? JSON.parse(a.diagnostics_json) : null,
+      confirmation: a.confirmation_json ? JSON.parse(a.confirmation_json) : null,
+    }));
+  const app = require('./apply').serializeApplication(row);
+  res.json({ application: app, attempts });
+});
+router.post('/applications/:id/verify', auth.requireAuth, asyncHandler(async (req, res) => {
+  res.json(await require('./apply').verifyApplication(req.user.id, req.params.id, req.body?.confirmed === true));
+}));
 router.post('/applications/:jobId/prepare', auth.requireAuth, asyncHandler(async (req, res) => {
   res.json(await prepareApplicationAsync(req.user.id, req.params.jobId, 'manual'));
 }));
@@ -308,14 +346,53 @@ router.get('/applications/:id/live', auth.requireAuth, (req, res) => {
 router.get('/applications/:id/live/frame', auth.requireAuth, asyncHandler(async (req, res) => {
   const out = await live.frameFor(req.user.id, req.params.id);
   if (!out) return res.status(404).json({ error: 'live session not found' });
-  if (out.done || !out.frame) return res.json({ status: out.status, kind: out.kind, reason: out.reason || '', notice: out.notice || '' });
+  if (out.done || !out.frame) return res.json({ status: out.status, kind: out.kind, reason: out.reason || '', notice: out.notice || '', expiresAt: out.expiresAt || null, domain: out.domain || null });
   res.set('Cache-Control', 'no-store');
   res.type('jpeg');
   if (out.notice) res.set('X-Live-Notice', encodeURIComponent(JSON.stringify(out.notice)));
+  if (out.expiresAt) res.set('X-Live-Expires-At', String(out.expiresAt));
+  if (out.domain) res.set('X-Live-Domain', out.domain);
   res.send(out.frame);
 }));
 router.post('/applications/:id/live/input', auth.requireAuth, asyncHandler(async (req, res) => {
   res.json(await live.applyInput(req.user.id, req.params.id, req.body || {}));
+}));
+// Attach a file to the employer form in a live session. Either upload a
+// file (PDF/Word, same limits as a resume upload) or attach the saved
+// resume with {resumeId}. Attaching never submits the form.
+router.post('/applications/:id/live/upload', auth.requireAuth, (req, res, next) => {
+  upload.single('file')(req, res, (err) => {
+    if (err) return res.status(400).json({ error: err.message || 'upload failed' });
+    next();
+  });
+}, asyncHandler(async (req, res) => {
+  const db = getDb();
+  let filePath = null;
+  let fileName = null;
+  let tempPath = null;
+  if (req.body && req.body.resumeId) {
+    const row = db.prepare('SELECT id, name, storage_path FROM resumes WHERE id=? AND user_id=?').get(req.body.resumeId, req.user.id);
+    if (!row || !row.storage_path || !fs.existsSync(row.storage_path)) {
+      return res.status(404).json({ error: 'saved resume not found' });
+    }
+    filePath = row.storage_path;
+    fileName = row.name || 'resume.pdf';
+  } else if (req.file) {
+    // Multer holds the upload in memory; Playwright setInputFiles needs a
+    // path, so stage it to a temp file and remove it after attaching.
+    const ext = path.extname(req.file.originalname || '').toLowerCase();
+    tempPath = path.join(os.tmpdir(), `jobfinda-live-${Date.now()}-${Math.random().toString(36).slice(2)}${ext || '.pdf'}`);
+    fs.writeFileSync(tempPath, req.file.buffer);
+    filePath = tempPath;
+    fileName = req.file.originalname || 'upload.pdf';
+  } else {
+    return res.status(400).json({ error: 'attach a file or a saved resume' });
+  }
+  try {
+    res.json(await live.uploadToSession(req.user.id, req.params.id, { path: filePath, name: fileName }));
+  } finally {
+    if (tempPath) fs.unlink(tempPath, () => {});
+  }
 }));
 router.post('/applications/:id/live/continue', auth.requireAuth, asyncHandler(async (req, res) => {
   res.json(await live.continueSession(req.user.id, req.params.id));
@@ -415,6 +492,7 @@ router.put('/applications/:id/stage', auth.requireAuth, (req, res) => {
 // ---- Resumes ----
 router.post('/resumes/text', auth.requireAuth, asyncHandler(async (req, res) => {
   const row = await require('./resume').saveTextResume(req.user.id, req.body?.text);
+  try { require('./resumeSearch').deriveSearchesFromResume(req.user.id); } catch { /* searches are advisory */ }
   res.status(201).json({ resume: { id: row.id, originalName: row.original_name } });
 }));
 router.post('/resumes/upload', upload.single('resume'), asyncHandler(async (req, res) => {
@@ -423,6 +501,9 @@ router.post('/resumes/upload', upload.single('resume'), asyncHandler(async (req,
   const h = req.headers.authorization || '';
   if (h.startsWith('Bearer ')) userId = auth.verifyToken(h.slice(7));
   const row = await saveResume({ userId, guestId: userId ? null : guestId(req), file: req.file });
+  if (userId) {
+    try { require('./resumeSearch').deriveSearchesFromResume(userId); } catch { /* searches are advisory */ }
+  }
   res.status(201).json({ resume: { id: row.id, originalName: row.original_name, sizeBytes: row.size_bytes, textLength: (row.text_content || '').length } });
 }));
 router.post('/resumes/:id/tailor', auth.requireAuth, asyncHandler(async (req, res) => {
@@ -476,12 +557,30 @@ router.post('/notifications/:id/read', auth.requireAuth, (req, res) => {
 });
 
 // ---- Automation ----
-router.get('/automations', auth.requireAuth, (req, res) => res.json({ autoSubmitEnabled: require('./ats/submit').autoSubmitEnabled(), automations: automation.listAutomations(req.user.id) }));
+router.get('/automations', auth.requireAuth, asyncHandler(async (req, res) => {
+  const submit = require('./ats/submit');
+  const enabled = submit.autoSubmitEnabled();
+  res.json({
+    autoSubmitEnabled: enabled,
+    autosubmitReady: enabled ? await submit.autosubmitReady() : null,
+    stagingVerified: submit.stagingVerified(),
+    automations: automation.listAutomations(req.user.id),
+  });
+}));
 router.post('/automations', auth.requireAuth, asyncHandler(async (req, res) => {
   if (req.body?.mode === 'smart' && req.body.authorized !== true)
     return res.status(400).json({ error: 'Confirm Smart Apply before scheduling.' });
-  if (['auto','smart'].includes(req.body?.mode) && !require('./ats/submit').autoSubmitEnabled()) {
-    return res.status(409).json({ error: 'Automatic board submission is off. Choose review mode.' });
+  if (['auto','smart'].includes(req.body?.mode)) {
+    const submit = require('./ats/submit');
+    if (!submit.autoSubmitEnabled()) {
+      return res.status(409).json({ error: 'Automatic board submission is off. Choose review mode.' });
+    }
+    if (!await submit.autosubmitReady()) {
+      return res.status(409).json({ error: 'The application browser is not ready on this server. Choose review mode until the browser check passes.' });
+    }
+    if (!submit.stagingVerified()) {
+      return res.status(409).json({ error: 'Automatic submission is held until the controlled staging test passes. Choose review mode.' });
+    }
   }
   res.status(201).json({ automation: automation.createAutomation(req.user.id, req.body || {}) });
 }));

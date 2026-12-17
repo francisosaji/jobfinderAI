@@ -12,6 +12,12 @@ const { scanJobs, listingConflict } = require('./jobs');
 const { prepareApplicationAsync, submitApplication } = require('./apply');
 const { COST_PER_APPLICATION } = require('./credits');
 
+let scanJobsImpl = scanJobs;
+/** Test seam: replace the board scan with a stub. Pass null to restore. */
+function setScanJobsForTests(fn) {
+  scanJobsImpl = typeof fn === 'function' ? fn : scanJobs;
+}
+
 function serializeAutomation(row) {
   if (!row) return null;
   return {
@@ -109,6 +115,8 @@ async function runAutomation(input) {
   const auto = smart || a.mode === 'auto';
   if (smart) summary.forReview = 0;
   if (auto && !require('./ats/submit').autoSubmitEnabled()) return stop('Automatic submission is disabled');
+  if (auto && !await require('./ats/submit').autosubmitReady()) return stop('Application browser is not ready');
+  if (auto && !require('./ats/submit').stagingVerified()) return stop('Automatic submission is held until the controlled staging test passes');
   if (auto && !d.prepare("SELECT 1 FROM resumes WHERE user_id=? AND length(trim(text_content))>0 ORDER BY created_at DESC LIMIT 1").get(user.id)) return stop('Upload a readable resume');
   const day = localTime(a.timezone).date;
   const claimed = d.prepare('INSERT OR IGNORE INTO schedule_runs VALUES (?,?,?)').run(a.id,day,nowIso());
@@ -119,7 +127,7 @@ async function runAutomation(input) {
     d.prepare("SELECT 1 FROM automations WHERE id=? AND status='active' AND updated_at=?").get(row.id,row.updated_at);
   const max = Math.min(20, a.applicationsPerDay, Math.floor(a.maxCreditsPerDay / COST_PER_APPLICATION));
   try {
-    const jobs = await scanJobs({query, location:profile.location, workType:profile.workType, minMatch:a.minMatch}, profile);
+    const jobs = await scanJobsImpl({query, location:profile.location, workType:profile.workType, minMatch:a.minMatch}, profile);
     summary.discovered = jobs.length;
     // Prioritize eligible strong matches while keeping weaker drafts within the daily limit.
     if (smart) jobs.sort((a,b) => b.matchScore - a.matchScore);
@@ -179,4 +187,4 @@ async function runDueAutomations() {
   return results;
 }
 
-module.exports = { localTime, createAutomation, updateAutomation, listAutomations, runAutomation, runDueAutomations, serializeAutomation };
+module.exports = { localTime, createAutomation, updateAutomation, listAutomations, runAutomation, runDueAutomations, serializeAutomation, setScanJobsForTests };

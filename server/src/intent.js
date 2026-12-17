@@ -232,9 +232,24 @@ function interpretLocally(message) {
   if (/^(thanks|thank you|thx|ty|appreciate it|cheers)$/.test(t)) {
     return { intent: 'thanks', slots: {} };
   }
+  if (/^(how are you|how('s| is) it going|how('s| is) your day|how do you feel)\??$/.test(t)
+    || /^(who are you|what are you|what can you do|what do you do|how (?:do you|does this) work)\??$/.test(t)) {
+    return { intent: 'smalltalk', slots: {} };
+  }
 
   const follow = classifyFollowup(t);
   if (follow) return follow;
+
+  // Explicit submit wording: "submit job 1", "submit the first 2",
+  // "send my application", "submit my application for job 3". The agent
+  // still enforces the auto-submit + staging gates before sending.
+  let m = t.match(/^submit(?:\s+(?:my|the|this))?\s*(?:applications?)?(?:\s+for)?\s*job\s+(\d+)$/);
+  if (m) return { intent: 'submit_applications', slots: { indexes: [Number(m[1])] } };
+  m = t.match(/^submit(?:\s+(?:my|the|this))?\s*(?:applications?)?(?:\s+for)?\s*(?:the\s+)?first\s+(one|two|three|four|five|six|seven|eight|nine|ten|\d+)(?:\s+jobs?)?$/);
+  if (m) return { intent: 'submit_applications', slots: { count: ordinalIndex(m[1]) } };
+  m = t.match(/^(?:submit|send)(?:\s+my)?\s+applications?$/);
+  if (m) return { intent: 'submit_applications', slots: { count: 1 } };
+  if (t === 'submit') return { intent: 'submit_applications', slots: { count: 1 } };
 
   if (/what should i do next|what(?:'s| is) next|what now|where do i start|how do i (?:start|use this)|help me get started/.test(t)) {
     return { intent: 'next_steps', slots: {} };

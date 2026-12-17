@@ -62,7 +62,7 @@ function publicQuestion(q) {
 }
 
 function questionsForItem(row) {
-  if (!row || row.status !== 'needs_account' || row.application_status !== 'in_review') return [];
+  if (!row || row.status !== 'needs_account' || !['in_review', 'needs_answers'].includes(row.application_status)) return [];
   let packet = {};
   try { packet = JSON.parse(row.packet_json || '{}'); } catch { packet = {}; }
   return (packet.unknownQuestions || []).filter(isAnswerableQuestion).map(publicQuestion);
@@ -414,6 +414,14 @@ function cancelBulkRun(userId, runId) {
 
 function recoverInterruptedRuns() {
   const d = getDb();
+  // Expired submission claims from a crashed process must never block a
+  // user; live claims (under 15 minutes) are left alone — the employer
+  // may have received that submission.
+  try { d.prepare(`DELETE FROM submission_claims WHERE expires_at <= datetime('now')`).run(); } catch { /* pre-migration table */ }
+  try {
+    d.prepare(`UPDATE live_sessions SET status='lost', notice=?, ended_at=datetime('now') WHERE status='open'`)
+      .run(live.handoffReason('lost'));
+  } catch { /* pre-migration table */ }
   const reason = live.handoffReason('lost');
   d.prepare(`UPDATE applications SET status='needs_click', failure_reason=? WHERE status IN ('needs_captcha','needs_live')`).run(reason);
   const runs = d.prepare(`SELECT * FROM bulk_runs WHERE status IN ('running','queued')`).all();

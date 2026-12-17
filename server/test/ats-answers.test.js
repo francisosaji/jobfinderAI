@@ -16,6 +16,9 @@ process.env.JWT_SECRET = 'answers-test-secret';
 process.env.EMAIL_MODE = 'test';
 process.env.JOB_PROVIDER = 'demo';
 process.env.ATS_AUTOSUBMIT = 'true';
+// The auto-run test below simulates a server whose controlled staging
+// test has passed; the staging gate itself is covered by its own test.
+process.env.ATS_STAGING_VERIFIED = 'true';
 process.env.BULK_STEP_DELAY_MS = '0';
 delete process.env.GREENHOUSE_BOARDS;
 delete process.env.LEVER_BOARDS;
@@ -278,6 +281,26 @@ test('automated runs isolate unanswered jobs, cap charges and deduplicate concur
   assert.equal(review.mode,'review');
   assert.equal((await runAutomation(review)).applied,0);
   assert.equal(calls,1);
+});
+
+test('automatic schedules are held until the controlled staging test passes', async () => {
+  const user = await auth.signup({ email: 'staging-gate@example.com', password: 'password123', name: 'Gate Test' });
+  getDb().prepare('UPDATE users SET email_verified_at=? WHERE id=?').run(new Date().toISOString(), user.id);
+  const { createAutomation, runAutomation } = require('../src/automation');
+  const auto = createAutomation(user.id, { savedSearch: { query: 'Security Analyst' }, applicationsPerDay: 3, maxCreditsPerDay: 5, mode: 'auto' });
+  delete process.env.ATS_STAGING_VERIFIED;
+  try {
+    const held = await runAutomation(auto);
+    assert.match(held.skippedReason || '', /staging/i);
+    assert.equal(held.applied, 0);
+  } finally {
+    process.env.ATS_STAGING_VERIFIED = 'true';
+  }
+  // With the flag set, the same schedule is allowed to run (no jobs mocked
+  // here, so it simply finds nothing and reports zero).
+  getDb().prepare("INSERT INTO resumes (id,user_id,original_name,text_content) VALUES ('gate-resume',?,'cv.pdf','Security Analyst')").run(user.id);
+  const allowed = await runAutomation(auto);
+  assert.equal(allowed.skippedReason, undefined);
 });
 
 test('unsupported channels never succeed, email needs both allowlist and acceptance', async t => {

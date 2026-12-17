@@ -34,6 +34,16 @@ function standardKey(label) {
   if (/linkedin/.test(s)) return 'linkedin';
   if (/portfolio|website|github|^other$|other website/.test(s)) return 'website';
   if (/^(?:(?:your|current|home|residential) )?(?:location|city|city of residence)(?: \(city\)|,? (?:and )?(?:state|region|country)(?:,? country)?)?:?$/.test(s)) return 'location';
+  // Education / employment history (Greenhouse asks for these; the values
+  // come from saved answers — the applicant confirms them once, and the
+  // agent never invents a school, degree, employer, or date).
+  if (/school|university|college|educational institution|where did you (attend|study)/.test(s)) return 'education_school';
+  if (/degree|highest level of education|level of education|qualification/.test(s)) return 'education_degree';
+  if (/field of study|major|area of study|discipline/.test(s)) return 'education_field';
+  if (/employer|most recent employer|current employer|previous employer|company (you )?(worked|work) (for|at)/.test(s)) return 'employment_employer';
+  if (/job title|position (held|title)|most recent (job )?title/.test(s)) return 'employment_title';
+  if (/start date|employment start|when did you start/.test(s)) return 'employment_start';
+  if (/end date|employment end|when did you (leave|finish)/.test(s)) return 'employment_end';
   if (/resume|\bcv\b/.test(s)) return 'resume';
   if (/cover letter/.test(s)) return 'cover_letter';
   if (/sponsor/.test(s)) return 'sponsorship';
@@ -71,6 +81,49 @@ function matchOption(options, answer) {
     || (/^(yes|no)$/.test(want) && new RegExp('^' + want + '\\b', 'i').test(String(o.label || '').trim()))) || null;
 }
 
+function normOption(s) {
+  return String(s || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, ' ');
+}
+
+/**
+ * Closest-but-not-exact option, if one is credible (substring match or
+ * at least half the significant words shared). Used only to *ask* the
+ * applicant — an inexact match is never recorded as the answer. A PhD in
+ * Information Security must never become "Information Systems" silently.
+ */
+function matchOptionInexact(options, answer) {
+  if (answer == null || answer === '' || !options || !options.length) return null;
+  const want = normOption(answer);
+  if (!want) return null;
+  // Degree-level words ("PhD", "Masters") describe the level, not the
+  // discipline — they must not dilute the overlap of the subject words.
+  const DEGREE_WORDS = new Set(['phd', 'doctorate', 'masters', 'master', 'bachelor', 'bachelors', 'mba', 'ms', 'ma', 'bs', 'ba', 'degree', 'diploma']);
+  const significant = (s) => new Set(s.split(' ').filter((t) => t.length > 2 && !DEGREE_WORDS.has(t)));
+  const wantTokens = significant(want);
+  let best = null;
+  let bestScore = 0;
+  for (const o of options || []) {
+    const label = normOption(o.label || '');
+    if (!label || label === want) continue;
+    let score = 0;
+    if (label.includes(want) || want.includes(label)) score = 0.8;
+    else {
+      const tokens = significant(label);
+      let shared = 0;
+      for (const t of wantTokens) if (tokens.has(t)) shared += 1;
+      score = shared / Math.max(wantTokens.size, tokens.size, 1);
+    }
+    if (score > bestScore) { bestScore = score; best = o; }
+  }
+  return bestScore >= 0.5 ? { option: best, score: bestScore } : null;
+}
+
+function inexactPrompt(entry, answer, options) {
+  const close = matchOptionInexact(options, answer);
+  if (!close) return null;
+  return `The form offers “${close.option.label}” for “${entry.label}” — closest to your answer “${String(answer).slice(0, 80)}”. I won’t record a different option without you confirming it, so please pick the right one.`;
+}
+
 function splitName(name) {
   const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
   if (!parts.length) return { first: '', last: '' };
@@ -92,6 +145,9 @@ function valueFor(key, ctx) {
   if (key === 'work_authorization') return ctx.workAuthorization || '';
   if (key === 'sponsorship') return ctx.sponsorship || '';
   if (key === 'prior_employment') return ctx.priorEmployment || '';
+  if (key.startsWith('education_') || key.startsWith('employment_')) {
+    return (ctx.savedAnswers && ctx.savedAnswers[key]) || '';
+  }
   if (isEeoKey(key)) return ctx.eeo && ctx.eeo[key] ? ctx.eeo[key] : '';
   return '';
 }
@@ -146,7 +202,10 @@ function mapFields(questions, ctx) {
     const type = raw.type || 'text';
     if (type === 'hidden') continue;
     const key = questionKey(raw);
-    const options = raw.options || [];
+    // Options arrive as plain strings from the Greenhouse boards API and
+    // from preset questions, and as {label, value} objects from the live
+    // DOM. Normalise once so every matcher below sees objects.
+    const options = (raw.options || []).map((o) => (typeof o === 'string' ? { label: o, value: o } : o));
     const required = !!raw.required;
     const entry = {
       id: raw.id || raw.name || key,
@@ -169,7 +228,7 @@ function mapFields(questions, ctx) {
       if (choice) answers.push({...entry,key:pref==="reuse_gender" ? "eeo_gender" : key,value:choice.label,optionValue:choice.value});
       else if (!options.length && answer && (specific || !demographic) && (['text','textarea'].includes(type) || (type === 'number' && ['reuse_salary_usd','reuse_years','reuse_notice'].includes(pref))))
         answers.push({...entry,value:answer});
-      else if (required) pushUnknown(unknownRequired,seenUnknown,entry);
+      else if (required) pushUnknown(unknownRequired,seenUnknown,{...entry, prompt: inexactPrompt(entry, answer, options) || undefined});
       continue;
     }
     if (key === 'resume') {
@@ -209,7 +268,7 @@ function mapFields(questions, ctx) {
       if (options.length) {
         const chosen = matchOption(options, direct);
         if (chosen) answers.push({ ...entry, value: chosen.label, optionValue: chosen.value });
-        else if (required) pushUnknown(unknownRequired, seenUnknown, entry);
+        else if (required) pushUnknown(unknownRequired, seenUnknown, { ...entry, prompt: inexactPrompt(entry, direct, options) || undefined });
         else answers.push({ ...entry, value: direct });
       } else {
         answers.push({ ...entry, value: direct });
@@ -236,4 +295,4 @@ function pushUnknown(list, seen, entry) {
   });
 }
 
-module.exports = { preferenceKey, mapFields, standardKey, questionKey, slug, declineOption, splitName, isLegalKey };
+module.exports = { preferenceKey, mapFields, standardKey, questionKey, slug, declineOption, splitName, isLegalKey, matchOption, matchOptionInexact };
