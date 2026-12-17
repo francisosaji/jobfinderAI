@@ -9,7 +9,7 @@ import './history.css';
 
 const groups = ['Submitted','Ready to submit','Needs your attention','Awaiting confirmation','Archived'];
 const live = a => ['needs_live','needs_captcha'].includes(a.status);
-const pending = a => a.reviewState === 'verify' || a.awaitingReceipt || /unconfirmed|check for a receipt/i.test(a.failureReason || '');
+const pending = a => a.status === 'needs_verification' || a.reviewState === 'verify' || a.awaitingReceipt || /unconfirmed|check for a receipt/i.test(a.failureReason || '');
 const supported = a => a.packet?.job?.autoSubmitEnabled && a.packet?.job?.canAutoSubmit;
 function group(a) {
   if (a.status === 'submitted') return groups[0];
@@ -28,6 +28,7 @@ function stageOf(a) {
 
 function nextStep(a) {
   if (live(a)) return 'Resume form';
+  if (a.status === 'needs_verification') return 'Check with employer';
   if (stageOf(a) !== 'Ready') return 'Check status';
   if (a.reviewState === 'reopen') return 'Reopen for review';
   if (a.status === 'needs_account') return 'Job board';
@@ -133,6 +134,19 @@ export default function Applications({ refreshUser, onHistoryChange }) {
       await api.retryDraft(a.id);
       await load(a.id);
       announce('Draft prepared again. Review before submitting.');
+    } catch (err) { setError(err.message); }
+    finally { setAnswering(''); }
+  };
+
+  // needs_verification: the user checked with the employer. "Yes" records
+  // the application as submitted with their attestation (no credits charged
+  // here); "No" marks it failed so it can be prepared again.
+  const verify = async (a, confirmed) => {
+    setAnswering(a.id); setError('');
+    try {
+      await api.verifyApplication(a.id, confirmed);
+      await load(a.id);
+      announce(confirmed ? 'Marked as submitted with your confirmation.' : 'Marked as not received. You can prepare it again.');
     } catch (err) { setError(err.message); }
     finally { setAnswering(''); }
   };
@@ -277,6 +291,14 @@ export default function Applications({ refreshUser, onHistoryChange }) {
               </div>}
               {!done && a.failureReason && <details><summary>Why did this stop?</summary><p>{a.failureReason}</p></details>}
               {pending(a) && <p>Check for an employer receipt. Avoid sending the application twice.</p>}
+              {a.status === 'needs_verification' && <div style={{background:'var(--blue-soft)',padding:14,borderRadius:12,marginBottom:12}}>
+                <strong>Did the employer receive this application?</strong>
+                <p style={{margin:'6px 0 10px'}}>The form may have been sent, but no confirmation was shown. Check your email or the employer portal first — do not submit again until you know. No credits were charged.</p>
+                <div className="guided-tools">
+                  <button type="button" className="btn btn-sm" disabled={!!answering} onClick={()=>verify(a, true)}>{answering===a.id?'Saving…':'Yes — the employer received it'}</button>
+                  <button type="button" className="btn btn-outline btn-sm" disabled={!!answering} onClick={()=>verify(a, false)}>No — it was not received</button>
+                </div>
+              </div>}
               {!archived && !held && ['failed','cancelled'].includes(a.status) && <button className="btn btn-sm" disabled={!!answering} onClick={()=>retry(a)}>Retry preparation only</button>}
               {!archived && !held && <>
                 {a.coverLetter && ['in_review','needs_account','needs_click'].includes(a.status) && (
@@ -299,6 +321,9 @@ export default function Applications({ refreshUser, onHistoryChange }) {
                     applicationId={a.id}
                     kind={a.status === 'needs_captcha' ? 'captcha' : (a.packet?.liveKind || 'review')}
                     onDone={() => load(a.id)}
+                    jobTitle={a.job?.title}
+                    company={a.job?.company}
+                    resumeId={a.resumeId || a.packet?.resumeId}
                   />
                 )}
                 {['needs_click','needs_account'].includes(a.status) && (
@@ -312,7 +337,7 @@ export default function Applications({ refreshUser, onHistoryChange }) {
                     onSubmit={(answers) => submitAnswers(a, answers)}
                   />
                 )}
-                {a.packet?.confirmation?.text && <p className="small" style={{ margin: '8px 0 0' }}>Confirmation: {a.packet.confirmation.text}</p>}
+                {(a.confirmation?.text || a.packet?.confirmation?.text) && <p className="small" style={{ margin: '8px 0 0' }}>Confirmation: {a.confirmation?.text || a.packet.confirmation.text}{a.confirmation?.confirmationNumber ? ` · Ref ${a.confirmation.confirmationNumber}` : ''}</p>}
               <div className="field" style={{ marginBottom: 0 }}>
                 <label htmlFor={`stage-${a.id}`} className="small">Status</label>
                 <select

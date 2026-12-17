@@ -16,13 +16,48 @@ const { scanJobs, serializeJob } = require('./jobs');
 const { selectWithRelaxation, dedupeLoose } = require('./searchExpand');
 const { tidyAgentReply, preferStructuredReply, stripCredits } = require('./replyFormat');
 const { completeChat, llmEnabled, messageText } = require('./llm');
-const { prepareApplicationAsync, getApplication } = require('./apply');
+const { prepareApplicationAsync, submitApplication, getApplication } = require('./apply');
+const { autoSubmitEnabled, stagingVerified } = require('./ats/submit');
 const { takePendingAnswer, saveAnswer, scopedKey } = require('./ats/answers');
 const { getBalance } = require('./credits');
 const { tailorResume } = require('./resume');
 const {
   interpretLocally, extractSearch, isVagueRole, normalizeSeniority, seniorityLabel, jobMatchesFilters,
 } = require('./intent');
+
+let scanJobsImpl = scanJobs;
+/** Test seam: replace the board scan with a stub. Pass null to restore. */
+function setScanJobsForTests(fn) {
+  scanJobsImpl = typeof fn === 'function' ? fn : scanJobs;
+}
+
+// ---- Durable conversational memory (agent_memory) -------------------------
+// The profile columns already persist the 8 intake answers. agent_memory
+// holds everything else the agent should remember across sessions: the last
+// search, preferences, and target companies. Guests have no account row, so
+// their memory stays in chat_state only.
+function rememberFact(userId, key, value) {
+  if (!userId || !key) return;
+  try {
+    getDb().prepare(`INSERT INTO agent_memory (user_id, key, value_json, updated_at)
+      VALUES (?,?,?,?) ON CONFLICT(user_id, key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at`)
+      .run(userId, key, JSON.stringify(value === undefined ? null : value), nowIso());
+  } catch { /* memory is advisory; the turn still works without it */ }
+}
+
+function recallFacts(userId) {
+  if (!userId) return {};
+  try {
+    const rows = getDb().prepare('SELECT key, value_json FROM agent_memory WHERE user_id=?').all(userId);
+    const facts = {};
+    for (const row of rows) {
+      try { facts[row.key] = JSON.parse(row.value_json); } catch { facts[row.key] = row.value_json; }
+    }
+    return facts;
+  } catch {
+    return {};
+  }
+}
 
 const QUESTIONS = [
   { key: 'roleTitle', prompt: 'What role are you looking for? (e.g. Customer Support Specialist, Software Engineer)' },
@@ -98,6 +133,20 @@ const TOOLS = [
     function: {
       name: 'prepare_applications',
       description: 'Prepare applications for review. Does NOT submit and does NOT charge credits. The user must approve before anything is sent. Never prepare a job that was already submitted.',
+      parameters: {
+        type: 'object',
+        properties: {
+          count: { type: 'integer', description: 'How many from the start of the list, max 10' },
+          indexes: { type: 'array', items: { type: 'integer' }, description: '1-based positions in the current list' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'submit_applications',
+      description: 'Submit applications the user explicitly asked to submit in this conversation. Only use when the user said to submit (e.g. "submit job 1"). The server enforces the gates: automatic submission must be enabled and the staging test passed, otherwise it prepares drafts instead. Never submit a job that was already submitted.',
       parameters: {
         type: 'object',
         properties: {
@@ -196,7 +245,18 @@ function pushHistory(state, userText, assistantText) {
   state.history = state.history || [];
   state.history.push({ role: 'user', content: String(userText || '').slice(0, 2000) });
   state.history.push({ role: 'assistant', content: String(assistantText || '').slice(0, 4000) });
-  if (state.history.length > 12) state.history = state.history.slice(-12);
+  if (state.history.length > 12) {
+    // Rolling summary: keep the last 6 turns verbatim, compress the older
+    // ones into one line of context so the conversation still remembers
+    // what was asked and answered earlier.
+    const older = state.history.slice(0, state.history.length - 6);
+    const bits = older.filter((m) => m.role === 'user').map((m) => String(m.content).slice(0, 80)).filter(Boolean);
+    if (bits.length) {
+      const line = `Earlier: ${bits.join(' | ')}`.slice(0, 500);
+      state.summary = state.summary ? `${state.summary} ${line}`.slice(-1000) : line;
+    }
+    state.history = state.history.slice(-6);
+  }
 }
 
 function pick(seed, options) {
@@ -345,7 +405,7 @@ const COLUMN = {
   location: 'location', workType: 'work_type',
 };
 
-function fieldAnswered(key, p, state) {
+function fieldAnswered(key, p, state, facts = {}) {
   if (state.answered && state.answered[key]) return true;
   const v = {
     roleTitle: p.role_title, industry: p.industry, experienceYears: p.experience_years,
@@ -353,12 +413,16 @@ function fieldAnswered(key, p, state) {
     mustHaves: JSON.parse(p.must_haves || '[]'), dealbreakers: JSON.parse(p.dealbreakers || '[]'),
   }[key];
   if (key === 'mustHaves' || key === 'dealbreakers') return Array.isArray(v) && v.length > 0;
-  return v !== null && v !== undefined && String(v).trim() !== '';
+  if (v !== null && v !== undefined && String(v).trim() !== '') return true;
+  // Belt and braces: a fact remembered in agent_memory also counts as known.
+  const memoryKey = { roleTitle: 'role_title', location: 'location', workType: 'work_type', salary: 'salary_min' }[key];
+  const remembered = memoryKey ? facts[memoryKey] : null;
+  return remembered !== null && remembered !== undefined && String(remembered).trim() !== '';
 }
 
-function skipAnswered(p, fromStep, state) {
+function skipAnswered(p, fromStep, state, facts = {}) {
   let s = fromStep;
-  while (s < QUESTIONS.length && fieldAnswered(QUESTIONS[s].key, p, state)) s++;
+  while (s < QUESTIONS.length && fieldAnswered(QUESTIONS[s].key, p, state, facts)) s++;
   return s;
 }
 
@@ -382,6 +446,15 @@ function applySlots(profileId, state, slots) {
   sets.push('chat_state=?', 'updated_at=?');
   args.push(JSON.stringify(state), nowIso());
   d.prepare(`UPDATE profiles SET ${sets.join(', ')} WHERE id=?`).run(...args, profileId);
+  // Mirror the durable facts into agent_memory so a later session still
+  // knows them even if the profile row is ever rebuilt.
+  const profile = d.prepare('SELECT user_id FROM profiles WHERE id=?').get(profileId);
+  if (profile && profile.user_id) {
+    if (slots.roleTitle) rememberFact(profile.user_id, 'role_title', slots.roleTitle);
+    if (slots.location) rememberFact(profile.user_id, 'location', slots.location);
+    if (slots.workType && slots.workType !== 'any') rememberFact(profile.user_id, 'work_type', slots.workType);
+    if (slots.salaryMin != null) rememberFact(profile.user_id, 'salary_min', slots.salaryMin);
+  }
   return reloadProfile(profileId);
 }
 
@@ -448,7 +521,7 @@ async function runSearch(ctx, slots) {
   let found = [];
   try {
     const scanLocation = location && !/^remote$/i.test(location) ? location : (workType === 'remote' ? 'Remote' : '');
-    found = await scanJobs({
+    found = await scanJobsImpl({
       query, location: scanLocation, workType: workType || 'any', limit: 25, relaxWorkType: true,
     }, profileForScoring(fresh));
   } catch (err) {
@@ -461,7 +534,7 @@ async function runSearch(ctx, slots) {
   let selected = selectWithRelaxation(found, { query, salaryMin, workType });
   if (selected.jobs.length < 4 && workType === 'remote') {
     try {
-      const wider = await scanJobs({
+      const wider = await scanJobsImpl({
         query, location: '', workType: 'any', limit: 25, relaxWorkType: true,
       }, profileForScoring(fresh));
       const merged = dedupeLoose([...found, ...wider]);
@@ -481,6 +554,9 @@ async function runSearch(ctx, slots) {
   thread.salaryMin = salaryMin;
   thread.includeHybrid = selected.includeHybrid;
   thread.allIds = found.map((j) => j.id);
+  if (ctx.userId) {
+    rememberFact(ctx.userId, 'last_search', { query, location, workType, salaryMin, at: nowIso() });
+  }
   const view = viewJobs(thread);
   thread.resultIds = view.map((j) => j.id);
   thread.page = 0;
@@ -682,6 +758,102 @@ async function runPrepare(ctx, slots) {
   };
 }
 
+async function runSubmit(ctx, slots) {
+  const thread = threadOf(ctx.state);
+  const jobs = viewJobs(thread);
+  if (!ctx.userId) {
+    return {
+      reply: 'Sign in to submit applications. I won’t send anything until you approve, and I never apply to the same job twice.',
+      intent: 'submit_applications', done: false, jobs: [], jobsPage: null,
+    };
+  }
+  if (!jobs.length) {
+    return {
+      reply: 'There aren’t any jobs in this chat to submit yet. Search first, then say “submit job 1”.',
+      intent: 'submit_applications', done: true, jobs: [], jobsPage: null,
+    };
+  }
+  let picked;
+  if (Array.isArray(slots.indexes) && slots.indexes.length) {
+    picked = slots.indexes.map((i) => jobs[Number(i) - 1]).filter(Boolean).slice(0, 10);
+  } else {
+    const n = Math.min(10, Math.max(1, Number(slots.count) || 1));
+    picked = jobs.slice(0, n);
+  }
+  if (!picked.length) {
+    return {
+      reply: `That job number isn’t in this list. Ask for a job from 1 to ${jobs.length}, for example “submit job 1”.`,
+      intent: 'submit_applications', done: true, jobs: [], jobsPage: null,
+    };
+  }
+  // Gates: the user said to submit in this conversation, and automatic
+  // submission must be explicitly enabled AND the controlled staging test
+  // must have passed. Otherwise prepare drafts and say so plainly.
+  if (!autoSubmitEnabled() || !stagingVerified()) {
+    const prepared = await runPrepare(ctx, slots);
+    const gate = !autoSubmitEnabled()
+      ? 'Automatic submission is off, so I prepared drafts instead of sending anything.'
+      : 'Automatic submission is held until the controlled staging test passes, so I prepared drafts instead of sending anything.';
+    return { ...prepared, intent: 'submit_applications', reply: `${gate} ${prepared.reply}` };
+  }
+  if (picked.length > 3) {
+    // Bulk path: prepare in a run, approve it as soon as it is ready, and
+    // hand the run id back so the chat can show live per-job progress.
+    // (Lazy require: bulkApply loads this module at startup.)
+    const { startBulkRun, approveBulkRun, getRun } = require('./bulkApply');
+    const { run } = startBulkRun(ctx.userId, picked.map((j) => j.id));
+    const deadline = Date.now() + 90000;
+    let current = getRun(ctx.userId, run.id);
+    while (current && current.run.phase !== 'awaiting_approval' && current.run.status !== 'done' && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 500));
+      current = getRun(ctx.userId, run.id);
+    }
+    if (current && current.run.phase === 'awaiting_approval') {
+      await approveBulkRun(ctx.userId, run.id, { reviewFirst: false, background: true });
+    }
+    const names = picked.map((j) => `${j.title} at ${j.company}`).join('; ');
+    return {
+      reply: `Submitting ${picked.length} applications: ${names}. Watch the progress here — each one uses 5 credits only once the employer confirms it, and I never apply to the same job twice.`,
+      intent: 'submit_applications', done: true, jobs: picked, jobsPage: null,
+      bulkRunId: run.id,
+      tool: { submitted: false, bulkRunId: run.id, creditsCharged: 0 },
+    };
+  }
+  const lines = [];
+  let submitted = 0;
+  let charged = 0;
+  for (const job of picked) {
+    const existing = getApplication(ctx.userId, job.id);
+    if (existing && existing.status === 'submitted') {
+      lines.push(`• ${job.title} at ${job.company}: already submitted — no charge, no second application.`);
+      continue;
+    }
+    try {
+      await submitApplication(ctx.userId, job.id);
+      const after = getApplication(ctx.userId, job.id);
+      if (after && after.status === 'submitted') {
+        submitted += 1;
+        charged += after.creditsCharged || 0;
+        lines.push(`• ${job.title} at ${job.company}: submitted ✓ (${after.creditsCharged || 5} credits).`);
+      } else if (after && after.status === 'needs_verification') {
+        lines.push(`• ${job.title} at ${job.company}: the form may have been submitted, but the employer did not show a confirmation. Check your email or the employer portal before doing anything else — do not submit again. No credits were charged.`);
+      } else if (after && ['needs_live', 'needs_captcha'].includes(after.status)) {
+        lines.push(`• ${job.title} at ${job.company}: needs you in the live browser — open Job History to finish it. Nothing was submitted and no credits were charged.`);
+      } else {
+        lines.push(`• ${job.title} at ${job.company}: not submitted — ${after?.failureReason || 'the employer form needs your input'}. No credits were charged.`);
+      }
+    } catch (err) {
+      const already = /already applied/i.test(err.message || '');
+      lines.push(`• ${job.title} at ${job.company}: ${already ? 'already submitted — no charge, no second application.' : (err.message || 'could not submit')}`);
+    }
+  }
+  return {
+    reply: lines.join('\n'),
+    intent: 'submit_applications', done: true, jobs: picked, jobsPage: null,
+    tool: { submitted, creditsCharged: charged },
+  };
+}
+
 function runStatus(ctx) {
   if (!ctx.userId) {
     return {
@@ -787,6 +959,23 @@ function thanksReply() {
   ]);
 }
 
+function smalltalkReply(message, userId, profile) {
+  const t = String(message || '').toLowerCase();
+  const name = userName(userId);
+  const who = name ? ` ${name}` : '';
+  if (/how are you/.test(t)) {
+    return `Doing well${who} — ready when you are. I can search jobs, tailor your resume, or apply for you once you approve. What role should I look for?`;
+  }
+  if (/who are you|what are you/.test(t)) {
+    return 'I’m the Jobfinda AI agent — I search job boards, tailor your resume, and apply while you watch. Tell me a role and I’ll get started.';
+  }
+  if (/what can you do|what do you do|how (?:do you|does this) work/.test(t)) {
+    const role = profile && profile.role_title ? ` Right now I have you down for ${profile.role_title}.` : '';
+    return `I search job boards for roles you describe, list the matches here, tailor your resume for a job, and — once you approve — submit the application on the company site. Each submission uses 5 credits, and I never apply to the same job twice.${role} Try “find remote cybersecurity jobs”.`;
+  }
+  return `Happy to chat${who}. I’m at my best finding and applying for jobs — tell me a role and I’ll list what’s out there.`;
+}
+
 function resumeReply(userId, guestId) {
   const row = resumeRow(userId, guestId);
   if (!row) return 'I don’t have a resume on file yet. Drop a PDF or Word file in the upload box and I’ll use it when you tailor or apply.';
@@ -797,10 +986,12 @@ function handleIntent(ctx, interpreted) {
   const { intent, slots = {}, vagueRole } = interpreted;
   if (intent === 'greeting') return { reply: greetingReply(ctx.userId), intent, done: false };
   if (intent === 'thanks') return { reply: thanksReply(), intent, done: false };
+  if (intent === 'smalltalk') return { reply: smalltalkReply(ctx.message, ctx.userId, ctx.profile), intent, done: false };
   if (intent === 'show_results') return runShow(ctx, slots);
   if (intent === 'job_details') return runDetails(ctx, slots);
   if (intent === 'refine') return runRefine(ctx, slots);
   if (intent === 'prepare_applications') return runPrepare(ctx, slots);
+  if (intent === 'submit_applications') return runSubmit(ctx, slots);
   if (intent === 'apply_all') {
     return {
       reply: 'To bulk-apply, pick up to 10 jobs from your matches and confirm. I prepare each application and wait for your approval before anything is submitted. I will never apply to the same job twice, and each submission uses 5 credits.',
@@ -818,6 +1009,16 @@ function handleIntent(ctx, interpreted) {
   if (intent === 'career') return { reply: careerReply(ctx.message, ctx.profile), intent, done: false };
   if (intent === 'search') return runSearch(ctx, slots);
   if (vagueRole || intent === 'clarify') {
+    // "Find me jobs" with nothing new: use the role already remembered
+    // instead of asking for the title again.
+    const rememberedRole = ctx.profile?.role_title || ctx.facts?.role_title;
+    if (vagueRole && rememberedRole) {
+      return runSearch(ctx, {
+        roleTitle: rememberedRole,
+        workType: ctx.profile?.work_type || ctx.facts?.work_type || undefined,
+        location: ctx.profile?.location || ctx.facts?.location || undefined,
+      });
+    }
     return {
       reply: vagueRole
         ? 'Which job title should I look for? For example: Cybersecurity Analyst, Registered Nurse, or Data Analyst.'
@@ -830,7 +1031,8 @@ function handleIntent(ctx, interpreted) {
 
 function answerIntake(ctx) {
   const { profile, state, message } = ctx;
-  let step = skipAnswered(profile, state.step || 0, state);
+  const facts = ctx.facts || {};
+  let step = skipAnswered(profile, state.step || 0, state, facts);
   state.step = step;
   if (step >= QUESTIONS.length) {
     return { reply: clarifyReply(message), intent: 'clarify', done: true };
@@ -880,7 +1082,7 @@ function answerIntake(ctx) {
     state.answered.location = true;
     updated = reloadProfile(profile.id);
   }
-  state.step = skipAnswered(updated, step + (state.answered[q.key] ? 1 : 0), state);
+  state.step = skipAnswered(updated, step + (state.answered[q.key] ? 1 : 0), state, facts);
   ctx.profile = updated;
   if (state.step >= QUESTIONS.length) {
     const query = updated.role_title || queryFromIndustry(updated.industry) || '';
@@ -919,22 +1121,27 @@ function compactJob(job) {
   };
 }
 
-function systemPrompt(profile, resume, thread) {
+function systemPrompt(profile, resume, thread, state, facts) {
   const last = jobsByIds(thread.resultIds).slice(0, 8).map((job, i) => ({
     index: i + 1 + (thread.page || 0) * PAGE_SIZE,
     title: job.title, company: job.company, location: job.location, source: job.source,
   }));
+  const remembered = facts || {};
+  const lastSearch = remembered.last_search;
   return [
     'You are the Jobfinda AI job-search assistant for people looking in the United States.',
-    'Use the tools to search, list results, explain one job, tailor a resume, prepare applications, or check status.',
+    'Respond naturally, like chatting with a human — warm, direct, and job-focused. Small talk is fine; steer back to the job search when you can help.',
+    'Use the tools to search, list results, explain one job, tailor a resume, prepare applications, submit applications the user explicitly asked for, or check status.',
     'When a tool returns jobs, the screen already shows job cards. Reply with one short sentence, for example "Found 3 remote IT security roles at $70k+." You may add which card numbers fit best. Do not repeat titles, companies, locations, salaries, or a numbered list. Do not add a menu of options. Quick-action chips cover next steps. Do not invent job listings.',
     'Do not mention credits, prices, or packs unless the user asked about cost or credits. Use real newlines. Every ** must have a closing **.',
-    'Never submit an application. prepare_applications only builds an application for the user to approve. Never apply twice.',
+    'Submit only when the user explicitly says to submit in this conversation. submit_applications reports what actually happened — a job the server could not send stays unsubmitted and must be reported that way, never as sent. Never submit the same job twice.',
     'Greenhouse, Lever, and Ashby jobs may be auto-submitted after approval when the server allows it. Workday always needs the user to click. Never invent answers to work authorization, sponsorship, eligibility, or prior-employment questions — ask the user.',
     'If the user is following up (“show them”, “the first one”, “only remote”, “job 3”), use the last results instead of starting a new keyword search. A bare number is never a search query.',
     'Search with related titles when the exact title is thin (cybersecurity includes security analyst, information security, SOC analyst, security engineer, GRC, IAM, cloud security, and penetration tester; IT includes system administrator, network admin, IT support, and help desk). Keep postings that do not list a salary, and say so. Do not drop a search to 0 if a wider pass still has matches.',
     `Profile: ${JSON.stringify(publicProfile(profile))}`,
     resume ? `Resume on file: ${resume.name}. Excerpt: ${resume.excerpt}` : 'No resume on file.',
+    state && state.summary ? `Conversation so far: ${state.summary}` : '',
+    lastSearch ? `Remembered: last search was ${lastSearch.query}${lastSearch.location ? ` in ${lastSearch.location}` : ''}.` : '',
     `Last search: ${thread.query ? describeSearch(thread) : 'none'}. Results in view: ${(thread.resultIds || []).length}.`,
     last.length ? `First results: ${JSON.stringify(last)}` : '',
   ].filter(Boolean).join('\n');
@@ -968,6 +1175,15 @@ function slotsFromTool(name, args) {
       },
     };
   }
+  if (name === 'submit_applications') {
+    return {
+      intent: 'submit_applications',
+      slots: {
+        count: a.count != null ? Number(a.count) : undefined,
+        indexes: Array.isArray(a.indexes) ? a.indexes.map(Number) : undefined,
+      },
+    };
+  }
   if (name === 'application_status') return { intent: 'applications', slots: {} };
   return null;
 }
@@ -976,7 +1192,7 @@ async function runLlmTurn(ctx) {
   const thread = threadOf(ctx.state);
   const resume = resumeSummary(ctx.userId, ctx.guestId);
   const messages = [
-    { role: 'system', content: systemPrompt(ctx.profile, resume, thread) },
+    { role: 'system', content: systemPrompt(ctx.profile, resume, thread, ctx.state, ctx.facts) },
     ...(ctx.state.history || []).slice(-10).map((m) => ({ role: m.role, content: m.content })),
     { role: 'user', content: ctx.message },
   ];
@@ -1046,7 +1262,8 @@ async function chatTurn({ userId = null, guestId = null, message }) {
   let profile = getProfileFor(userId, guestId);
   const state = JSON.parse(profile.chat_state || '{}');
   threadOf(state);
-  const ctx = { userId, guestId, message, profile, state };
+  const facts = recallFacts(userId);
+  const ctx = { userId, guestId, message, profile, state, facts };
   const text = String(message || '').trim();
   if (/^(?:how are my applications doing|(?:my )?applications?(?: status| history)?|status)\??$/i.test(text)) {
     const result = runStatus(ctx);
@@ -1100,6 +1317,7 @@ async function chatTurn({ userId = null, guestId = null, message }) {
     intent: result.intent || 'chat',
     jobs: result.jobs || [],
     jobsPage: result.jobsPage || null,
+    bulkRunId: result.bulkRunId || null,
     profile: publicProfile(fresh),
   };
 }
@@ -1110,11 +1328,17 @@ function startChat({ userId = null, guestId = null }) {
   const step = state.step || 0;
   const pending = pendingQuestions(state)[0];
   const job = pending?.jobId ? getDb().prepare('SELECT title,company FROM jobs WHERE id=?').get(pending.jobId) : null;
+  const facts = recallFacts(userId);
+  const lastSearch = facts.last_search;
+  const remembered = profile.role_title || facts.role_title || (lastSearch && lastSearch.query);
+  const greeting = step >= QUESTIONS.length
+    ? (remembered
+      ? `Welcome back — last time you were looking for ${remembered}${lastSearch?.location ? ` in ${lastSearch.location}` : ''}. I can check for new ones, or tell me a different role.`
+      : 'Welcome back — your profile is complete. Ask me to search for jobs, or tell me a new role to look for.')
+    : `Hi, I'm your Jobfinda AI agent.${remembered ? ` I have you down for ${remembered} so far.` : ''} I'll ask a few quick questions so I can find the right jobs for you.\n\n${QUESTIONS[step].prompt}`;
   return {
     pending: pending ? (job ? job.title + ' at ' + job.company + ' — ' : '') + pending.label + ' Reply Yes or No, or type “Answer: …”.' : null,
-    reply: step >= QUESTIONS.length
-      ? 'Welcome back — your profile is complete. Ask me to search for jobs, or tell me a new role to look for.'
-      : `Hi, I'm your Jobfinda AI agent. I'll ask a few quick questions so I can find the right jobs for you.\n\n${QUESTIONS[step].prompt}`,
+    reply: greeting,
     done: step >= QUESTIONS.length, profile: publicProfile(profile),
   };
 }
@@ -1136,5 +1360,5 @@ function extractSlots(message) {
 module.exports = {
   QUESTIONS, chatTurn, startChat, getProfileFor, publicProfile, profileForScoring,
   isVagueRole, interpretLocally, extractSlots, extractSearch, PAGE_SIZE,
-  setPendingAts, clearPendingAts,
+  setPendingAts, clearPendingAts, rememberFact, recallFacts, setScanJobsForTests,
 };

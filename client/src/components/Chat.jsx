@@ -24,6 +24,43 @@ const PROMPTS = [
 
 const ACCEPTED = '.pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
+/** Live per-job progress for a bulk submit started from chat. Polls the run
+ * until it is done, then links to Job History. */
+function BulkRunCard({ runId }) {
+  const [run, setRun] = useState(null);
+  const [items, setItems] = useState([]);
+  useEffect(() => {
+    let stopped = false;
+    let timer = null;
+    const tick = async () => {
+      try {
+        const data = await api.getBulkRun(runId);
+        if (stopped) return;
+        setRun(data.run);
+        setItems(data.items || []);
+        if (data.run.status === 'done') return;
+      } catch { /* keep polling; a transient failure must not kill the view */ }
+      if (!stopped) timer = setTimeout(tick, 2000);
+    };
+    tick();
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [runId]);
+  if (!run) return <p className="small">Starting the run…</p>;
+  const submitted = items.filter((i) => i.status === 'submitted').length;
+  return (
+    <div className="chat-run-card" style={{ width: '100%', border: '1px solid var(--hatch-widget-border, #dbe4f0)', borderRadius: 12, padding: 12 }}>
+      <strong>Applying — {run.done || 0}/{run.total || items.length} done{run.status === 'done' ? ` · ${submitted} submitted · ${run.creditsCharged || 0} credits used` : ''}</strong>
+      {items.map((item) => (
+        <div key={item.id} className="small" style={{ marginTop: 4 }}>
+          {item.job?.title || item.jobId} — {item.status === 'submitted' ? 'Submitted ✓' : item.step || item.status}
+          {item.reason ? `: ${item.reason}` : ''}
+        </div>
+      ))}
+      {run.status === 'done' && <a className="btn btn-outline btn-sm" style={{ marginTop: 8 }} href="/dashboard/history">Open Job History</a>}
+    </div>
+  );
+}
+
 function money(n) {
   return `$${Number(n).toLocaleString('en-US')}`;
 }
@@ -57,7 +94,7 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
   // (first name + credit balance); guests get the generic greeting.
   const firstName = (user?.name || '').trim().split(/\s+/)[0];
   const greeting = firstName
-    ? `Welcome back, ${firstName} — continuing where you left off. You have ${Number(user?.credits ?? 0).toLocaleString()} credits in your account. Scanning and tailoring are included; each confirmed submission costs 5 credits. Tell me what job you're looking for, or tap “Prepare application” on any posting, select up to 10 jobs, or say “apply all jobs” — I’ll ask for missing answers and verification. Choose Review First, Smart Apply or Auto Apply under Automation.`
+    ? `Welcome back, ${firstName} — continuing where you left off. You have ${Number(user?.credits ?? 0).toLocaleString()} credits in your account. Scanning and tailoring are included; each confirmed submission costs 5 credits. Tell me what job you're looking for, or tap “Prepare application” on any posting, select up to 10 jobs, or say “apply all jobs” — I’ll ask for missing answers and verification. Choose “Prepare drafts for my review”, Smart Apply or “Submit automatically for me” under Automation.`
     : `Hi! I'm Jobfinda AI. Tell me what job you're looking for and I'll scout the boards and apply for you — while you watch.`;
   const [messages, setMessages] = useState([
     { from: 'agent', text: greeting },
@@ -129,10 +166,25 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
         if (typeof data.profile.step === 'number') setPromptIndex(Math.min(data.profile.step, PROMPTS.length));
       }
       const jobs = Array.isArray(data.jobs) ? data.jobs : [];
-      push('agent', data.reply || data.message || 'Got it.', jobs.length ? { jobs, prepared: data.intent === 'prepare_applications', summary: ['prepare_applications', 'job_details'].includes(data.intent), jobsPage: data.jobsPage || null } : null);
+      push('agent', data.reply || data.message || 'Got it.', jobs.length || data.bulkRunId ? { jobs, bulkRunId: data.bulkRunId || null, prepared: data.intent === 'prepare_applications', summary: ['prepare_applications', 'job_details'].includes(data.intent), jobsPage: data.jobsPage || null } : null);
       if (data.intent === 'upload_resume' || /drop your resume|upload your resume/i.test(data.reply || '')) setShowUpload(true);
     } catch {
       push('agent', 'I could not reach the agent just now. Try that again in a moment.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const refreshJobs = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const data = await api.refreshJobs();
+      push('agent', data.newJobs > 0
+        ? `I checked your saved searches and found ${data.newJobs} new job${data.newJobs === 1 ? '' : 's'} — they're in Jobs now.`
+        : 'I checked your saved searches — nothing new since the last check. I look again every day.');
+    } catch {
+      push('agent', 'I could not check for new jobs just now. Try again in a moment.');
     } finally {
       setBusy(false);
     }
@@ -164,6 +216,7 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
   const chips = [
     { label: 'Upload my resume', icon: <UploadIcon />, action: () => setShowUpload(true) },
     { label: cleanRole ? `Find me fresh ${cleanRole} jobs` : 'Find me fresh jobs', icon: <SearchIcon />, action: () => sendText(cleanRole ? `Find me fresh ${cleanRole} jobs` : 'Find me fresh jobs') },
+    ...(user ? [{ label: 'Check for new jobs', icon: <SearchIcon />, action: refreshJobs }] : []),
     { label: cleanRole ? `Tailor my resume for ${cleanRole}` : 'Tailor my resume', icon: <SparkleIcon />, action: () => sendText(cleanRole ? `Tailor my resume for ${cleanRole}` : 'Tailor my resume') },
     { label: 'Apply all jobs', icon: <PlayIcon />, action: () => sendText('apply all jobs') },
     { label: 'How are my applications doing?', icon: <HistoryIcon />, action: () => sendText('How are my applications doing?') },
@@ -211,6 +264,7 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
                   m.at ? <span className="msg-label msg-label-user"><span className="msg-time">{new Date(m.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span></span> : null
                 )}
                 <div className={`msg msg-${m.from}`}>{m.from === 'agent' ? <MarkdownMessage text={m.text} /> : m.text}</div>
+                {m.bulkRunId && <BulkRunCard runId={m.bulkRunId} />}
                 {m.jobs && m.jobs.length > 0 && (
                   <div className="chat-jobs" style={{
                     width: '100%', maxWidth: '100%', display: 'grid', gap: 12,

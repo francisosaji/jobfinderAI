@@ -19,7 +19,7 @@ const rateLimit = require('express-rate-limit');
 const path = require('path');
 const fs = require('fs');
 
-const { initDb } = require('./db');
+const { initDb, getDb } = require('./db');
 const { errorHandler } = require('./middleware');
 const routes = require('./routes');
 const stripeMod = require('./stripe');
@@ -123,6 +123,14 @@ if (require.main === module) {
   setInterval(() => {
     runDueAutomations().catch((err) => console.error('automation checker failed:', err));
   }, 60 * 1000).unref();
+  // Every 5 minutes: drop expired submission claims (a crashed sender must
+  // never block a user) and run the resume-driven daily job refresh.
+  const { clearExpiredClaims } = require('./apply');
+  const { runDailyJobRefresh } = require('./resumeSearch');
+  setInterval(() => {
+    try { clearExpiredClaims(getDb()); } catch (err) { console.error('claim sweep failed:', err); }
+    runDailyJobRefresh().catch((err) => console.error('daily job refresh failed:', err));
+  }, 5 * 60 * 1000).unref();
 }
 
 module.exports = app;

@@ -7,7 +7,7 @@
  */
 const { getDb } = require('../db');
 const { answersMap } = require('./answers');
-const { loadQuestions } = require('./forms');
+const { loadQuestions } = require('./adapters');
 const { mapFields } = require('./mapFields');
 const { tailorResumeText } = require('../resume');
 const browser = require('./browser');
@@ -35,6 +35,21 @@ let browserSubmitter = null;
 
 function autoSubmitEnabled() {
   return String(process.env.ATS_AUTOSUBMIT || '').toLowerCase() === 'true';
+}
+
+/**
+ * The controlled staging test (docs/staging-auto-apply-test.md) must pass
+ * before automatic submissions are allowed for real users. The operator
+ * sets ATS_STAGING_VERIFIED=true only after that test passes on staging.
+ * Until then, auto/smart schedules are refused with a clear message.
+ */
+function stagingVerified() {
+  return String(process.env.ATS_STAGING_VERIFIED || '').toLowerCase() === 'true';
+}
+
+/** Chromium launch check, cached for ATS_SELFCHECK_TTL_MS (default 5 min). */
+async function autosubmitReady() {
+  return browser.checkBrowserReady();
 }
 
 function setBrowserSubmitter(fn) {
@@ -113,24 +128,27 @@ function publicAnswers(mapped) {
   return fields;
 }
 
-function questionDiagnostics(questions, reason, stage) {
-  return makeAtsDiagnostics({
+function questionDiagnostics(questions, reason, stage, source) {
+  const d = makeAtsDiagnostics({
     stage: stage || 'questions',
     reason,
     counts: { questions: (questions || []).length },
   });
+  if (source) d.source = source;
+  return d;
 }
 
-async function questionsFor(ats, packet, meta) {
-  if (packet && packet.atsFormReadable && Array.isArray(packet.atsQuestions)) {
+async function questionsFor(ats, packet, meta, options = {}) {
+  const forceFresh = !!options.forceFreshQuestions;
+  if (!forceFresh && packet && packet.atsFormReadable && Array.isArray(packet.atsQuestions)) {
     const questions = packet.atsQuestions;
     logAts('log', { ...meta, stage: 'questions', result: 'cached', counts: { questions: questions.length } });
-    return { questions, unreadable: false, diagnostics: questionDiagnostics(questions, 'cached') };
+    return { questions, unreadable: false, diagnostics: questionDiagnostics(questions, 'cached', undefined, 'cached') };
   }
   if (ats.presetQuestions) {
     const questions = ats.presetQuestions;
     logAts('log', { ...meta, stage: 'questions', result: 'preset', counts: { questions: questions.length } });
-    return { questions, unreadable: false, diagnostics: questionDiagnostics(questions, 'preset') };
+    return { questions, unreadable: false, diagnostics: questionDiagnostics(questions, 'preset', undefined, 'preset') };
   }
   const loaded = await loadQuestions(ats);
   if (!loaded.unreadable && loaded.questions && loaded.questions.length) {
@@ -138,8 +156,16 @@ async function questionsFor(ats, packet, meta) {
     return {
       questions: loaded.questions,
       unreadable: false,
-      diagnostics: questionDiagnostics(loaded.questions, 'html'),
+      diagnostics: questionDiagnostics(loaded.questions, 'html', undefined, loaded.source || 'adapter'),
     };
+  }
+  // A live session restart must not trust a stale packet: the form may have
+  // changed since the packet was prepared. If the fresh load failed, fall
+  // back to the cached questions only as a last resort, flagged as stale.
+  if (forceFresh && packet && packet.atsFormReadable && Array.isArray(packet.atsQuestions)) {
+    const questions = packet.atsQuestions;
+    logAts('error', { ...meta, stage: 'questions', result: 'cached_stale', counts: { questions: questions.length } });
+    return { questions, unreadable: false, diagnostics: questionDiagnostics(questions, 'cached_stale', undefined, 'cached_stale') };
   }
   const canReadInBrowser = loaded.unreadable && ats.canAutoSubmit && autoSubmitEnabled() && !browserSubmitter;
   if (canReadInBrowser) {
@@ -155,7 +181,7 @@ async function questionsFor(ats, packet, meta) {
     }
     const questions = (discovered && Array.isArray(discovered.questions) && discovered.questions)
       || (Array.isArray(discovered) ? discovered : []);
-    const diagnostics = (discovered && discovered.diagnostics) || questionDiagnostics(questions, questions.length ? 'questions_found' : 'no_questions');
+    const diagnostics = { ...((discovered && discovered.diagnostics) || questionDiagnostics(questions, questions.length ? 'questions_found' : 'no_questions')), source: 'live_dom' };
     const captcha = !!(discovered && discovered.captcha) || (diagnostics && diagnostics.reason === 'captcha');
     if (questions.length) {
       return {
@@ -202,6 +228,7 @@ function decideAtsOutcome({ atsType, enabled, browserResult, unknownRequired }) 
     const first = unknownRequired[0];
     return {
       action: 'ask',
+      reason_code: 'unmapped_required',
       questions: unknownRequired,
       reason: first.prompt || `I need your answer to “${first.label}”. I won’t guess on eligibility questions.`,
     };
@@ -215,7 +242,18 @@ function decideAtsOutcome({ atsType, enabled, browserResult, unknownRequired }) 
   }
   if (browserResult && browserResult.live) {
     const kind = browserResult.liveKind || 'review';
-    return { action: 'needs_live', liveKind: kind, reason: liveHoldReason(kind) };
+    return { action: 'needs_live', reason_code: 'live_' + kind, liveKind: kind, reason: liveHoldReason(kind) };
+  }
+  // The click may have happened but no receipt was seen. This is NOT a
+  // submission and must never be retried automatically: the employer may
+  // already have the application. The user checks with the employer and
+  // confirms via POST /applications/:id/verify.
+  if (browserResult && browserResult.mayHaveSubmitted) {
+    return {
+      action: 'needs_verification',
+      reason_code: 'not_confirmed',
+      reason: 'The form may have been submitted, but the employer did not show a confirmation. Check your email or the employer portal before doing anything else — do not submit again. No credits were charged.',
+    };
   }
   if (!browserResult || browserResult.browserUnavailable) {
     return needsClick('Ready — needs your click. The application browser is not available on the server, so nothing was submitted and no credits were charged.');
@@ -231,8 +269,10 @@ function decideAtsOutcome({ atsType, enabled, browserResult, unknownRequired }) 
   }
   return {
     action: 'submitted',
+    reason_code: 'confirmed',
     confirmation: {
       text: browserResult.confirmationText || 'Application submitted',
+      confirmationNumber: browserResult.confirmationNumber || null,
       screenshotPath: browserResult.screenshotPath || null,
     },
   };
@@ -242,13 +282,13 @@ function logMeta(applicationId, ats) {
   return { applicationId: applicationId || null, atsType: ats && ats.atsType };
 }
 
-async function planApplication(userId, job, packet, meta) {
+async function planApplication(userId, job, packet, meta, options = {}) {
   const ats = readAts(job);
   if (!ats) return null;
   const applicationId = (meta && meta.applicationId) || null;
-  const trace = logMeta(applicationId, ats);
+  const trace = { ...logMeta(applicationId, ats), userId };
   const built = applicantContext(userId, job, packet);
-  const loaded = await questionsFor(ats, packet, trace);
+  const loaded = await questionsFor(ats, packet, trace, options);
   const mapped = mapFields(loaded.questions, built.ctx);
   const fields = publicAnswers(mapped);
   const questionCount = (loaded.questions || []).length;
@@ -348,7 +388,10 @@ async function resolveAtsSubmission({ userId, user, job, existing, applicationId
     try { packet = JSON.parse(existing.packet_json); } catch { packet = null; }
   }
   const appId = applicationId || (existing && existing.id) || null;
-  const plan = await planApplication(userId, job, packet, { applicationId: appId });
+  // A review-first (live) submission re-reads the form from the employer
+  // instead of trusting the packet's cached question list, so a live
+  // session never starts from stale questions.
+  const plan = await planApplication(userId, job, packet, { applicationId: appId }, { forceFreshQuestions: !!reviewFirst });
   if (!plan) return null;
   const manualQuestions = reviewFirst && plan.outcome.action === 'ask' && plan.ats.canAutoSubmit && autoSubmitEnabled();
   if (!manualQuestions && plan.outcome.action !== 'ready_to_submit') {
@@ -368,7 +411,15 @@ async function resolveAtsSubmission({ userId, user, job, existing, applicationId
       reviewFirst,
       applyUrl: plan.ats.applyUrl,
       answers: await Promise.all(plan.mapped.answers.map(async answer => {
-        if (!answer.filePath || !plan.packet.resumeTailored?.trim()) return answer;
+        if (!answer.filePath) return answer;
+        // Prefer the applicant's original resume file (keeps formatting).
+        // The regenerated PDF is only a fallback when the original is
+        // missing or is a legacy .doc the employer form cannot take.
+        if (typeof answer.filePath === 'string') {
+          const ext = String(answer.filePath).toLowerCase();
+          if ((ext.endsWith('.pdf') || ext.endsWith('.docx')) && require('fs').existsSync(answer.filePath)) return answer;
+        }
+        if (!plan.packet.resumeTailored?.trim()) return answer;
         const buffer = await require('../resume').resumeToPdfBuffer(plan.packet.resumeTailored, user.name);
         return { ...answer, filePath: { name: 'Resume.pdf', mimeType: 'application/pdf', buffer } };
       })),
@@ -419,7 +470,7 @@ async function resolveAtsSubmission({ userId, user, job, existing, applicationId
 }
 
 module.exports = {
-  autoSubmitEnabled, setBrowserSubmitter, readAts, isAtsJob, decideAtsOutcome,
+  autoSubmitEnabled, autosubmitReady, stagingVerified, setBrowserSubmitter, readAts, isAtsJob, decideAtsOutcome,
   attachAtsToPacket, resolveAtsSubmission, planApplication,
   makeAtsDiagnostics, diagnosticsFromBrowserResult,
 };

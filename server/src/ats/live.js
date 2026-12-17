@@ -87,6 +87,42 @@ function metaOf(session) {
   return { applicationId: session.applicationId, atsType: session.atsType };
 }
 
+// Best-effort durable record of a live session, so the applicant can see
+// what happened to it after a restart or a lost connection. Never throws.
+function recordLiveSession(session) {
+  try {
+    const { getDb } = require('../db');
+    getDb().prepare(`INSERT INTO live_sessions (application_id, user_id, job_id, ats_type, kind, status, apply_url, last_activity_at)
+      VALUES (?,?,?,?,?,?,?,CURRENT_TIMESTAMP)
+      ON CONFLICT(application_id) DO UPDATE SET user_id=excluded.user_id, job_id=excluded.job_id,
+        ats_type=excluded.ats_type, kind=excluded.kind, status=excluded.status, apply_url=excluded.apply_url,
+        last_activity_at=CURRENT_TIMESTAMP`).run(
+      session.applicationId, session.userId, session.jobId, session.atsType, session.kind, 'open', session.applyUrl || null);
+  } catch (err) {
+    // Live metadata is advisory; the session still works without it — but
+    // a failed write is worth a log line, not silence.
+    logAts('error', { applicationId: session.applicationId, atsType: session.atsType, stage: 'live_session', result: 'record_failed', error: err });
+  }
+}
+
+function updateLiveSessionRecord(session, status, notice) {
+  try {
+    const { getDb } = require('../db');
+    getDb().prepare(`UPDATE live_sessions SET status=?, notice=?, ended_at=CASE WHEN ? IN ('confirmed','handoff') THEN CURRENT_TIMESTAMP ELSE ended_at END,
+      last_activity_at=CURRENT_TIMESTAMP WHERE application_id=?`).run(status, notice || null, status, session.applicationId);
+  } catch { /* advisory only */ }
+}
+
+function liveSessionRecord(userId, applicationId) {
+  try {
+    const { getDb } = require('../db');
+    const row = getDb().prepare('SELECT * FROM live_sessions WHERE application_id=? AND user_id=?').get(applicationId, userId);
+    return row || null;
+  } catch {
+    return null;
+  }
+}
+
 function tryAdopt(opts) {
   const options = opts || {};
   if (!options.page || !options.applicationId || !options.userId) return null;
@@ -113,6 +149,7 @@ function tryAdopt(opts) {
     jobId: options.jobId || null,
     atsType: options.atsType || null,
     kind: options.kind || 'review',
+    applyUrl: options.applyUrl || null,
     page: options.page,
     inputFrame: options.inputFrame || null,
     checkOnly: options.checkOnly,
@@ -136,6 +173,7 @@ function tryAdopt(opts) {
     finishPromise: null,
   };
   sessions.set(session.applicationId, session);
+  recordLiveSession(session);
   logAts('log', { ...metaOf(session), stage: 'live_session', result: 'started', reason: session.kind });
   enqueueSession(session, async () => {
     try {
@@ -185,6 +223,7 @@ function closeWith(session, result) {
     }
     session.status = 'closed';
     session.settled = finalResult;
+    updateLiveSessionRecord(session, finalResult.confirmed ? 'confirmed' : 'handoff', finalResult.reason);
     tombstones.set(session.applicationId, { ...finalResult, userId: session.userId, at: Date.now() });
     await closeBrowser(session);
     sessions.delete(session.applicationId);
@@ -239,10 +278,57 @@ function noteCaptcha(session, state) {
   return state.token && !state.challenge;
 }
 
+function frameDomain(applyUrl) {
+  try {
+    return new URL(applyUrl).hostname || null;
+  } catch {
+    return null;
+  }
+}
+
+// Re-verify the approved employer frame on every frame tick. If the frame
+// the applicant is typing in has gone (navigation, re-render, a fresh
+// iframe), re-discover it from the apply URL instead of silently typing
+// into the wrong page. Best effort: verification never breaks the frame.
+async function verifyLiveFrame(session) {
+  if (!session.applyUrl || !session.inputFrame) return;
+  if (session.frameCheckAt && Date.now() - session.frameCheckAt < 2000) return;
+  session.frameCheckAt = Date.now();
+  let alive = false;
+  try {
+    alive = await session.inputFrame.evaluate(() => document.body && document.body.isConnected);
+  } catch {
+    alive = false;
+  }
+  if (alive) {
+    session.frameVerifiedAt = Date.now();
+    return;
+  }
+  let rediscovered = null;
+  try {
+    const host = frameDomain(session.applyUrl);
+    if (host && /block\.xyz$/.test(host)) {
+      const { blockForm } = require('./adapters/greenhouse');
+      rediscovered = await blockForm(session.page, session.applyUrl, { retryMs: 4000, maxChecks: 1 });
+    }
+  } catch { /* re-discovery is best effort */ }
+  if (rediscovered) {
+    session.inputFrame = rediscovered;
+    session.frameVerifiedAt = Date.now();
+    session.notice = 'The employer form reloaded — I found the form again. Check your answers before continuing.';
+    logAts('log', { ...metaOf(session), stage: 'live_session', result: 'frame_rediscovered', reason: 'frame_gone' });
+  } else {
+    session.inputFrame = null;
+    session.notice = 'The employer form changed and I could not find its fields again. Use Reload, or close and reopen the form.';
+    logAts('error', { ...metaOf(session), stage: 'live_session', result: 'frame_lost', reason: 'frame_gone' });
+  }
+}
+
 async function capture(session) {
   let arm = false;
   let receipt = null;
   await enqueueSession(session, async () => {
+    await verifyLiveFrame(session);
     const shot = await session.page.screenshot({ type: 'jpeg', quality: 60 });
     session.frame = Buffer.from(shot);
     session.frameAt = Date.now();
@@ -349,6 +435,9 @@ function openView(session) {
     kind: session.kind,
     notice: session.notice || '',
     reason: '',
+    domain: frameDomain(session.applyUrl),
+    expiresAt: session.lastActivity + (session.idleMs || IDLE_MS),
+    frameVerifiedAt: session.frameVerifiedAt || null,
     viewport: { ...session.viewport },
   };
 }
@@ -386,7 +475,35 @@ function publicStatus(userId, applicationId) {
   if (tomb) return tombView(tomb);
   const orphan = releaseOrphan(userId, applicationId);
   if (orphan) return orphan;
+  const record = liveSessionRecord(userId, applicationId);
+  if (record) {
+    if (record.status === 'confirmed') return { status: 'submitted', kind: record.kind || null, reason: '', notice: '', viewport: { ...VIEWPORT } };
+    return { status: 'needs_click', kind: record.kind || null, reason: handoffReason('lost'), notice: record.notice || '', viewport: { ...VIEWPORT } };
+  }
   throw Object.assign(new Error('live session not found'), { status: 404 });
+}
+
+// Attach a file to the employer form's file input in the live session — the
+// applicant's own resume, or a file they just chose in the browser. Never
+// submits anything; it only sets the input.
+async function uploadToSession(userId, applicationId, { path: filePath, name: fileName } = {}) {
+  const session = ownedOpen(userId, applicationId);
+  if (!session) throw Object.assign(new Error('live session not found'), { status: 404 });
+  if (!filePath || !fileName) throw Object.assign(new Error('a file is required'), { status: 400 });
+  session.lastActivity = Date.now();
+  return enqueueSession(session, async () => {
+    if (session.status !== 'open') throw Object.assign(new Error('live session not found'), { status: 404 });
+    const target = session.inputFrame || session.page;
+    const input = target.locator('input[type=file]:visible').first();
+    if ((await input.count()) !== 1) {
+      throw Object.assign(new Error('No file upload field is visible in the employer form.'), { status: 409 });
+    }
+    await input.setInputFiles(filePath);
+    const attached = await input.evaluate((el) => (el.files ? el.files.length : 0)).catch(() => 0);
+    if (!attached) throw Object.assign(new Error('The file did not attach to the employer form.'), { status: 409 });
+    session.notice = `Attached ${fileName}. Check the form shows it before continuing.`;
+    return { attached: true, fileName };
+  });
 }
 
 async function frameFor(userId, applicationId) {
@@ -411,7 +528,7 @@ async function frameFor(userId, applicationId) {
 }
 
 // Keep the selected DOM node in the approved employer frame. Never return its value.
-const textFields = 'textarea,input:is([type=text],[type=email],[type=tel],[type=number],[type=url],[type=search],:not([type]))';
+const textFields = 'textarea,input:is([type=text],[type=email],[type=tel],[type=number],[type=url],[type=search],[type=date],[type=checkbox],:not([type]))';
 async function describeField(session) {
   const target = session.inputFrame || session.page;
   if (!target.evaluateHandle) return null;
@@ -427,9 +544,13 @@ async function describeField(session) {
       ? Array.from(el.options,(o,index)=>({index,label:o.label.trim().slice(0,180),disabled:o.matches(':disabled') || o.hidden})).filter(o=>!o.disabled && o.label)
       : null;
     if (el.tagName==='SELECT' && !choices?.length) return null;
-    return { choices, label:label.replace(/[_\s]+/g,' ').trim().slice(0,110),
-      required:!!el.required || el.getAttribute('aria-required')==='true',
-      filled:!!(el.value || (el.isContentEditable && el.textContent)) };
+    const kind = el.tagName === 'SELECT' ? 'select'
+      : el.type === 'date' ? 'date'
+      : el.type === 'checkbox' ? 'checkbox' : 'text';
+    return { choices, kind,
+      label: label.replace(/[_\s]+/g,' ').trim().slice(0,110),
+      required: !!el.required || el.getAttribute('aria-required') === 'true',
+      filled: kind === 'checkbox' ? !!el.checked : !!(el.value || (el.isContentEditable && el.textContent)) };
   }, textFields);
   if (!info) { await node.dispose(); return null; }
   session.selectedNode = node;
@@ -470,9 +591,10 @@ async function applyInput(userId, applicationId, body) {
       const found = await target.evaluate(selector => {
         const inputs = Array.from(document.querySelectorAll(selector + ",select:not([multiple])"));
         const start = inputs.indexOf(document.activeElement)+1;
+        const isEmpty = (el) => el.matches('input[type=checkbox]') ? !el.checked : !el.value.trim();
         for (const el of [...inputs.slice(start), ...inputs.slice(0,start)]) {
           if (!el.matches(':required,[aria-required=true]') || el.matches(':disabled') ||
-              el.readOnly || el.value.trim() || !el.getClientRects().length ||
+              el.readOnly || !isEmpty(el) || !el.getClientRects().length ||
               el.closest('[inert],[aria-hidden=true]') || getComputedStyle(el).visibility!=='visible') continue;
           // A searchable select has an empty input even after a choice is displayed.
           if (el.matches('[role=combobox]') && el.parentElement?.parentElement
@@ -483,7 +605,7 @@ async function applyInput(userId, applicationId, body) {
         }
         return false;
       }, textFields);
-      if (!found) throw Object.assign(new Error('No empty required text field found. Check menus, uploads and verification separately.'),{status:409});
+      if (!found) throw Object.assign(new Error('No empty required field found. Check menus, uploads and verification separately.'),{status:409});
       return;
     }
     if (type === 'click') {
@@ -511,6 +633,48 @@ async function applyInput(userId, applicationId, body) {
       });
       if (!focused) throw Object.assign(new Error('Select an editable text field first.'), {status: 409});
       await session.page.keyboard.insertText(text);
+      return;
+    }
+    if (type === 'date') {
+      const value = String(body.value || '');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+        throw Object.assign(new Error('Choose a date.'), { status: 400 });
+      }
+      const node = session.selectedNode;
+      if (!node || body.revision !== session.fieldRevision ||
+          !await node.evaluate(el => el.isConnected && document.activeElement === el).catch(() => false)) {
+        throw Object.assign(new Error('The selected field changed. Select it again.'), { status: 409 });
+      }
+      const set = await node.evaluate((el, next) => {
+        if (!el.isConnected || document.activeElement !== el || el.type !== 'date') return false;
+        el.value = next;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return el.value === next;
+      }, value).catch(() => false);
+      if (!set) throw Object.assign(new Error('The date was not accepted. Check the form.'), { status: 409 });
+      return;
+    }
+    if (type === 'toggle') {
+      const node = session.selectedNode;
+      if (!node || body.revision !== session.fieldRevision ||
+          !await node.evaluate(el => el.isConnected && document.activeElement === el).catch(() => false)) {
+        throw Object.assign(new Error('The selected field changed. Select it again.'), { status: 409 });
+      }
+      const toggled = await node.evaluate((el) => {
+        if (!el.isConnected || document.activeElement !== el || el.type !== 'checkbox' || el.disabled) return null;
+        el.click();
+        return el.checked;
+      }).catch(() => null);
+      if (toggled === null) throw Object.assign(new Error('That field is not a checkbox.'), { status: 409 });
+      return;
+    }
+    if (type === 'reload') {
+      await session.page.reload({ waitUntil: 'domcontentloaded' }).catch(() => null);
+      session.inputFrame = null;
+      session.frameVerifiedAt = null;
+      session.notice = 'Form reloaded. Choose a field to continue.';
+      logAts('log', { ...metaOf(session), stage: 'live_input', result: 'reload' });
       return;
     }
     if (type === 'keys' || type === 'type') {
@@ -648,6 +812,8 @@ module.exports = {
   cancelSession,
   cancelForUser,
   publicStatus,
+  uploadToSession,
+  liveSessionRecord,
   waitFor,
   sweep,
   capture,

@@ -119,12 +119,19 @@ export function AnswerCopies({ fields, coverLetter, resumeId, reason }) {
   );
 }
 
-export default function LiveForm({ applicationId, kind, onDone, jobTitle, company }) {
+export default function LiveForm({ applicationId, kind, onDone, jobTitle, company, resumeId }) {
   const [frameUrl, setFrameUrl] = useState('');
   const [notice, setNotice] = useState('');
   const [statusText, setStatusText] = useState('Opening the employer page…');
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState('');
+  const [expiresAt, setExpiresAt] = useState(null);
+  const [domain, setDomain] = useState('');
+  const [now, setNow] = useState(Date.now());
+  const [uploadMsg, setUploadMsg] = useState('');
+  const [uploading, setUploading] = useState(false);
+  const [dateValue, setDateValue] = useState('');
+  const fileRef = useRef(null);
   const screenRef = useRef(null);
   const dragRef = useRef(null);
   const urlRef = useRef('');
@@ -177,6 +184,41 @@ export default function LiveForm({ applicationId, kind, onDone, jobTitle, compan
   sendRef.current = sendInput;
   const onDoneRef = useRef(onDone);
   useEffect(() => { onDoneRef.current = onDone; }, [onDone]);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const remainingMs = expiresAt ? Math.max(0, expiresAt - now) : null;
+  const remainingText = remainingMs == null ? '' : `${Math.floor(remainingMs / 60000)}:${String(Math.floor((remainingMs % 60000) / 1000)).padStart(2, '0')}`;
+  const uploadFile = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    setUploading(true);
+    setUploadMsg('');
+    try {
+      const data = await api.liveUpload(applicationId, { file });
+      setUploadMsg(`Attached ${data.fileName || file.name}. Check the form shows it before continuing.`);
+      requestFrame.current?.();
+    } catch (err) {
+      setUploadMsg(err.message || 'Upload failed. Try again.');
+    } finally {
+      setUploading(false);
+    }
+  };
+  const attachResume = async () => {
+    setUploading(true);
+    setUploadMsg('');
+    try {
+      const data = await api.liveUpload(applicationId, { resumeId });
+      setUploadMsg(`Attached ${data.fileName || 'your saved resume'}. Check the form shows it before continuing.`);
+      requestFrame.current?.();
+    } catch (err) {
+      setUploadMsg(err.message || 'Could not attach the saved resume.');
+    } finally {
+      setUploading(false);
+    }
+  };
 
   useEffect(() => {
     if (!applicationId) return undefined;
@@ -190,6 +232,8 @@ export default function LiveForm({ applicationId, kind, onDone, jobTitle, compan
       try {
         const frame = await api.liveFrame(applicationId);
         if (stopped) return;
+        if (frame.expiresAt) setExpiresAt(frame.expiresAt);
+        if (frame.domain) setDomain(frame.domain);
         if (frame.done) {
           setNotice(frame.notice || frame.reason || '');
           if (frame.status === 'submitted' || frame.status === 'needs_click') {
@@ -301,6 +345,12 @@ export default function LiveForm({ applicationId, kind, onDone, jobTitle, compan
         <span role="status">{offline ? 'Reconnecting…' : frameUrl ? 'Connected' : 'Connecting…'}</span>
         <button type="button" className="btn btn-outline btn-sm" onClick={() => setExpanded(!expanded)}>{expanded ? 'Back to dashboard' : 'Expand browser'}</button>
       </header>
+      <div className="guided-tools" style={{ padding: '8px 0 0', alignItems: 'center' }}>
+        <span className="small muted">{domain ? `On ${domain}` : 'Employer form'}</span>
+        {remainingText && <span className="small" role="timer" title="The live step closes after 10 minutes without activity.">Session ends in {remainingText}</span>}
+        <button type="button" className="btn btn-outline btn-sm" disabled={disabled} onClick={() => sendInput({ type: 'reload' })}>Reload form</button>
+        <button type="button" className="btn-ghost btn-sm" onClick={() => setExpanded(false)}>Back to Job History</button>
+      </div>
       <div className="guide-step">
         <strong>{checkOnly ? 'Verify your application' : kind === 'captcha' ? 'Complete verification' : 'Your turn'}</strong>
         <span>{checkOnly ? 'Finish the employer’s verification below. Checking the receipt won’t submit again.' : 'Choose a field in the employer form. Jobfinda will wait for you to continue.'}</span>
@@ -333,6 +383,12 @@ export default function LiveForm({ applicationId, kind, onDone, jobTitle, compan
         {kind === 'captcha' && <p>Complete any visible CAPTCHA yourself. A protection badge alone requires no action. The agent may resume after verification.</p>}
         {notice && <p role="status" className="guided-note">{notice}</p>}
         <div className="guided-tools">
+          <button type="button" className="btn btn-outline btn-sm" disabled={disabled || uploading} onClick={() => fileRef.current?.click()}>{uploading ? 'Attaching…' : 'Attach a file'}</button>
+          <input ref={fileRef} type="file" accept=".pdf,.doc,.docx" style={{ display: 'none' }} onChange={uploadFile} />
+          {resumeId && <button type="button" className="btn btn-outline btn-sm" disabled={disabled || uploading} onClick={attachResume}>Attach saved resume</button>}
+        </div>
+        {uploadMsg && <p role="status" className="small">{uploadMsg}</p>}
+        <div className="guided-tools">
           <button type="button" className="btn btn-sm" disabled={disabled || !!pending || !!draft} onClick={()=>sendInput({type:'nextBlank'})}>Find missing field</button>
           {['Shift+Tab','Tab'].map(key=><button key={key} type="button" className="btn btn-outline btn-sm" disabled={disabled || !!pending || !!draft}
             onClick={()=>sendInput({type:'key',key})}>{key==='Tab'?'Next field':'Previous field'}</button>)}
@@ -350,7 +406,17 @@ export default function LiveForm({ applicationId, kind, onDone, jobTitle, compan
           }}>
           <option value="" disabled>Choose an employer option</option>
           {field.choices.map(o=><option key={o.index} value={o.index}>{o.label}</option>)}
-        </select> : <>
+        </select> : field?.kind === 'date' ? <>
+        <input ref={editor} id={'live-type-' + applicationId} type="date" style={{width:'100%',padding:12,borderRadius:10,fontSize:16}}
+          disabled={disabled || !!pending} value={dateValue} onChange={event => setDateValue(event.target.value)} />
+        <div className="guided-tools">
+          <button type="button" className="btn btn-sm" disabled={disabled || !!pending || !dateValue}
+            onClick={()=>sendInput({type:'date',value:dateValue,revision:field.revision})}>Set date</button>
+        </div>
+        </> : field?.kind === 'checkbox' ? <>
+        <button type="button" className="btn btn-sm" disabled={disabled || !!pending}
+          onClick={()=>sendInput({type:'toggle',revision:field.revision})}>{field.filled ? 'Checked — tap to uncheck' : 'Unchecked — tap to check'}</button>
+        </> : <>
         {field?.filled && <small>Already filled. New text goes at the cursor.</small>}
         <textarea ref={editor} id={'live-type-' + applicationId} rows={2} maxLength={10000} readOnly={!!pending || busy || !field || offline}
           value={draft} placeholder={field?'Type your answer here':'Choose a field to start typing'} onChange={event=>{setDraft(event.target.value);setFeedback('');}} autoComplete="off" />

@@ -7,7 +7,7 @@ const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 // Automation / Schedule (Muse v34) — status pill, three assurance boxes,
 // days/time/timezone/saved-search form. Defaults: 1 application/day,
 // max 5 credits/day, minimum match 60.
-const modeLabel = mode => ({smart:'Smart Apply',auto:'Auto Apply',review:'Review First'}[mode] || 'Review First');
+const modeLabel = mode => ({smart:'Smart Apply',auto:'Submit automatically for me',review:'Prepare drafts for my review'}[mode] || 'Prepare drafts for my review');
 
 export default function Automation({ user, onSchedulesChange }) {
   const [schedules, setSchedules] = useState([]);
@@ -25,11 +25,14 @@ export default function Automation({ user, onSchedulesChange }) {
     minMatch: 60,
   });
   const [enabled, setEnabled] = useState(false);
+  const [ready, setReady] = useState(null);
+  const [staging, setStaging] = useState(false);
+  const [runResult, setRunResult] = useState(null);
   const [busy, setBusy] = useState(false);
 
   const load = () => {
     api.getAutomation()
-      .then((data) => { setEnabled(!!data.autoSubmitEnabled); setSchedules(data.automations || []); onSchedulesChange?.(data.automations || []); })
+      .then((data) => { setEnabled(!!data.autoSubmitEnabled); setReady(data.autosubmitReady ?? null); setStaging(!!data.stagingVerified); setSchedules(data.automations || []); onSchedulesChange?.(data.automations || []); })
       .catch((err) => setError(err.message || 'Could not load automation schedules.'))
       .finally(() => setLoading(false));
   };
@@ -50,6 +53,7 @@ export default function Automation({ user, onSchedulesChange }) {
     setBusy(true);
     setError('');
     setNotice('');
+    setRunResult(null);
     try {
       await api.saveAutomation({
         mode: form.mode,
@@ -74,6 +78,7 @@ export default function Automation({ user, onSchedulesChange }) {
 
   const act = async (id, action) => {
     setError('');
+    setRunResult(null);
     const schedule = schedules.find(s => s.id === id);
     if (action === 'run-now' && schedule?.mode !== 'review' &&
         !window.confirm('Start ' + modeLabel(schedule.mode) + ' now? This can send applications to employers and use up to ' +
@@ -81,7 +86,8 @@ export default function Automation({ user, onSchedulesChange }) {
     const pastTense = { 'run-now': 'ran now', pause: 'paused', resume: 'resumed', cancel: 'cancelled' }[action] || `${action}d`;
     try {
       const result = await api.automationAction(id, action);
-      setNotice(result.skippedReason || `Schedule ${pastTense}.`);
+      if (action === 'run-now' && result && typeof result.applied === 'number') setRunResult(result);
+      else setNotice(result.skippedReason || `Schedule ${pastTense}.`);
       load();
     } catch (err) {
       setError(err.message || `Could not ${action} the schedule.`);
@@ -103,6 +109,17 @@ export default function Automation({ user, onSchedulesChange }) {
 
   const active = schedules.find((s) => s.status === 'active');
   const statusLabel = schedules.length === 0 ? 'Not set up' : active ? 'Active' : schedules[0].status === 'paused' ? 'Paused' : schedules[0].status || 'Not set up';
+  // Automatic submission needs all three: the env switch, a ready browser,
+  // and the controlled staging test passed. The server enforces the same
+  // gates; this only explains them before the user tries.
+  const autoAllowed = enabled && ready === true && staging === true;
+  const autoStatus = !enabled
+    ? 'Automatic submission is off on this server. Schedules prepare drafts for your review.'
+    : ready === false
+      ? 'Automatic submission is on, but the application browser is not ready yet. Schedules prepare drafts for your review.'
+      : !staging
+        ? 'Automatic submission is held until the controlled staging test passes. Schedules prepare drafts for your review.'
+        : 'Automatic submission is ready — schedules can submit for you.';
 
   return (
     <div>
@@ -111,6 +128,19 @@ export default function Automation({ user, onSchedulesChange }) {
         Choose when to search and which applications Jobfinda can send for you.
         <span className={`pill ${statusLabel === 'Active' ? 'pill-green' : 'pill-grey'}`}>{statusLabel}</span>
       </p>
+
+      {!loading && <p className="small muted" role="status">{autoStatus}</p>}
+      {runResult && (
+        <div className="card" role="status" style={{ marginBottom: 16 }}>
+          <strong>Run finished — watch it live</strong>
+          <p className="small" style={{ margin: '6px 0' }}>
+            {runResult.applied} submitted · {runResult.prepared || 0} prepared · {runResult.needsAccount || 0} need attention · {runResult.skipped || 0} skipped · {runResult.failed || 0} failed
+            {runResult.skippedReason ? ` — ${runResult.skippedReason}` : ''}
+          </p>
+          <p className="small muted" style={{ margin: '0 0 8px' }}>Each submitted application costs 5 credits, charged only after the employer confirms it. Forms that need you will open in Job History — finish them there, in the live browser.</p>
+          <a className="btn btn-outline btn-sm" href="/dashboard/history">View in Job History</a>
+        </div>
+      )}
 
       {notice && <div className="success"><CheckIcon size={15} /> {notice}</div>}
       {error && <div className="error">{error}</div>}
@@ -167,17 +197,17 @@ export default function Automation({ user, onSchedulesChange }) {
           </div>
           <fieldset style={{border:'1px solid var(--border)',borderRadius:14,padding:16,marginBottom:16,minWidth:0}}>
             <legend>Application mode</legend>
-            <label><input type="radio" name="mode" checked={form.mode === 'review'} onChange={() => set('mode','review')} /> Review First</label>
+            <label><input type="radio" name="mode" checked={form.mode === 'review'} onChange={() => set('mode','review')} /> Prepare drafts for my review</label>
             <p className="small muted">Review each application in Job History. Nothing is sent automatically.</p>
-            <label><input type="radio" name="mode" disabled={!enabled} checked={form.mode === 'auto'} onChange={() => set('mode','auto')} /> Auto Apply</label>
+            <label><input type="radio" name="mode" disabled={!autoAllowed} checked={form.mode === 'auto'} onChange={() => set('mode','auto')} /> Submit automatically for me</label>
             <p className="small muted">Send eligible applications that meet your minimum match of {form.minMatch}%.</p>
-            <label><input type="radio" name="mode" disabled={!enabled} checked={form.mode === 'smart'} onChange={() => set('mode','smart')} /> Smart Apply <span className="pill pill-green">Recommended</span></label>
+            <label><input type="radio" name="mode" disabled={!autoAllowed} checked={form.mode === 'smart'} onChange={() => set('mode','smart')} /> Smart Apply <span className="pill pill-green">Recommended</span></label>
             <p className="small muted">Start with the strongest matches. Send eligible applications at {Math.max(70,form.minMatch)}% or higher.{form.minMatch < 70 ? ' Keep matches from your minimum up to 69% for review.' : ' Your minimum already excludes weaker matches.'} Drafts count toward this schedule’s application limit.</p>
-            {!enabled ? <p className="small muted">Automatic submission is off. Schedule a search to prepare drafts in Job History.</p> : form.mode !== 'review' && <p className="small muted">Send my resume, cover letter and saved answers to matching employers on supported forms or approved email addresses. Each confirmed form or mail server acceptance costs 5 credits. Unanswered questions and verification steps wait in Job History.</p>}
+            {!autoAllowed ? <p className="small muted">{autoStatus}</p> : form.mode !== 'review' && <p className="small muted">Send my resume, cover letter and saved answers to matching employers on supported forms or approved email addresses. Each confirmed form or mail server acceptance costs 5 credits. Unanswered questions and verification steps wait in Job History.</p>}
             <p className="small">Once per local day per schedule, including manual runs. A new schedule can run today if its time has passed. Each schedule has its own limit. Pausing stops new submissions.</p>
             {form.mode !== 'review' && <label><input name="authorize" type="checkbox" key={JSON.stringify(form)} required /> I authorize up to {Math.min(form.applicationsPerDay, Math.floor(form.maxCreditsPerDay / 5))} applications per day under these settings.</label>}
           </fieldset>
-          <button type="submit" className="btn" disabled={busy || (form.mode !== 'review' && !enabled)}>{busy ? 'Saving…' : form.mode !== 'review' ? 'Enable ' + modeLabel(form.mode) : 'Save review schedule'}</button>
+          <button type="submit" className="btn" disabled={busy || (form.mode !== 'review' && !autoAllowed)}>{busy ? 'Saving…' : form.mode !== 'review' ? 'Enable ' + modeLabel(form.mode) : 'Save review schedule'}</button>
         </form>
       </div>
 
