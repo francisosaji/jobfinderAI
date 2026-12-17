@@ -1,3 +1,4 @@
+import ApplicantDetails from './ApplicantDetails.jsx';
 import { useEffect, useRef, useState } from 'react';
 import { api, saveGuestState } from '../lib/api.js';
 import { sourceLabel, workTypeLabel } from '../lib/jobLabels.js';
@@ -18,7 +19,7 @@ const LIVE_STEPS = [
   'Tailoring your resume to this',
   'Writing your cover letter',
   'Filling in your application fields',
-  'Review your application packet',
+  'Review your application',
   'Submitting application',
 ];
 
@@ -54,43 +55,10 @@ function descriptionPoints(job) {
 }
 
 function AgentDetails() {
-  const [fields, setFields] = useState(null);
-  const [status, setStatus] = useState('');
-  const [busy, setBusy] = useState(false);
-  const names = { phone:'Phone', location:'Home city', linkedin:'LinkedIn URL', website:'Portfolio URL' };
-  async function open(e) {
-    if (!e.currentTarget.open || fields || busy) return;
-    setBusy(true);
-    setStatus('Loading saved details…');
-    try {
-      const {applicationAnswers} = await api.agentDetails();
-      setFields(Object.fromEntries(Object.keys(names).map(k => [k,applicationAnswers.find(a=>a.key===k)?.answer || ''])));
-      setStatus('');
-    } catch { setStatus('Close and reopen to retry loading your details.'); }
-    finally { setBusy(false); }
-  }
-  async function save(e) {
-    e.preventDefault();
-    setBusy(true);
-    try {
-      await api.saveAgentDetails(fields);
-      setStatus('Saved for future applications.');
-    } catch (err) { setStatus(err.message || 'Could not save.'); }
-    finally { setBusy(false); }
-  }
-  return <details onToggle={open} style={{marginBottom:20}}>
+  const [open,setOpen] = useState(false);
+  return <details style={{marginBottom:20}} onToggle={e=>setOpen(e.currentTarget.open)}>
     <summary style={{cursor:'pointer'}}>Details the agent can reuse</summary>
-    <p className="small">Save contact details for matching employer fields. Clear a value and save to remove it. Keep verification codes in the employer form.</p>
-    {fields && <form onSubmit={save}>
-      {Object.entries(names).map(([key,label]) => <div key={key} className="field" style={{maxWidth:480}}>
-        <label htmlFor={'memory-'+key}>{label}</label>
-        <input id={'memory-'+key} value={fields[key]} disabled={busy} maxLength={256}
-          type={key==='phone'?'tel':key==='location'?'text':'url'}
-          onChange={e=>{setFields({...fields,[key]:e.target.value});setStatus('');}} />
-      </div>)}
-      <button className="btn btn-sm" disabled={busy}>Save reusable details</button>
-    </form>}
-    <span role="status" className="small">{status}</span>
+    {open && <ApplicantDetails />}
   </details>;
 }
 
@@ -189,6 +157,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
         const waiting = (data.items || []).some((i) => i.status === 'needs_captcha' || i.status === 'needs_live');
         if (waiting) delay = 4000;
         if (data.run.status === 'done') {
+          setRunError('');
           const items = data.items || [];
           const submitted = items.filter((i) => i.status === 'submitted').length;
           const needsAnswer = items.filter((i) => (i.questions || []).length).length;
@@ -292,11 +261,15 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
     setApproving(true);
     setRunError('');
     try {
-      const data = await api.approveBulkRun(run.id, reviewFirst);
-      setRun(data.run);
-      setRunItems(data.items || []);
+      // The existing poll is authoritative. A delayed approval response must
+      // never overwrite a newer result or send a second approval.
+      await api.approveBulkRun(run.id, reviewFirst);
+      setRun(current => current?.id === run.id && current.phase === 'awaiting_approval'
+        ? {...current,phase:'running'} : current);
     } catch (err) {
-      setRunError(err.message || 'Check Job History before trying again.');
+      if ([502,503,504,524].includes(err.status) || !err.status) {
+        setRunError('The response was delayed. Checking progress automatically. Do not submit again.');
+      } else setRunError(err.message || 'Check Job History before trying again.');
     } finally {
       setApproving(false);
     }
@@ -527,7 +500,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
           value={boardFilter}
           onChange={(e) => setBoardFilter(e.target.value)}
           aria-label="Board"
-          style={{ padding: '7px 12px', border: '1.5px solid var(--border)', borderRadius: 999, background: '#fff', fontWeight: 600, color: 'var(--navy)' }}
+          style={{ padding: '7px 12px', border: '1.5px solid var(--border)', borderRadius: 999, background: 'var(--card)', fontWeight: 600, color: 'var(--navy)' }}
         >
           <option>All boards</option>
           {BOARDS.map((b) => <option key={b}>{b}</option>)}
@@ -558,7 +531,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
           disabled={selectedJobs.length === 0}
           onClick={() => setConfirming(true)}
         >
-          Prepare selected ({selectedJobs.length})
+          {selectedJobs.length ? 'Review selection (' + selectedJobs.length + ')' : 'Select jobs to apply'}
         </button>
       </div>
 
@@ -575,14 +548,14 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
             {needsAccount.length > 0 && <> · {needsAccount.length} stay with you to submit on the posting (no charge, no board password)</>}
             {user ? ` (balance: ${user.credits ?? 0})` : ''}?
           </p>
-          <p className="small">Jobfinda prepares each packet first. Nothing is submitted until you approve it on the next screen.</p>
+          <p className="small">Jobfinda will tailor your resume, write a cover letter and fill in the details it knows. Review everything before sending. Preparing applications is free.</p>
           {needsAccount.length > 0 && (
             <p className="small">
               <AlertIcon size={14} /> Open these listings yourself to finish with the prepared materials. {needsAccount.map((j) => j.title).join(', ')}
             </p>
           )}
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-            <button type="button" className="btn" disabled={!selectedJobs.length} onClick={doApply}>Prepare packets</button>
+            <button type="button" className="btn" disabled={!selectedJobs.length} onClick={doApply}>{selectedJobs.length > 1 ? `Prepare my ${selectedJobs.length} applications` : 'Prepare my application'}</button>
             <button type="button" className="btn btn-outline" onClick={() => setConfirming(false)}>Cancel</button>
           </div>
         </div>
@@ -594,7 +567,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
         <div className="card live-progress" style={{ marginBottom: 20 }} aria-live="polite">
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
             <h3 style={{ margin: 0 }}>
-              {run.status === 'done' ? 'Application results' : run.phase === 'awaiting_approval' ? 'Review your packets — nothing is submitted yet' : run.phase === 'needs_live' ? 'Finish the open application' : `Processing ${run.total} selected`}
+              {run.status === 'done' ? 'Application results' : run.phase === 'awaiting_approval' ? 'Review your applications before sending' : run.phase === 'needs_live' ? 'Complete your application' : `Processing ${run.total} selected`}
             </h3>
             {run.status !== 'done' && <span className="pill pill-blue">{run.phase === 'awaiting_approval' ? 'Needs approval' : run.phase === 'needs_live' ? 'Your turn' : 'Live'}</span>}
           </div>
@@ -608,7 +581,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
             <div className="needs-login-banner">
               <AlertIcon size={18} />
               <div>
-                <strong>{needsClickCount} packet{needsClickCount === 1 ? '' : 's'} ready — needs your click</strong>
+                <strong>{needsClickCount} application{needsClickCount === 1 ? '' : 's'} ready — needs your click</strong>
                 <span> — the filled answers, resume, and cover letter are saved with the direct apply link. Nothing was sent, and no credits were charged.</span>
               </div>
             </div>
@@ -617,7 +590,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
             <div className="needs-login-banner">
               <AlertIcon size={18} />
               <div>
-                <strong>{selfSubmitCount} packet{selfSubmitCount === 1 ? '' : 's'} ready for you to submit</strong>
+                <strong>{selfSubmitCount} application{selfSubmitCount === 1 ? '' : 's'} ready for you to submit</strong>
                 <span> — Jobfinda does not store LinkedIn or Indeed passwords and did not send these. Open the posting and apply there yourself. No credits were charged.</span>
               </div>
             </div>
@@ -692,7 +665,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
                     />
                   )}
                   {isLiveForm && item.applicationId && (
-                    <LiveForm
+                    <LiveForm jobTitle={job.title} company={job.company}
                       applicationId={item.applicationId}
                       kind={item.status === 'needs_captcha' ? 'captcha' : (item.liveKind || 'review')}
                       onDone={() => api.getBulkRun(run.id).then((data) => { setRun(data.run); setRunItems(data.items || []); }).catch(() => {})}
@@ -721,14 +694,17 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
               );
             })}
           </div>
-          {runError && <div className="error" ref={runErrorRef} role="alert">{runError}</div>}
+          {runError && !(run.status==='done' && runItems.length && runItems.every(item=>item.status==='submitted')) && <div className="error" ref={runErrorRef} role="alert">{runError}</div>}
           {run.phase === 'awaiting_approval' && run.status !== 'done' && (
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 12 }}>
+              <p className="small" style={{flexBasis:'100%'}}>Nothing sent yet. Only supported applications can be sent here. Each confirmed submission costs 5 credits. Check Job History if confirmation is delayed.</p>
               {runItems.length === 1 && runItems[0].browserAvailable && <>
                 <p className="small" style={{flexBasis:'100%'}}>Open the employer form with your details filled in. You can finish missing answers before handing control back. The employer may save entries as you type.</p>
-                <button type="button" className="btn btn-outline btn-sm" disabled={approving || dirty[runItems[0].applicationId]} onClick={() => approveRun(true)}>Review in browser</button>
+                <button type="button" className="btn btn-outline btn-sm" disabled={approving || dirty[runItems[0].applicationId]} onClick={() => approveRun(true)}>Review employer’s form</button>
               </>}
-              <button type="button" className="btn btn-sm" disabled={approving || runItems.some(i => dirty[i.applicationId])} onClick={() => approveRun(false)}>{approving ? 'Working…' : 'Approve and submit'}</button>
+              <button type="button" className="btn btn-sm" disabled={approving || runItems.some(i => dirty[i.applicationId])} onClick={() => approveRun(false)}>{approving ? 'Working…' : runItems.some(i => i.browserAvailable || i.job?.applyType === 'email')
+                ? (runItems.length === 1 ? 'Submit my application' : 'Submit eligible applications')
+                : 'Continue to manual steps'}</button>
               <button type="button" className="btn btn-outline btn-sm" disabled={approving} onClick={cancelRun}>Cancel — don’t submit</button>
             </div>
           )}
@@ -780,7 +756,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
                 <div style={{ marginTop: 6, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   {match != null && <span className="pill pill-green">{match}% match</span>}
                   <span className="pill">{sourceLabel(job.source)}</span>
-                  {job.autoSubmitEnabled && job.canAutoSubmit && <span className="pill pill-green">Auto-apply</span>}
+                  {job.autoSubmitEnabled && job.canAutoSubmit && <span className="pill pill-green">Auto-apply supported</span>}
                   {salary(job) && <span className="pill pill-grey">{salary(job)}</span>}
                   {(job.applyType || '') === 'board' && !job.canAutoSubmit && <span className="pill pill-amber">Needs your board account</span>}
                 </div>
@@ -798,7 +774,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
                   className="btn btn-sm"
                   onClick={() => applyLive(job)}
                 >
-                  <PlayIcon size={15} /> {job.autoSubmitEnabled && job.canAutoSubmit ? 'Review and apply · 5 credits' : 'Prepare application'}
+                  <PlayIcon size={15} /> {job.autoSubmitEnabled && job.canAutoSubmit ? 'Apply for me · 5 credits' : 'Prepare application'}
                 </button>
                 {applyNotice && applyNotice.jobId === job.id && (
                   <div className="error" role="alert" style={{ margin: '4px 0 0', width: '100%' }}>

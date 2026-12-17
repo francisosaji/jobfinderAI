@@ -418,12 +418,16 @@ async function describeField(session) {
   const node = await target.evaluateHandle(() => document.activeElement);
   const info = await node.evaluate((el, selector) => {
     if (!document.hasFocus() || !el || el.disabled || el.readOnly ||
-        !(el.matches(selector) || el.isContentEditable)) return null;
+        !(el.matches(selector) || el.isContentEditable || el.matches('select:not([multiple])'))) return null;
     const named = (el.getAttribute('aria-labelledby') || '').split(/\s+/)
       .map(id => document.getElementById(id)?.innerText).filter(Boolean).join(' ');
     const label = el.getAttribute('aria-label') || named || el.labels?.[0]?.innerText ||
       el.placeholder || el.name || el.id || 'Text field';
-    return { label:label.replace(/[_\s]+/g,' ').trim().slice(0,110),
+    const choices = el.tagName === 'SELECT' && el.options.length <= 500
+      ? Array.from(el.options,(o,index)=>({index,label:o.label.trim().slice(0,180),disabled:o.matches(':disabled') || o.hidden})).filter(o=>!o.disabled && o.label)
+      : null;
+    if (el.tagName==='SELECT' && !choices?.length) return null;
+    return { choices, label:label.replace(/[_\s]+/g,' ').trim().slice(0,110),
       required:!!el.required || el.getAttribute('aria-required')==='true',
       filled:!!(el.value || (el.isContentEditable && el.textContent)) };
   }, textFields);
@@ -443,15 +447,36 @@ async function applyInput(userId, applicationId, body) {
       throw Object.assign(new Error('The form is being checked.'), {status:409});
     const perform = async () => {
     if (type === 'inspect') return;
+    if (type === 'choose') {
+      const node = session.selectedNode;
+      if (!node || body.revision !== session.fieldRevision || !Number.isInteger(body.index) ||
+          typeof body.label !== 'string' || body.label.length > 180)
+        throw Object.assign(new Error('Select the dropdown again.'), {status:409});
+      const changed = await node.evaluate((el,{index,label})=>{
+        if (!el.isConnected || !document.hasFocus() || document.activeElement !== el ||
+            !el.matches('select:not([multiple]):enabled')) return false;
+        const option = el.options[index];
+        if (!option || option.matches(':disabled') || option.hidden || option.label.trim()!==label) return false;
+        el.selectedIndex=index;
+        el.dispatchEvent(new Event('input',{bubbles:true}));
+        el.dispatchEvent(new Event('change',{bubbles:true}));
+        return el.selectedIndex===index;
+      },{index:body.index,label:body.label}).catch(()=>false);
+      if (!changed) throw Object.assign(new Error('The menu changed. Check your selection in the employer form.'),{status:409});
+      return;
+    }
     if (type === 'nextBlank') {
       const target = session.inputFrame || session.page;
       const found = await target.evaluate(selector => {
-        const inputs = Array.from(document.querySelectorAll(selector));
+        const inputs = Array.from(document.querySelectorAll(selector + ",select:not([multiple])"));
         const start = inputs.indexOf(document.activeElement)+1;
         for (const el of [...inputs.slice(start), ...inputs.slice(0,start)]) {
           if (!el.matches(':required,[aria-required=true]') || el.matches(':disabled') ||
               el.readOnly || el.value.trim() || !el.getClientRects().length ||
               el.closest('[inert],[aria-hidden=true]') || getComputedStyle(el).visibility!=='visible') continue;
+          // A searchable select has an empty input even after a choice is displayed.
+          if (el.matches('[role=combobox]') && el.parentElement?.parentElement
+              ?.querySelector('[class*="singleValue"],[class*="multiValue"]')?.textContent.trim()) continue;
           el.scrollIntoView({block:'center',behavior:'instant'});
           el.focus({preventScroll:true});
           if (el === document.activeElement) return true;
@@ -630,5 +655,3 @@ module.exports = {
   awaitingReceipt: (userId, id) => !!ownedOpen(userId, id)?.checkOnly?.(),
   activeCount: () => activeSessions().length,
 };
-
-

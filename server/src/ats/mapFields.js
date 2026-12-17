@@ -17,6 +17,8 @@ function cleanLabel(label) {
 function standardKey(label) {
   const s = cleanLabel(label).toLowerCase();
   if (!s) return null;
+  // Acknowledgements often mention a name, mobile phone or confidentiality.
+  if (/\b(?:signature|sign here|please sign|i certify|consent|arbitration|acknowledg(?:e|ment)|text messages?|sms|how we interview|i agree)\b/.test(s)) return null;
   // Reuse only a matching profile attribute. Verification belongs to the live employer form.
   if (/\b(?:verification code|security code|one.time code|otp|passcode|password|captcha)\b/i.test(s)) return null;
   if (/^(?:given name|forename|legal first name)$/.test(s)) return 'first_name';
@@ -28,10 +30,10 @@ function standardKey(label) {
   if (/last name/.test(s)) return 'last_name';
   if (/full name|^name$/.test(s)) return 'full_name';
   if (/e-?mail/.test(s)) return 'email';
-  if (/phone|mobile/.test(s)) return 'phone';
+  if (/^(?:(?:your|primary|personal|contact|home|cell|mobile|work) )?(?:phone|mobile|telephone)(?: number)?(?: \(.*\)| with country code)?[:]?$/i.test(s)) return 'phone';
   if (/linkedin/.test(s)) return 'linkedin';
   if (/portfolio|website|github|^other$|other website/.test(s)) return 'website';
-  if (/^location$|current location|city/.test(s) && !/company/.test(s)) return 'location';
+  if (/^(?:(?:your|current|home|residential) )?(?:location|city|city of residence)(?: \(city\)|,? (?:and )?(?:state|region|country)(?:,? country)?)?:?$/.test(s)) return 'location';
   if (/resume|\bcv\b/.test(s)) return 'resume';
   if (/cover letter/.test(s)) return 'cover_letter';
   if (/sponsor/.test(s)) return 'sponsorship';
@@ -58,7 +60,7 @@ function isLegalKey(key, label) {
 }
 
 function declineOption(options) {
-  return (options || []).find((o) => /decline|don'?t wish|do not wish|prefer not|choose not|not to (say|answer|self)|self-identify|wish not|i don't want|do not want to/i.test(o.label || ''));
+  return (options || []).find((o) => /decline|don'?t wish|do not wish|prefer not|choose not|not to (say|answer|self)|wish not|i don't want|do not want to/i.test(o.label || ''));
 }
 
 function matchOption(options, answer) {
@@ -94,12 +96,36 @@ function valueFor(key, ctx) {
   return '';
 }
 
+// Match the entire prompt. Citizenship, permission to work and sponsorship
+// are independent. Combined questions require an application-specific answer.
+function preferenceKey(label) {
+  const s = cleanLabel(label).toLowerCase().replace(/\./g,'').replace(/[?:]+$/,'').trim();
+  if (/^(?:are you willing to relocate|are you open to relocation|willing to relocate)$/.test(s)) return 'reuse_relocate';
+  if (/^are you hispanic or latino(?: \(optional\))?$/.test(s)) return 'reuse_ethnicity';
+  if (/^(?:desired|expected) annual (?:base )?salary (?:in usd|\(usd\)|usd)$/.test(s)) return 'reuse_salary_usd';
+  if (/^(?:total years of (?:professional |work )?experience|how many years of professional experience do you have)$/.test(s)) return 'reuse_years';
+  if (/^(?:notice period (?:in days|\(days\))|how many days of notice do you require)$/.test(s)) return 'reuse_notice';
+  if (/^(?:highest level of education(?: completed)?|highest degree earned)$/.test(s)) return 'reuse_education';
+  if (/^(?:professional certifications|list your professional certifications)$/.test(s)) return 'reuse_certifications';
+  if (/^(?:are you (?:a )?us citizen|are you a citizen of (?:the )?united states(?: of america)?|us citizen)$/.test(s)) return 'reuse_us_citizen';
+  if (/^are you (?:currently )?(?:legally )?authori[sz]ed to work in (?:the )?(?:us|usa|united states(?: of america)?)$/.test(s)) return 'reuse_us_authorized';
+  if (/^(?:will|do) you now or in the future require (?:visa sponsorship|sponsorship for (?:an )?employment visa(?: status)?) (?:to work )?in (?:the )?(?:us|usa|united states)$/.test(s)) return 'reuse_us_sponsor';
+  if (/^(?:gender|gender identity|what is your gender(?: identity)?|please select your gender)(?: \(optional\))?$/.test(s)) return 'reuse_gender';
+  return null;
+}
+
 function questionKey(q) {
+  if (preferenceKey(q.label)==='reuse_relocate') return 'relocation';
+  if (preferenceKey(q.label)==='reuse_us_authorized') return 'work_authorization';
+  if (/citizen/i.test(q.label) || preferenceKey(q.label) || /gender/i.test(q.label)) return 'q:' + slug(q.label);
   return standardKey(q.label) || `q:${slug(q.label) || q.id || q.name || 'question'}`;
 }
 
 function answerText(key, ctx) {
   const direct = valueFor(key, ctx);
+  if (key === 'phone' || key === 'location') {
+    return [direct, ctx.savedAnswers?.[key]].find(v => v && require('./contact').validContact(key, v)) || '';
+  }
   if (direct) return direct;
   const bag = (ctx && ctx.savedAnswers) || {};
   const extra = bag[key];
@@ -131,6 +157,21 @@ function mapFields(questions, ctx) {
       required,
       options,
     };
+    const pref = preferenceKey(label);
+    if (pref) {
+      const saved = ctx.savedAnswers || {};
+      const specific = key === 'work_authorization' ? saved['q:us_authorization_reply'] : saved[key];
+      const answer = specific || saved[pref] || (key==='work_authorization' && !ctx.savedAnswers ? ctx.workAuthorization : '');
+      const exact = options.find(o => answer && String(o.label).trim().toLowerCase() === String(answer).toLowerCase());
+      const demographic = pref === 'reuse_gender' || pref === 'reuse_ethnicity';
+      const declines = demographic && answer === 'Prefer not to answer';
+      const choice = exact || (declines || (pref === 'reuse_gender' && !answer) ? declineOption(options) : null);
+      if (choice) answers.push({...entry,key:pref==="reuse_gender" ? "eeo_gender" : key,value:choice.label,optionValue:choice.value});
+      else if (!options.length && answer && (specific || !demographic) && (['text','textarea'].includes(type) || (type === 'number' && ['reuse_salary_usd','reuse_years','reuse_notice'].includes(pref))))
+        answers.push({...entry,value:answer});
+      else if (required) pushUnknown(unknownRequired,seenUnknown,entry);
+      continue;
+    }
     if (key === 'resume') {
       if (ctx.resumePath) {
         answers.push({ ...entry, value: ctx.resumeName || 'resume', filePath: ctx.resumePath });
@@ -195,4 +236,4 @@ function pushUnknown(list, seen, entry) {
   });
 }
 
-module.exports = { mapFields, standardKey, questionKey, slug, declineOption, splitName, isLegalKey };
+module.exports = { preferenceKey, mapFields, standardKey, questionKey, slug, declineOption, splitName, isLegalKey };

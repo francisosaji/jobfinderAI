@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useState } from 'react';
+import React, { useLayoutEffect, useContext, useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import Sidebar, { DASH_TABS, ICONS } from '../components/Sidebar.jsx';
 import Chat from '../components/Chat.jsx';
@@ -45,7 +45,54 @@ const PATH_TAB = {
   admin: 'admin',
 };
 
+function scheduleStatus(list) {
+  const active = [...new Set(list.filter(s => s.status === 'active').map(s => s.mode))];
+  if (active.includes('auto') && active.includes('smart')) return 'Auto + Smart';
+  if (active.includes('smart')) return 'Smart Apply';
+  if (active.includes('auto')) return 'Auto Apply';
+  return active.length ? 'Review First' : '';
+}
+
 export default function Dashboard({ user }) {
+  const themeKey = 'jobfinda.theme.' + (user?.id ?? 'local');
+  const [theme, setTheme] = useState('light');
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    const apply = value => {
+      const next = value === 'dark' ? 'dark' : 'light';
+      root.dataset.theme = next;
+      setTheme(next);
+    };
+    try { apply(localStorage.getItem(themeKey)); } catch { apply('light'); }
+    const sync = event => {
+      if (event.key === themeKey || event.key === null) apply(event.newValue);
+    };
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener('storage', sync);
+      delete root.dataset.theme;
+    };
+  }, [themeKey]);
+
+  function chooseTheme(next) {
+    document.documentElement.dataset.theme = next;
+    setTheme(next);
+    try { localStorage.setItem(themeKey, next); } catch { /* Session only */ }
+  }
+  const themePicker = (
+    <div className="theme-picker" role="group" aria-label="Dashboard theme">
+      {['light', 'dark'].map(value => (
+        <button key={value} type="button" aria-pressed={theme === value}
+          onClick={() => chooseTheme(value)}>
+          <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            {value === 'light' ? <><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></> :
+              <path d="M21 13A9 9 0 0 1 11 3a8 8 0 0 0 10 10Z"/>}
+          </svg>
+          {value === 'light' ? 'Light' : 'Dark'}
+        </button>
+      ))}
+    </div>
+  );
   const location = useLocation();
   const navigate = useNavigate();
   const [tab, setTab] = useState(() => {
@@ -99,7 +146,7 @@ export default function Dashboard({ user }) {
       try {
         const a = await api.getAutomation();
         const list = a.automations || a.schedules || a || [];
-        next.automationOn = list.some((s) => s.status === 'active');
+        next.automationOn = scheduleStatus(list);
       } catch { /* leave count off */ }
       try {
         const c = await api.getCredits();
@@ -153,12 +200,13 @@ export default function Dashboard({ user }) {
 
   return (
     <div className="dash">
-      <Sidebar user={liveUser} activeTab={tab} onSelect={selectTab} counts={{ ...counts, credits: counts.credits ?? balance }} />
+      <Sidebar themePicker={themePicker} user={liveUser} activeTab={tab} onSelect={selectTab} counts={{ ...counts, credits: counts.credits ?? balance }} />
       <div className="dash-main">
+        {themePicker}
         {tab === 'agent' && <section className="agent-overview" aria-label="Your job search">
           <button onClick={() => selectTab('jobs')}><strong>{counts.jobs ?? '…'}</strong>Job matches</button>
           <button onClick={() => selectTab('history')}><strong>{counts.attention ?? '…'}</strong>Review in history</button>
-          <button onClick={() => selectTab('automation')}><strong>{counts.automationOn ? 'Active' : 'Set up'}</strong>Schedule</button>
+          <button onClick={() => selectTab('automation')}><strong>{counts.automationOn || 'Set up'}</strong>Schedule</button>
           <button onClick={() => selectTab('credits')}><strong>{Number(counts.credits ?? balance).toLocaleString()}</strong>Buy credits</button>
         </section>}
         {liveUser?.emailVerified === false && !verifyDismissed && (
@@ -198,6 +246,7 @@ export default function Dashboard({ user }) {
           user={liveUser}
           onApplied={refreshUser}
           refreshUser={refreshUser}
+          onSchedulesChange={list => setCounts(old => ({ ...old, automationOn: scheduleStatus(list) }))}
           onHistoryChange={apps => setCounts(old => ({ ...old,
             history: apps.filter(a => !a.archived).length,
             attention: apps.filter(a => !a.archived && a.status !== 'submitted').length
@@ -227,4 +276,3 @@ export default function Dashboard({ user }) {
     </div>
   );
 }
-

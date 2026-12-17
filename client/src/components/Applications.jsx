@@ -7,7 +7,7 @@ import LiveForm, { AnswerCopies, LetterEditor } from './LiveHandoff.jsx';
 
 import './history.css';
 
-const groups = ['Submitted','Ready to submit','Action required','Pending confirmation','Archived'];
+const groups = ['Submitted','Ready to submit','Needs your attention','Awaiting confirmation','Archived'];
 const live = a => ['needs_live','needs_captcha'].includes(a.status);
 // Pending confirmation = needs_verification (a click may have happened,
 // no receipt seen) or the server's reviewState='verify'. Decided by the
@@ -127,7 +127,7 @@ export default function Applications({ refreshUser, onHistoryChange }) {
     try {
       const {changed} = await api.archiveHistory(selection,!archived);
       announce((archived ? 'Restored ' : 'Archived ') + changed + ' of ' + selection.length + ' selected. ' +
-        (changed < selection.length ? 'Some records changed. Review them again.' : archived ? 'Check Ready to submit or Action required.' : 'Restore anytime from Archived.'));
+        (changed < selection.length ? 'Some records changed. Review them again.' : archived ? 'Check Ready to submit or Needs your attention.' : 'Restore anytime from Archived.'));
       check([]); await load();
     } catch (err) { setError(err.message); }
     finally { setAnswering(''); }
@@ -312,7 +312,7 @@ export default function Applications({ refreshUser, onHistoryChange }) {
             </div>
             {open && <div className="jh-body">
               {archived && <p>Select this job and choose Restore selected to continue.</p>}
-              {tab===groups[2] && <div style={{background:'#eff6ff',padding:14,borderRadius:12,marginBottom:12}}>
+              {tab===groups[2] && <div style={{background:'var(--blue-soft)',padding:14,borderRadius:12,marginBottom:12}}>
                 <strong>{nextStep(a)}</strong>
                 <p style={{margin:'6px 0 10px'}}>{guidance[nextStep(a)]}</p>
                 {a.reviewState==='reopen' && !held && <button type="button" className="btn btn-sm"
@@ -366,12 +366,12 @@ export default function Applications({ refreshUser, onHistoryChange }) {
                     onSaved={coverLetter => setHistory(old => old.map(h => h.id === a.id ? { ...h, coverLetter } : h))} />
                 )}
                 {a.status === 'in_review' && (
-                  <details open={selected || group(a)===groups[1]} style={{ padding: 12, background: '#eff6ff', borderRadius: 12 }}>
+                  <details open={selected || group(a)===groups[1]} style={{ padding: 12, background: 'var(--blue-soft)', borderRadius: 12 }}>
                     <summary style={{ cursor: 'pointer', fontWeight: 600 }}>Review application</summary>
                     <p style={{whiteSpace:'pre-wrap'}}>{a.packet?.resumeTailored}</p>
                     <AnswerCopies fields={a.packet?.fields} resumeId={a.resumeId} />
                     {!direct && a.origin !== 'scheduled' && <p>Auto-apply unavailable. Use the posting link to finish on the employer site.</p>}
-                    {!a.packet?.unknownQuestions?.length && (direct || a.origin === 'scheduled') && <button type="button" className="btn btn-sm" disabled={!!answering || dirty[a.id]} onClick={() => submitDraft(a)}>Approve and submit · 5 credits</button>}
+                    {!a.packet?.unknownQuestions?.length && (direct || a.origin === 'scheduled') && <button type="button" className="btn btn-sm" disabled={!!answering || dirty[a.id]} onClick={() => submitDraft(a)}>Submit my application · 5 credits</button>}
                   </details>
                 )}
               </>}
@@ -402,7 +402,7 @@ export default function Applications({ refreshUser, onHistoryChange }) {
                   disabled={editing || !!answering}
                   value={stageOf(a)}
                   onChange={(e) => setStage(a, e.target.value)}
-                  style={{ padding: '8px 12px', border: '1.5px solid var(--border)', borderRadius: 10, background: '#fff', fontWeight: 600, color: 'var(--navy)' }}
+                  style={{ padding: '8px 12px', border: '1.5px solid var(--border)', borderRadius: 10, background: 'var(--card)', fontWeight: 600, color: 'var(--navy)' }}
                 >
                   {STAGES.map((s) => <option key={s}>{s}</option>)}
                 </select>
@@ -429,5 +429,3 @@ export default function Applications({ refreshUser, onHistoryChange }) {
     </div>
   );
 }
-
-

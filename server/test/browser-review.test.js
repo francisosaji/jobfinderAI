@@ -179,3 +179,39 @@ test('saved contact aliases work while verification stays out of applicant memor
   assert.equal(isAnswerableQuestion({key:'q:email_verification_code',label:'Email verification code'}),false);
 });
 
+
+
+test('guided menu only updates the selected field and rejects stale options', async t=>{
+  const browser = await require('playwright').chromium.launch();
+  t.after(async()=>{live.resetForTests();await browser.close();});
+  const page = await browser.newPage();
+  await page.setContent('<select required aria-label="Shift"><option value="" disabled selected>Pick</option><option>Day</option><option>Night</option></select>');
+  live.tryAdopt({page,applicationId:'menu',userId:'candidate'});
+  const input=body=>live.applyInput('candidate','menu',body);
+  const {field}=await input({type:'nextBlank'});
+  assert.deepEqual(field.choices.map(o=>o.label),['Day','Night']);
+  const pick={type:'choose',index:2,label:'Night',revision:field.revision};
+  await assert.rejects(input({...pick,label:'Day'}),{status:409});
+  await input(pick);
+  assert.equal(await page.locator('select').inputValue(),'Night');
+  await assert.rejects(input(pick),{status:409});
+});
+
+test('agent chooses a unique exact option from the linked list only',async t=>{
+  const {fillAnswers}=require('../src/ats/browser');
+  const browser=await require('playwright').chromium.launch();
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  await page.setContent(`<input role="combobox" id="eligible" aria-controls="mine" onclick="document.getElementById('mine').hidden=false">
+    <div role="listbox"><div role="option" onclick="throw Error('wrong list')">Yes</div></div>
+    <div role="listbox" id="mine" hidden><div role="option">Yes with conditions</div>
+    <div role="option" onclick="document.getElementById('eligible').value='Yes';this.parentElement.hidden=true">Yes</div></div>`);
+  const q={name:'eligible',label:'Eligible',key:'work_authorization',value:'Yes',required:true};
+  assert.deepEqual(await fillAnswers(page,[q]),[]);
+  assert.deepEqual(await fillAnswers(page,[{...q,value:'No'}]),['Eligible']);
+  assert.equal(await page.locator('#eligible').inputValue(),'Yes');
+  await page.locator('#eligible').fill('');
+  await page.locator('#mine').evaluate(el=>el.append(el.lastElementChild.cloneNode(true)));
+  assert.deepEqual(await fillAnswers(page,[q]),['Eligible']);
+  assert.equal(await page.locator('#eligible').inputValue(),'');
+});

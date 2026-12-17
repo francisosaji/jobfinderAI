@@ -57,7 +57,7 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
   // (first name + credit balance); guests get the generic greeting.
   const firstName = (user?.name || '').trim().split(/\s+/)[0];
   const greeting = firstName
-    ? `Welcome back, ${firstName} — continuing where you left off. You have ${Number(user?.credits ?? 0).toLocaleString()} credits in your account. Scanning and tailoring are included; each confirmed submission costs 5 credits. Tell me what job you're looking for, or tap “Prepare draft” on any posting, select up to 10 jobs, or say “apply all jobs” — I’ll ask for missing answers and verification. Schedule draft preparation under Automation.`
+    ? `Welcome back, ${firstName} — continuing where you left off. You have ${Number(user?.credits ?? 0).toLocaleString()} credits in your account. Scanning and tailoring are included; each confirmed submission costs 5 credits. Tell me what job you're looking for, or tap “Prepare application” on any posting, select up to 10 jobs, or say “apply all jobs” — I’ll ask for missing answers and verification. Choose Review First, Smart Apply or Auto Apply under Automation.`
     : `Hi! I'm Jobfinda AI. Tell me what job you're looking for and I'll scout the boards and apply for you — while you watch.`;
   const [messages, setMessages] = useState([
     { from: 'agent', text: greeting },
@@ -244,7 +244,7 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
                               disabled={busy}
                               onClick={() => sendText(`prepare application for job ${job.listIndex || 1}`)}
                             >
-                              Prepare draft
+                              Prepare application
                             </button>
                             </>}
                             {m.prepared && user && (
@@ -282,7 +282,7 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
                 <span className="msg-label">Jobfinda AI agent</span>
                 <div className="msg msg-agent typing-bubble" style={{
                   width: '100%', maxWidth: '100%', boxSizing: 'border-box',
-                  background: '#eff6ff', color: '#153e95', border: '1px solid #93c5fd',
+                  background: 'var(--blue-soft)', color: 'var(--blue-dark)', border: '1px solid #93c5fd',
                   borderLeft: '4px solid #2563eb', padding: 16, borderRadius: 12,
                 }} role="status" aria-live="polite">
                   <span className="typing-dots" aria-hidden="true"><span /><span /><span /></span>

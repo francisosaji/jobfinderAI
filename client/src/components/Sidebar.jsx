@@ -28,14 +28,14 @@ export const DASH_TABS = [
   { id: 'settings', label: 'Settings', short: 'Settings' },
 ];
 
-export default function Sidebar({ user, activeTab, onSelect, counts = {} }) {
+export default function Sidebar({ themePicker, user, activeTab, onSelect, counts = {} }) {
   const isSuperAdmin = user?.role === 'super_admin';
   const initial = (user?.name || user?.email || 'J').trim().charAt(0).toUpperCase();
   const labelFor = (tab) => {
     let label = tab.label;
     if (tab.id === 'jobs' && counts.jobs != null) label = `Jobs (${counts.jobs})`;
     if (tab.id === 'history' && counts.history != null) label = `Job History (${counts.history})`;
-    if (tab.id === 'automation' && counts.automationOn) label = 'Automation · On';
+    if (tab.id === 'automation' && counts.automationOn) label = 'Automation · ' + counts.automationOn;
     if (tab.id === 'credits' && counts.credits != null) label = `Credits (${Number(counts.credits).toLocaleString()})`;
     if (tab.id === 'settings' && isSuperAdmin) label = 'Settings · Super Admin';
     return label;
@@ -69,6 +69,7 @@ export default function Sidebar({ user, activeTab, onSelect, counts = {} }) {
           </button>
         )}
       </nav>
+      {themePicker}
       <div className="sidebar-user">
         <div className="sidebar-avatar" aria-hidden="true">{initial}</div>
         <strong>{user?.name || 'Job seeker'}</strong>
