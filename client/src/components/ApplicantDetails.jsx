@@ -5,6 +5,11 @@ const fields = [
   ['location', 'Current city and region', 'text'],
   ['phone', 'Phone with country code', 'tel'],
   ['linkedin', 'LinkedIn URL', 'url'],
+  ['reuse_salary_usd', 'Desired annual base salary in USD (whole dollars)', 'text'],
+  ['reuse_years', 'Total years of professional experience (whole years)', 'text'],
+  ['reuse_notice', 'Availability · notice period in days (0 if immediate)', 'text'],
+  ['reuse_education', 'Highest degree earned', 'text'],
+  ['reuse_certifications', 'Professional certifications', 'text'],
   ['website', 'Portfolio URL', 'url'],
 ];
 
@@ -13,6 +18,8 @@ const preferences = [
   ['reuse_us_citizen','Are you a U.S. citizen?',yesNo],
   ['reuse_us_authorized','Are you authorized to work in the United States?',yesNo],
   ['reuse_us_sponsor','Will you now or in the future require visa sponsorship in the United States?',yesNo],
+  ['reuse_relocate','Are you willing to relocate?',yesNo],
+  ['reuse_ethnicity','Are you Hispanic or Latino? (voluntary)', ['Yes','No','Prefer not to answer']],
   ['reuse_gender','Gender (voluntary)', ['Male','Female','Man','Woman','Non-binary','Prefer not to answer']]
 ];
 export default function ApplicantDetails() {
@@ -37,7 +44,7 @@ export default function ApplicantDetails() {
   };
   return <section className="card" style={{ marginBottom: 20 }}>
     <h3>Application details</h3>
-    <p className="small muted">These optional answers can be shared with employers when you apply. Use your current city here. Set remote work preferences in Jobs. Clear a field and save to remove it.</p>
+    <p className="small muted">Save only details you want shared automatically on matching forms, including scheduled applications. Leave any field blank to opt out. Use your current city here. Set remote work preferences in Jobs. Clear a field and save to remove it.</p>
     {values && <form onSubmit={save}>
       <div className="grid-2">
         {fields.map(([key, label, type]) => <div key={key} className="field">
@@ -46,7 +53,7 @@ export default function ApplicantDetails() {
             onChange={e => { setMessage(''); setValues({ ...values, [key]: e.target.value }); }} />
         </div>)}
       </div>
-      <fieldset style={{border:'1px solid #d7e2ef',borderRadius:12,padding:16,margin:'14px 0',minWidth:0}}>
+      <fieldset style={{border:'1px solid var(--border)',borderRadius:12,padding:16,margin:'14px 0',minWidth:0}}>
         <legend>Optional screening answers</legend>
         <p className="small">Choose only answers you want Jobfinda to save and share automatically on matching forms, including scheduled applications. Leave each blank to opt out. Select “Do not reuse” and save to remove a preference. Existing drafts and submitted answers stay unchanged.</p>
         <div className="grid-2">
@@ -66,4 +73,3 @@ export default function ApplicantDetails() {
     {message && <p role="status">{message}</p>}
   </section>;
 }
-

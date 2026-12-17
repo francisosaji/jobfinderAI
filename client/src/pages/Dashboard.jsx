@@ -45,6 +45,14 @@ const PATH_TAB = {
   admin: 'admin',
 };
 
+function scheduleStatus(list) {
+  const active = [...new Set(list.filter(s => s.status === 'active').map(s => s.mode))];
+  if (active.includes('auto') && active.includes('smart')) return 'Auto + Smart';
+  if (active.includes('smart')) return 'Smart Apply';
+  if (active.includes('auto')) return 'Auto Apply';
+  return active.length ? 'Review First' : '';
+}
+
 export default function Dashboard({ user }) {
   const themeKey = 'jobfinda.theme.' + (user?.id ?? 'local');
   const [theme, setTheme] = useState('light');
@@ -138,7 +146,7 @@ export default function Dashboard({ user }) {
       try {
         const a = await api.getAutomation();
         const list = a.automations || a.schedules || a || [];
-        next.automationOn = list.some((s) => s.status === 'active');
+        next.automationOn = scheduleStatus(list);
       } catch { /* leave count off */ }
       try {
         const c = await api.getCredits();
@@ -198,7 +206,7 @@ export default function Dashboard({ user }) {
         {tab === 'agent' && <section className="agent-overview" aria-label="Your job search">
           <button onClick={() => selectTab('jobs')}><strong>{counts.jobs ?? '…'}</strong>Job matches</button>
           <button onClick={() => selectTab('history')}><strong>{counts.attention ?? '…'}</strong>Review in history</button>
-          <button onClick={() => selectTab('automation')}><strong>{counts.automationOn ? 'Active' : 'Set up'}</strong>Schedule</button>
+          <button onClick={() => selectTab('automation')}><strong>{counts.automationOn || 'Set up'}</strong>Schedule</button>
           <button onClick={() => selectTab('credits')}><strong>{Number(counts.credits ?? balance).toLocaleString()}</strong>Buy credits</button>
         </section>}
         {liveUser?.emailVerified === false && !verifyDismissed && (
@@ -238,6 +246,7 @@ export default function Dashboard({ user }) {
           user={liveUser}
           onApplied={refreshUser}
           refreshUser={refreshUser}
+          onSchedulesChange={list => setCounts(old => ({ ...old, automationOn: scheduleStatus(list) }))}
           onHistoryChange={apps => setCounts(old => ({ ...old,
             history: apps.filter(a => !a.archived).length,
             attention: apps.filter(a => !a.archived && a.status !== 'submitted').length
@@ -267,4 +276,3 @@ export default function Dashboard({ user }) {
     </div>
   );
 }
-

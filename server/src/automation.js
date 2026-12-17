@@ -34,7 +34,7 @@ const settings = z.object({
   maxCreditsPerDay: z.number().int().min(5).max(100),
   minMatch: z.number().int().min(0).max(100),
   savedSearch: z.object({ query: z.string().trim().max(250).optional() }).strict(),
-  name: z.string().max(100), mode: z.enum(['review','auto']),
+  name: z.string().max(100), mode: z.enum(['review','smart','auto']),
   status: z.enum(['active','paused','cancelled']),
 }).partial();
 function validate(data) {
@@ -105,7 +105,10 @@ async function runAutomation(input) {
   const p = d.prepare('SELECT * FROM profiles WHERE user_id=? ORDER BY updated_at DESC LIMIT 1').get(user.id);
   const query = a.savedSearch.query || p?.role_title;
   if (!query?.trim()) return stop('Set a target job title');
-  const auto = a.mode === 'auto';
+  const smart = a.mode === 'smart';
+  const auto = smart || a.mode === 'auto';
+  if (smart) summary.forReview = 0;
+  if (auto && !require('./ats/submit').autoSubmitEnabled()) return stop('Automatic submission is disabled');
   if (auto && !d.prepare("SELECT 1 FROM resumes WHERE user_id=? AND length(trim(text_content))>0 ORDER BY created_at DESC LIMIT 1").get(user.id)) return stop('Upload a readable resume');
   const day = localTime(a.timezone).date;
   const claimed = d.prepare('INSERT OR IGNORE INTO schedule_runs VALUES (?,?,?)').run(a.id,day,nowIso());
@@ -118,8 +121,10 @@ async function runAutomation(input) {
   try {
     const jobs = await scanJobs({query, location:profile.location, workType:profile.workType, minMatch:a.minMatch}, profile);
     summary.discovered = jobs.length;
+    // Prioritize eligible strong matches while keeping weaker drafts within the daily limit.
+    if (smart) jobs.sort((a,b) => b.matchScore - a.matchScore);
     for (const job of jobs) {
-      if (!active() || (auto ? summary.attempts : summary.prepared) >= max || summary.prepared >= 30) break;
+      if (!active() || (auto && !smart ? summary.attempts : summary.prepared) >= max || summary.prepared >= 30) break;
       if (auto && d.prepare('SELECT credits FROM users WHERE id=?').get(user.id).credits < COST_PER_APPLICATION) break;
       if (listingConflict(job, profile, true) || !(job.matchScore >= a.minMatch) ||
           d.prepare('SELECT 1 FROM applications WHERE user_id=? AND job_id=?').get(user.id,job.id)) {
@@ -131,12 +136,17 @@ async function runAutomation(input) {
         const questions = (draft.unknownQuestions || []).filter(require('./ats/answers').isAnswerableQuestion);
         if (questions.length) require('./agent').setPendingAts(user.id, questions.map(q => ({...q, jobId:job.id})));
         if (!auto) continue;
+        if (smart && !(Number.isFinite(job.matchScore) && job.matchScore >= 70 && job.matchScore <= 100)) {
+          summary.forReview++;
+          continue;
+        }
         if (!active()) break;
         if (!draft.packet.resumeTailored?.trim() || draft.unknownQuestions?.length ||
             listingConflict({...job,atsQuestions:draft.packet.atsQuestions},profile,true)) {
           summary.needsAccount++; continue;
         }
         if (!job.canAutoSubmit && job.applyType !== 'email') { summary.needsAccount++; continue; }
+        if (!require('./ats/submit').autoSubmitEnabled()) break;
         summary.attempts++;
         const result = await submitApplication(user.id,job.id);
         if (result.application?.status === 'submitted') summary.applied++;
@@ -150,7 +160,7 @@ async function runAutomation(input) {
   } catch { summary.failed++; }
   d.prepare('UPDATE automations SET last_run_at=?, last_summary=? WHERE id=?').run(nowIso(),JSON.stringify(summary),a.id);
   if (summary.prepared || summary.failed) require('./email').notify(d,user.id,'automation','Scheduled search',
-    summary.applied + ' submitted, ' + summary.needsAccount + ' need attention, ' + summary.failed + ' failed. Review Job History.');
+    summary.applied + ' submitted, ' + (summary.forReview || 0) + ' awaiting review, ' + summary.needsAccount + ' need attention, ' + summary.failed + ' failed. Review Job History.');
   return summary;
 }
 

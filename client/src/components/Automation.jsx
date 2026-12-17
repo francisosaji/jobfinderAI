@@ -7,7 +7,9 @@ const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 // Automation / Schedule (Muse v34) — status pill, three assurance boxes,
 // days/time/timezone/saved-search form. Defaults: 1 application/day,
 // max 5 credits/day, minimum match 60.
-export default function Automation({ user }) {
+const modeLabel = mode => ({smart:'Smart Apply',auto:'Auto Apply',review:'Review First'}[mode] || 'Review First');
+
+export default function Automation({ user, onSchedulesChange }) {
   const [schedules, setSchedules] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -27,7 +29,7 @@ export default function Automation({ user }) {
 
   const load = () => {
     api.getAutomation()
-      .then((data) => { setEnabled(!!data.autoSubmitEnabled); setSchedules(data.automations || []); })
+      .then((data) => { setEnabled(!!data.autoSubmitEnabled); setSchedules(data.automations || []); onSchedulesChange?.(data.automations || []); })
       .catch((err) => setError(err.message || 'Could not load automation schedules.'))
       .finally(() => setLoading(false));
   };
@@ -51,6 +53,7 @@ export default function Automation({ user }) {
     try {
       await api.saveAutomation({
         mode: form.mode,
+        authorized: e.currentTarget.elements.authorize?.checked === true,
         days: form.days,
         timeOfDay: form.time,
         timezone: form.timezone,
@@ -59,7 +62,7 @@ export default function Automation({ user }) {
         minMatch: form.minMatch,
         savedSearch: form.savedSearch ? { query: form.savedSearch } : {},
       });
-      setNotice(form.mode === 'auto' ? 'Auto-apply enabled for this schedule. You can pause future submissions below.' : 'Review mode saved. Drafts will wait for your approval.');
+      setNotice(form.mode !== 'review' ? modeLabel(form.mode) + ' enabled for this schedule. You can pause future submissions below.' : 'Review mode saved. Drafts will wait for your approval.');
       set('mode', 'review');
       load();
     } catch (err) {
@@ -71,6 +74,10 @@ export default function Automation({ user }) {
 
   const act = async (id, action) => {
     setError('');
+    const schedule = schedules.find(s => s.id === id);
+    if (action === 'run-now' && schedule?.mode !== 'review' &&
+        !window.confirm('Start ' + modeLabel(schedule.mode) + ' now? This can send applications to employers and use up to ' +
+          Math.min(schedule.maxCreditsPerDay, schedule.applicationsPerDay * 5) + ' credits.')) return;
     const pastTense = { 'run-now': 'ran now', pause: 'paused', resume: 'resumed', cancel: 'cancelled' }[action] || `${action}d`;
     try {
       const result = await api.automationAction(id, action);
@@ -85,7 +92,7 @@ export default function Automation({ user }) {
     return (
       <div>
         <h1>Automation / Schedule</h1>
-        <p className="muted">Choose when Jobfinda searches for jobs and prepares drafts.</p>
+        <p className="muted">Choose when to search and which applications Jobfinda can send for you.</p>
         <div className="card">
           <p>Create a free account to set up automation — you get 15 free credits on signup.</p>
           <a className="btn" href="/signup">Create free account</a>
@@ -101,7 +108,7 @@ export default function Automation({ user }) {
     <div>
       <h1>Automation / Schedule</h1>
       <p className="muted" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-        Choose when Jobfinda searches for jobs and prepares drafts.
+        Choose when to search and which applications Jobfinda can send for you.
         <span className={`pill ${statusLabel === 'Active' ? 'pill-green' : 'pill-grey'}`}>{statusLabel}</span>
       </p>
 
@@ -160,14 +167,17 @@ export default function Automation({ user }) {
           </div>
           <fieldset style={{border:'1px solid var(--border)',borderRadius:14,padding:16,marginBottom:16,minWidth:0}}>
             <legend>Application mode</legend>
-            <label><input type="radio" name="mode" checked={form.mode === 'review'} onChange={() => set('mode','review')} /> Prepare drafts for my review</label>
-            <p className="small muted">Review each packet in Job History. No automatic submissions.</p>
-            <label><input type="radio" name="mode" disabled={!enabled} checked={form.mode === 'auto'} onChange={() => set('mode','auto')} /> Auto-apply on my behalf</label>
-            {!enabled ? <p className="small muted">Automatic submission is off. Schedule a search to prepare drafts in Job History.</p> : <p className="small muted">Send my resume, cover letter and saved answers to matching employers on supported forms or approved email addresses. Each confirmed form or mail server acceptance costs 5 credits. Unanswered questions and verification steps wait in Job History.</p>}
-            <p className="small">Once per local day per schedule, including Run now. Each schedule has its own limit. Pausing stops new submissions.</p>
-            {form.mode === 'auto' && <label><input type="checkbox" key={JSON.stringify(form)} required /> I authorize up to {Math.min(form.applicationsPerDay, Math.floor(form.maxCreditsPerDay / 5))} applications per day under these settings.</label>}
+            <label><input type="radio" name="mode" checked={form.mode === 'review'} onChange={() => set('mode','review')} /> Review First</label>
+            <p className="small muted">Review each application in Job History. Nothing is sent automatically.</p>
+            <label><input type="radio" name="mode" disabled={!enabled} checked={form.mode === 'auto'} onChange={() => set('mode','auto')} /> Auto Apply</label>
+            <p className="small muted">Send eligible applications that meet your minimum match of {form.minMatch}%.</p>
+            <label><input type="radio" name="mode" disabled={!enabled} checked={form.mode === 'smart'} onChange={() => set('mode','smart')} /> Smart Apply <span className="pill pill-green">Recommended</span></label>
+            <p className="small muted">Start with the strongest matches. Send eligible applications at {Math.max(70,form.minMatch)}% or higher.{form.minMatch < 70 ? ' Keep matches from your minimum up to 69% for review.' : ' Your minimum already excludes weaker matches.'} Drafts count toward this schedule’s application limit.</p>
+            {!enabled ? <p className="small muted">Automatic submission is off. Schedule a search to prepare drafts in Job History.</p> : form.mode !== 'review' && <p className="small muted">Send my resume, cover letter and saved answers to matching employers on supported forms or approved email addresses. Each confirmed form or mail server acceptance costs 5 credits. Unanswered questions and verification steps wait in Job History.</p>}
+            <p className="small">Once per local day per schedule, including manual runs. A new schedule can run today if its time has passed. Each schedule has its own limit. Pausing stops new submissions.</p>
+            {form.mode !== 'review' && <label><input name="authorize" type="checkbox" key={JSON.stringify(form)} required /> I authorize up to {Math.min(form.applicationsPerDay, Math.floor(form.maxCreditsPerDay / 5))} applications per day under these settings.</label>}
           </fieldset>
-          <button type="submit" className="btn" disabled={busy}>{busy ? 'Saving…' : form.mode === 'auto' ? 'Enable auto-apply' : 'Save review schedule'}</button>
+          <button type="submit" className="btn" disabled={busy || (form.mode !== 'review' && !enabled)}>{busy ? 'Saving…' : form.mode !== 'review' ? 'Enable ' + modeLabel(form.mode) : 'Save review schedule'}</button>
         </form>
       </div>
 
@@ -181,8 +191,8 @@ export default function Automation({ user }) {
           <div key={s.id} className="card" style={{ marginBottom: 12 }}>
             <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
               <div style={{ flex: '1 1 220px' }}>
-                <p><strong>{s.mode === 'auto' ? 'Auto-apply' : 'Review drafts'}</strong></p>
-                {s.lastSummary && <p className="small" role="status">Last run · {s.lastSummary.prepared} prepared · {s.lastSummary.applied} submitted · {s.lastSummary.needsAccount} need attention · {s.lastSummary.skipped} skipped · {s.lastSummary.failed} failed</p>}
+                <p><strong>{modeLabel(s.mode)}</strong></p>
+                {s.lastSummary && <p className="small" role="status">Last run · {s.lastSummary.prepared} prepared {s.lastSummary.forReview > 0 && <>· {s.lastSummary.forReview} awaiting review </>} · {s.lastSummary.applied} submitted · {s.lastSummary.needsAccount} need attention · {s.lastSummary.skipped} skipped · {s.lastSummary.failed} failed</p>}
                 <strong>{(s.days || []).join(', ')} at {s.timeOfDay || s.time} {s.timezone ? `(${s.timezone})` : ''}</strong>
                 <p className="small muted" style={{ margin: '4px 0 0' }}>
                   {s.applicationsPerDay} applications/day · max {s.maxCreditsPerDay} credits/day ·
@@ -191,7 +201,7 @@ export default function Automation({ user }) {
                 <span className={`pill ${s.status === 'active' ? 'pill-green' : 'pill-amber'}`}>{s.status || 'Active'}</span>
               </div>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <button type="button" className="btn btn-outline btn-sm" disabled={s.status !== 'active'} onClick={() => act(s.id, 'run-now')}>Run now</button>
+                <button type="button" className="btn btn-outline btn-sm" disabled={s.status !== 'active'} onClick={() => act(s.id, 'run-now')}>{s.mode === 'review' ? 'Prepare applications now' : 'Start applying now'}</button>
                 {s.status === 'cancelled' ? null : s.status === 'paused' ? (
                   <button type="button" className="btn btn-outline btn-sm" onClick={() => act(s.id, 'resume')}>Resume</button>
                 ) : (

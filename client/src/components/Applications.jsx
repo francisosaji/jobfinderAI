@@ -7,7 +7,7 @@ import LiveForm, { AnswerCopies, LetterEditor } from './LiveHandoff.jsx';
 
 import './history.css';
 
-const groups = ['Submitted','Ready to submit','Action required','Pending confirmation','Archived'];
+const groups = ['Submitted','Ready to submit','Needs your attention','Awaiting confirmation','Archived'];
 const live = a => ['needs_live','needs_captcha'].includes(a.status);
 const pending = a => a.reviewState === 'verify' || a.awaitingReceipt || /unconfirmed|check for a receipt/i.test(a.failureReason || '');
 const supported = a => a.packet?.job?.autoSubmitEnabled && a.packet?.job?.canAutoSubmit;
@@ -120,7 +120,7 @@ export default function Applications({ refreshUser, onHistoryChange }) {
     try {
       const {changed} = await api.archiveHistory(selection,!archived);
       announce((archived ? 'Restored ' : 'Archived ') + changed + ' of ' + selection.length + ' selected. ' +
-        (changed < selection.length ? 'Some records changed. Review them again.' : archived ? 'Check Ready to submit or Action required.' : 'Restore anytime from Archived.'));
+        (changed < selection.length ? 'Some records changed. Review them again.' : archived ? 'Check Ready to submit or Needs your attention.' : 'Restore anytime from Archived.'));
       check([]); await load();
     } catch (err) { setError(err.message); }
     finally { setAnswering(''); }
@@ -286,7 +286,7 @@ export default function Applications({ refreshUser, onHistoryChange }) {
                     <p style={{whiteSpace:'pre-wrap'}}>{a.packet?.resumeTailored}</p>
                     <AnswerCopies fields={a.packet?.fields} resumeId={a.resumeId} />
                     {!direct && a.origin !== 'scheduled' && <p>Auto-apply unavailable. Use the posting link to finish on the employer site.</p>}
-                    {!a.packet?.unknownQuestions?.length && (direct || a.origin === 'scheduled') && <button type="button" className="btn btn-sm" disabled={!!answering || dirty[a.id]} onClick={() => submitDraft(a)}>Approve and submit · 5 credits</button>}
+                    {!a.packet?.unknownQuestions?.length && (direct || a.origin === 'scheduled') && <button type="button" className="btn btn-sm" disabled={!!answering || dirty[a.id]} onClick={() => submitDraft(a)}>Submit my application · 5 credits</button>}
                   </details>
                 )}
               </>}
@@ -344,5 +344,3 @@ export default function Applications({ refreshUser, onHistoryChange }) {
     </div>
   );
 }
-
-

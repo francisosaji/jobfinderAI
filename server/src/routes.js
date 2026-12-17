@@ -138,6 +138,8 @@ router.put('/profile/application-answers', auth.requireAuth, (req, res) => {
   const body = req.body || {};
   const entries = body.answers && typeof body.answers === 'object' ? body.answers : body;
   const allowed = {
+    reuse_relocate: ['Yes','No'],
+    reuse_ethnicity: ['Yes','No','Prefer not to answer'],
     reuse_us_citizen: ['Yes','No'],
     reuse_gender: ['Male','Female','Man','Woman','Non-binary','Prefer not to answer'],
     reuse_us_authorized: ['Yes','No'],
@@ -147,9 +149,20 @@ router.put('/profile/application-answers', auth.requireAuth, (req, res) => {
     if (key in entries && entries[key] !== '' && !choices.includes(entries[key]))
       return res.status(400).json({error:'Invalid saved preference.'});
   }
+  const formats = {
+    reuse_salary_usd: /^[1-9][0-9]{0,8}$/,
+    reuse_years: /^(?:0|[1-9][0-9]?)$/,
+    reuse_notice: /^(?:0|[1-9][0-9]{0,2})$/,
+    reuse_education: /^[^\r\n]{1,500}$/,
+    reuse_certifications: /^[^\r\n]{1,500}$/,
+  };
+  for (const [key, pattern] of Object.entries(formats)) {
+    if (key in entries && (typeof entries[key] !== 'string' || (entries[key].trim() && !pattern.test(entries[key].trim()))))
+      return res.status(400).json({error:'Check your saved answers. Use whole numbers for salary, experience and notice.'});
+  }
   if (body.clearEmpty === true) {
     if (/^remote$/i.test(String(entries.location || "").trim())) return res.status(400).json({ error: "Use a city or leave the location blank." });
-    for (const key of ["location", "phone", "linkedin", "website", ...Object.keys(allowed)]) {
+    for (const key of ["location", "phone", "linkedin", "website", ...Object.keys(allowed), ...Object.keys(formats)]) {
       if (typeof entries[key] === "string" && !entries[key].trim()) {
         getDb().prepare("DELETE FROM application_answers WHERE user_id=? AND question_key=?").run(req.user.id, key);
       }
@@ -442,7 +455,9 @@ router.post('/notifications/:id/read', auth.requireAuth, (req, res) => {
 // ---- Automation ----
 router.get('/automations', auth.requireAuth, (req, res) => res.json({ autoSubmitEnabled: require('./ats/submit').autoSubmitEnabled(), automations: automation.listAutomations(req.user.id) }));
 router.post('/automations', auth.requireAuth, asyncHandler(async (req, res) => {
-  if (req.body?.mode === 'auto' && !require('./ats/submit').autoSubmitEnabled()) {
+  if (req.body?.mode === 'smart' && req.body.authorized !== true)
+    return res.status(400).json({ error: 'Confirm Smart Apply before scheduling.' });
+  if (['auto','smart'].includes(req.body?.mode) && !require('./ats/submit').autoSubmitEnabled()) {
     return res.status(409).json({ error: 'Automatic board submission is off. Choose review mode.' });
   }
   res.status(201).json({ automation: automation.createAutomation(req.user.id, req.body || {}) });
@@ -501,6 +516,3 @@ router.get('/admin/audit', auth.requireAuth, admin.requireSuperAdmin, (req, res)
 });
 
 module.exports = router;
-
-
-
