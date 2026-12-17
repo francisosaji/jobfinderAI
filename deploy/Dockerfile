@@ -12,12 +12,19 @@ RUN if [ -f client/package.json ]; then cd client && npm ci && npm run build; el
 FROM node:24-bookworm-slim AS server
 WORKDIR /app
 ENV NODE_ENV=production
+# The commit SHA of the code in this image. The image has no .git
+# checkout (see .dockerignore), so `git rev-parse` cannot work inside
+# it — the builder must pass --build-arg GIT_COMMIT=<sha> (the deploy
+# receiver does; docker-compose.yml forwards ${GIT_COMMIT}). Without
+# it, /api/version reports commit null.
+ARG GIT_COMMIT
 COPY server/package.json server/package-lock.json* ./server/
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 RUN cd server && (npm ci --omit=dev || npm install --omit=dev) && \
     npx playwright install --with-deps chromium && \
     apt-get install -y --no-install-recommends wget && rm -rf /var/lib/apt/lists/*
 COPY server ./server
+RUN if [ -n "$GIT_COMMIT" ]; then printf '{"commit":"%s"}' "$GIT_COMMIT" > /app/server/build-info.json; fi
 COPY --from=client-build /app/client/dist ./client/dist
 EXPOSE 3000
 VOLUME ["/app/server/data"]

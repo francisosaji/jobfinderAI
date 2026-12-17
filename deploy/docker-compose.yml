@@ -7,6 +7,10 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
+      args:
+        # Forwarded into the image so /api/version reports the real
+        # commit: GIT_COMMIT=$(git rev-parse HEAD) docker compose build
+        GIT_COMMIT: ${GIT_COMMIT:-}
     container_name: jobfinda-ai
     restart: unless-stopped
     ports:

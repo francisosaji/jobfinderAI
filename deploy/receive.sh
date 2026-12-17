@@ -25,7 +25,7 @@ trap 'rm -rf "$work"' EXIT
 repo=https://github.com/francisosaji/jobfinderAI.git
 git clone --quiet --depth 1 --branch main "$repo" "$work"
 [[ $(git -C "$work" rev-parse HEAD) == "$RELEASE" ]] || { echo 'Superseded release'; exit 1; }
-docker build --pull --label "org.opencontainers.image.revision=$RELEASE" -f "$work/deploy/Dockerfile" -t "jobfinda-release:$RELEASE" "$work"
+docker build --pull --build-arg GIT_COMMIT=$RELEASE --label "org.opencontainers.image.revision=$RELEASE" -f "$work/deploy/Dockerfile" -t "jobfinda-release:$RELEASE" "$work"
 [[ $(git ls-remote "$repo" refs/heads/main | cut -f1) == "$RELEASE" ]] || exit 1
 prev=$("${compose[@]}" ps -q app)
 if [[ -z $prev ]]; then

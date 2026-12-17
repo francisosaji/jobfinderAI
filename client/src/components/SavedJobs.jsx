@@ -47,7 +47,8 @@ export default function SavedJobs({ onSelectTab }) {
           </div>
           <div className="job-actions">
             <button type="button" className="btn btn-outline btn-sm" onClick={() => unsave(job)}>Remove</button>
-            {job.url && <a className="btn-ghost btn-sm" href={job.url} target="_blank" rel="noreferrer">View posting <ExternalIcon size={14} /></a>}
+            {job.url && <a className="btn-ghost btn-sm" href={job.listingUrl || job.url} target="_blank" rel="noreferrer">View posting <ExternalIcon size={14} /></a>}
+            {job.applyUrl && job.applyUrl !== (job.listingUrl || job.url) && <a className="btn-ghost btn-sm" href={job.applyUrl} target="_blank" rel="noreferrer">Open application form <ExternalIcon size={14} /></a>}
           </div>
         </div>
       ))}

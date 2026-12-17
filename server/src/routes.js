@@ -60,15 +60,9 @@ router.get('/health', asyncHandler(async (_req, res) => {
 router.get('/boards', (_req, res) => res.json({ boards: BOARDS }));
 
 // Build identity shown in the Settings footer, so support can tell which
-// code a user is actually running. The commit comes from the deploy
-// environment when set, otherwise from the git checkout the server runs
-// from; when neither is available it is null, never a guess.
-let appCommit = process.env.GIT_COMMIT || process.env.JOBFINDA_COMMIT || null;
-if (!appCommit) {
-  try {
-    appCommit = require('child_process').execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: __dirname, encoding: 'utf8', timeout: 5000 }).trim() || null;
-  } catch { appCommit = null; }
-}
+// code a user is actually running. See src/buildInfo.js: env, then the
+// build-info.json the Docker build writes, then git in a live checkout.
+const appCommit = require('./buildInfo').resolveCommit();
 let appVersion = '1.0.0';
 try { appVersion = require('../package.json').version || appVersion; } catch { /* keep default */ }
 router.get('/version', (_req, res) => res.json({ version: appVersion, commit: appCommit }));
@@ -193,10 +187,19 @@ router.put('/profile/application-answers', auth.requireAuth, (req, res) => {
     reuse_notice: /^(?:0|[1-9][0-9]{0,2})$/,
     reuse_education: /^[^\r\n]{1,500}$/,
     reuse_certifications: /^[^\r\n]{1,500}$/,
+    // Office days is a whole number of days a week (0–7); a start date
+    // is a real calendar date, never a number of days of notice.
+    office_days_per_week: /^(?:[0-7])$/,
+    start_date: /^\d{4}-\d{2}-\d{2}$/,
   };
   for (const [key, pattern] of Object.entries(formats)) {
     if (key in entries && (typeof entries[key] !== 'string' || (entries[key].trim() && !pattern.test(entries[key].trim()))))
-      return res.status(400).json({error:'Check your saved answers. Use whole numbers for salary, experience and notice.'});
+      return res.status(400).json({error:'Check your saved answers. Use whole numbers for salary, experience, notice and office days, and a real date (YYYY-MM-DD) for your start date.'});
+  }
+  if (typeof entries.start_date === 'string' && entries.start_date.trim()) {
+    const d = new Date(entries.start_date.trim() + 'T00:00:00Z');
+    if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== entries.start_date.trim())
+      return res.status(400).json({ error: 'Start date must be a real date, for example 2026-12-28.' });
   }
   // A consent sentence must never again land in a contact field: reject
   // it at the door with a message that says which field to fix.
@@ -263,6 +266,16 @@ router.get('/jobs/:id', auth.requireAuth, (req, res) => {
   if (!row) return res.status(404).json({ error: 'job not found' });
   res.json({ job: serializeJob(row) });
 });
+// A board posting may link out to a live ATS form. Check the posting
+// page once and route the job through the ATS adapter when a form is
+// found; otherwise the job honestly stays on the board path.
+router.post('/jobs/:id/resolve-ats', auth.requireAuth, asyncHandler(async (req, res) => {
+  const row = getDb().prepare('SELECT * FROM jobs WHERE id=?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'job not found' });
+  const job = await require('./jobs').resolveJobAts(row);
+  if (!job) return res.json({ job: serializeJob(row), resolved: false, message: 'No direct application form was found for this posting. Finish it on the job board.' });
+  res.json({ job, resolved: true });
+}));
 
 router.get('/saved-jobs', auth.requireAuth, (req, res) => {
   const rows = getDb().prepare(
@@ -318,6 +331,14 @@ router.get('/applications/:id', auth.requireAuth, (req, res) => {
 });
 router.post('/applications/:id/verify', auth.requireAuth, asyncHandler(async (req, res) => {
   res.json(await require('./apply').verifyApplication(req.user.id, req.params.id, req.body?.confirmed === true));
+}));
+// The applicant submitted this one themselves on the employer / board
+// site. Record it as Submitted with their confirmation — no credits
+// charged, since Jobfinda did not submit it.
+router.post('/applications/:id/mark-submitted', auth.requireAuth, asyncHandler(async (req, res) => {
+  const confirmation = typeof req.body?.confirmation === 'string' ? req.body.confirmation : '';
+  if (confirmation.length > 500) return res.status(400).json({ error: 'Keep the confirmation to 500 characters.' });
+  res.json(await require('./apply').markManualSubmitted(req.user.id, req.params.id, confirmation));
 }));
 router.post('/applications/:jobId/prepare', auth.requireAuth, asyncHandler(async (req, res) => {
   res.json(await prepareApplicationAsync(req.user.id, req.params.jobId, 'manual'));

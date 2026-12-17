@@ -21,7 +21,7 @@
 const { getDb, uid, nowIso } = require('./db');
 const { extraProviders, unavailableSourceStatus } = require('./jobSources');
 const { expandTitleQueries, titleMatchesFamily, handsOnAdjustment, isForeignPlace } = require('./searchExpand');
-const { annotateJob, findAtsLink } = require('./ats/detect');
+const { annotateJob, findAtsLink, atsInfoFromText } = require('./ats/detect');
 
 const BOARDS = [
   { id: 'linkedin', name: 'LinkedIn', applyType: 'board', url: 'https://www.linkedin.com/jobs' },
@@ -237,6 +237,11 @@ function richness(row) {
 function absorbAts(winner, other) {
   if (!winner || !other) return winner;
   if (other.atsType && (!winner.atsType || (other.canAutoSubmit && !winner.canAutoSubmit))) {
+    // Keep the board posting URL so the card can show both links: the
+    // board posting ("View posting") and the ATS form ("Open application
+    // form"). Without this the board URL is lost when the ATS copy wins.
+    if (!winner.listingUrl && winner.url && winner.url !== other.applyUrl) winner.listingUrl = winner.url;
+    if (other.listingUrl && !winner.listingUrl) winner.listingUrl = other.listingUrl;
     winner.atsType = other.atsType;
     winner.applyUrl = other.applyUrl || winner.applyUrl;
     winner.canAutoSubmit = !!other.canAutoSubmit;
@@ -695,11 +700,16 @@ function serializeJob(row) {
   // of the employer link — the card says "may be closed" for that reason.
   const listingText = `${row.title || ''} ${row.description || ''}`;
   const closed = /applications? (?:are )?closed|no longer accepting applications|position has been filled|this (?:job|position) (?:is|has been) closed/i.test(listingText);
+  // Two links, never one pretending to be the other: when a board posting
+  // was routed to an ATS form, `url` is the board posting ("View
+  // posting") and `applyUrl` is the ATS form ("Open application form").
+  // ATS-sourced jobs have no separate board URL, so both are the form.
+  const listingUrl = raw.listingUrl || null;
   return {
     id: row.id, externalId: row.external_id, source: row.source, title: row.title,
     company: row.company, location: row.location, workType: row.work_type,
     salaryMin: salary.salaryMin, salaryMax: salary.salaryMax, description: row.description,
-    url: row.url, applyType: row.apply_type, applyEmail: row.apply_email,
+    url: listingUrl || row.url, listingUrl, applyType: row.apply_type, applyEmail: row.apply_email,
     matchScore: row.match_score, matchReasons: Array.isArray(raw.matchReasons) ? raw.matchReasons : [],
     closed,
     postedAt: row.posted_at, createdAt: row.created_at,
@@ -713,6 +723,52 @@ function serializeJob(row) {
       ['greenhouse', 'lever', 'ashby'].includes(raw.atsType || row.source) && raw.canAutoSubmit !== false && raw.atsType !== 'workday'
     ),
   };
+}
+
+const BOARD_SOURCES = new Set(['linkedin', 'indeed', 'ziprecruiter', 'glassdoor', 'monster', 'simplyhired', 'snagajob', 'careerbuilder', 'dice', 'usajobs']);
+
+/**
+ * A board-sourced job (LinkedIn / Indeed / Dice / …) whose posting page
+ * links out to a live ATS form (Greenhouse / Lever / Ashby / Workday)
+ * should be routed through the ATS adapter, not left on the board path
+ * saying "Auto-apply unavailable". Fetch the board posting page once,
+ * look for an ATS link, and persist the routing when one is found.
+ * Returns the updated serialized job, or null when nothing changed:
+ * already routed, a sample job, not a board posting, the page did not
+ * answer, or the page has no ATS link — in all of those cases the job
+ * honestly stays on the board path ("needs your board account / finish
+ * on the employer site"). Never throws: a failed lookup must not break
+ * preparing or submitting an application.
+ */
+async function resolveJobAts(jobRow, { fetchFn = null } = {}) {
+  if (!jobRow || !jobRow.id) return null;
+  let raw = {};
+  try { raw = JSON.parse(jobRow.raw_json || '{}'); } catch { raw = {}; }
+  if (raw.atsType || raw.isSample) return null;
+  if (jobRow.apply_type !== 'board' && !BOARD_SOURCES.has(String(jobRow.source || '').toLowerCase())) return null;
+  const postingUrl = jobRow.url;
+  if (!postingUrl || !/^https?:\/\//i.test(postingUrl)) return null;
+  let html;
+  try {
+    html = fetchFn ? await fetchFn(postingUrl) : await fetchText(postingUrl);
+  } catch { return null; }
+  const info = atsInfoFromText(html);
+  if (!info) return null;
+  const merged = {
+    ...raw,
+    atsType: info.atsType,
+    boardToken: info.token,
+    atsJobId: info.jobId || raw.atsJobId || null,
+    applyUrl: info.applyUrl,
+    canAutoSubmit: info.canAutoSubmit,
+    applyType: 'ats',
+    submitMode: info.canAutoSubmit ? 'ats' : 'user',
+    listingUrl: postingUrl,
+  };
+  const d = getDb();
+  d.prepare('UPDATE jobs SET raw_json=? WHERE id=?').run(JSON.stringify(merged), jobRow.id);
+  const updated = d.prepare('SELECT * FROM jobs WHERE id=?').get(jobRow.id);
+  return serializeJob(updated);
 }
 
 function listJobs({ limit = 50, offset = 0, source, minMatch } = {}) {
@@ -749,6 +805,6 @@ function rankStoredJobs(jobs, profile = {}) {
 
 module.exports = {
   listingConflict, BOARDS, BoardAdapter, DemoBoardProvider, getProvider, scoreJob, scanJobs, listJobs,
-  serializeJob, SAMPLE_JOBS, getLastScanStatus, BOARD_ACCESS, isJunkJob, dedupeJobs,
+  serializeJob, SAMPLE_JOBS, getLastScanStatus, BOARD_ACCESS, isJunkJob, dedupeJobs, resolveJobAts,
   dedupeKey, rankStoredJobs, normalizeWorkType, cleanSalary,
 };

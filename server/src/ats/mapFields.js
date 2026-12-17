@@ -42,7 +42,7 @@ function standardKey(label) {
   if (/field of study|major|area of study|discipline/.test(s)) return 'education_field';
   if (/employer|most recent employer|current employer|previous employer|company (you )?(worked|work) (for|at)/.test(s)) return 'employment_employer';
   if (/job title|position (held|title)|most recent (job )?title/.test(s)) return 'employment_title';
-  if (/start date|employment start|when did you start/.test(s)) return 'employment_start';
+  if (/start date (at|with|for) (your )?(previous|current|most recent|last)|employment start|when did you start/.test(s)) return 'employment_start';
   if (/end date|employment end|when did you (leave|finish)/.test(s)) return 'employment_end';
   if (/resume|\bcv\b/.test(s)) return 'resume';
   if (/cover letter/.test(s)) return 'cover_letter';
@@ -51,7 +51,17 @@ function standardKey(label) {
   if (/previously (been )?employed|prior employment|previously worked|former employee|have you (ever )?(worked|been employed) (at|for|here|with us)/.test(s)) return 'prior_employment';
   if (/relocat|willing to move|open to moving/.test(s)) return 'relocation';
   if (/salary expectations?|compensation expectations?|pay expectations?|expected (annual )?(salary|compensation|pay)|desired (annual )?(salary|compensation|pay)|target (salary|compensation)|salary requirement/.test(s)) return 'salary_expectation';
-  if (/notice period|notice required|weeks of notice|how much notice|how soon can you start|when can you start|when are you available to start/.test(s)) return 'notice_period';
+  // A start date is a date, never a notice period. "When can you start"
+  // asks for the date the applicant can start — it must map to the
+  // saved start_date answer, not to notice_period (days of notice owed
+  // to a current employer). Notice-period questions stay separate below.
+  if (/start date|available (to )?start|when (can|will|are) you (start|be available)|how soon can you start|earliest start|availability date|available from/.test(s)) return 'start_date';
+  if (/notice period|notice required|weeks of notice|how much notice|how many days of notice/.test(s)) return 'notice_period';
+  // Office attendance: how many days a week the applicant is in the
+  // office. Only questions asking for the NUMBER of days — a yes/no
+  // question like "Are you able to work 3 days per week in the office?"
+  // is an eligibility question, not a count, and must stay unmapped.
+  if (/how many days (?:a|per) week (?:in|at|would you|do you|are you|will you)[^?]*office|office days per week|number of (?:office )?days (?:a|per) week/.test(s)) return 'office_days_per_week';
   if (/how (did|do) you hear|how you heard|where did you hear|how did you find|how did you learn|who referred you|referral source/.test(s)) return 'how_heard';
   if (/veteran/.test(s)) return 'eeo_veteran';
   if (/disabilit/.test(s)) return 'eeo_disability';
@@ -145,6 +155,8 @@ function valueFor(key, ctx) {
   if (key === 'work_authorization') return ctx.workAuthorization || '';
   if (key === 'sponsorship') return ctx.sponsorship || '';
   if (key === 'prior_employment') return ctx.priorEmployment || '';
+  if (key === 'start_date') return ctx.startDate || '';
+  if (key === 'office_days_per_week') return ctx.officeDays || '';
   if (key.startsWith('education_') || key.startsWith('employment_')) {
     return (ctx.savedAnswers && ctx.savedAnswers[key]) || '';
   }

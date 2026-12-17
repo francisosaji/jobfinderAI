@@ -91,6 +91,10 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
   // confirmation (not enough credits).
   // Shown inside that job's card so it is visible on a phone.
   const [applyNotice, setApplyNotice] = useState(null);
+  // Per-job ATS lookup: a LinkedIn / Dice / SimplyHired posting may link
+  // out to a live Greenhouse / Lever / Ashby form. Checking once routes
+  // it through the ATS adapter instead of "Needs your board account".
+  const [resolvingAts, setResolvingAts] = useState(new Set());
   const [usingFallback, setUsingFallback] = useState(false);
   // Result of the last explicit scan (null until the user scans): total jobs
   // found and per-board status from the server, so the user can see the
@@ -241,6 +245,28 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
       setError(err.message || 'That board did not respond. Try again in a moment.');
     } finally {
       setRetrying('');
+    }
+  };
+
+  const checkDirectForm = async (job) => {
+    setResolvingAts((prev) => new Set(prev).add(job.id));
+    setError('');
+    try {
+      const data = await api.resolveJobAts(job.id);
+      if (data.resolved && data.job) {
+        setJobs((prev) => prev.map((j) => (j.id === job.id ? data.job : j)));
+        setNotice(`Found a direct application form for ${job.title} at ${job.company} — it can now be auto-applied.`);
+      } else {
+        setNotice(`No direct application form was found for ${job.title} — finish it on the job board.`);
+      }
+    } catch (err) {
+      setError(err.message || 'Could not check that posting. Try again in a moment.');
+    } finally {
+      setResolvingAts((prev) => {
+        const next = new Set(prev);
+        next.delete(job.id);
+        return next;
+      });
     }
   };
 
@@ -724,7 +750,13 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
           const match = job.matchScore ?? job.match ?? null;
           const reasons = Array.isArray(job.matchReasons) ? job.matchReasons : [];
           const descExpanded = expandedDesc.has(job.id);
-          const applyUrl = job.applyUrl && job.applyUrl !== job.url ? job.applyUrl : null;
+          // Two separate links: the board posting ("View posting") and,
+          // when the posting routes to an ATS form, that form ("Open
+          // application form"). serializeJob already returns the board
+          // URL as `url` when a listingUrl exists.
+          const viewUrl = job.listingUrl || job.url;
+          const applyUrl = job.applyUrl && job.applyUrl !== viewUrl ? job.applyUrl : null;
+          const boardWithoutForm = (job.applyType || '') === 'board' && !job.canAutoSubmit;
           return (
             <div key={job.id} className="job-row">
               <input
@@ -806,7 +838,7 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
                   </div>
                 )}
                 {job.url && (
-                  <a className="btn-ghost btn-sm job-view-link" href={job.url} target="_blank" rel="noreferrer">
+                  <a className="btn-ghost btn-sm job-view-link" href={viewUrl} target="_blank" rel="noreferrer">
                     View posting <ExternalIcon size={14} />
                   </a>
                 )}
@@ -814,6 +846,17 @@ export default function Jobs({ user, onApplied, onSelectTab }) {
                   <a className="btn-ghost btn-sm job-view-link" href={applyUrl} target="_blank" rel="noreferrer">
                     Open application form <ExternalIcon size={14} />
                   </a>
+                )}
+                {boardWithoutForm && (
+                  <button
+                    type="button"
+                    className="btn-ghost btn-sm job-view-link"
+                    disabled={resolvingAts.has(job.id)}
+                    onClick={() => checkDirectForm(job)}
+                    title="Check whether this posting links to a direct employer application form"
+                  >
+                    {resolvingAts.has(job.id) ? 'Checking…' : 'Check for direct apply form'}
+                  </button>
                 )}
               </div>
             </div>
