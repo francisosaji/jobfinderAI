@@ -106,6 +106,10 @@ function applicantContext(userId, job, packet) {
       workAuthorization: saved.work_authorization || '',
       sponsorship: saved.sponsorship || '',
       priorEmployment: saved.prior_employment || '',
+      // Reusable screening answers: a start date is a date, and office
+      // days is a count — neither is a notice period.
+      startDate: saved.start_date || '',
+      officeDays: saved.office_days_per_week || '',
       savedAnswers: saved,
       eeo: {
         eeo_gender: saved.eeo_gender || '',

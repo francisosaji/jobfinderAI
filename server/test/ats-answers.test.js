@@ -46,7 +46,11 @@ test('one saved category answer covers other wordings of the same question', () 
     ['What is your salary expectation?', 'salary_expectation'],
     ['Desired annual compensation', 'salary_expectation'],
     ['What is your notice period?', 'notice_period'],
-    ['How soon can you start?', 'notice_period'],
+    // "How soon can you start?" asks for a start date, not a notice
+    // period — the saved start_date answers it, never notice_period.
+    ['How soon can you start?', 'start_date'],
+    ['How many days per week in the office?', 'office_days_per_week'],
+    ['Are you able to work 3 days per week in the office?', null],
     ['How did you hear about us?', 'how_heard'],
     ['Where did you hear about this position?', 'how_heard'],
   ];
@@ -61,6 +65,8 @@ test('one saved category answer covers other wordings of the same question', () 
     relocation: 'Yes',
     salary_expectation: '120000',
     notice_period: '2 weeks',
+    start_date: '2026-12-28',
+    office_days_per_week: '3',
     how_heard: 'A friend',
   };
   const questions = [
@@ -68,7 +74,9 @@ test('one saved category answer covers other wordings of the same question', () 
     { id: 'sponsor2', label: 'Do you require visa sponsorship?', required: true, type: 'select', options: [{ label: 'Yes', value: 'yes' }, { label: 'No', value: 'no' }] },
     { id: 'move2', label: 'Would you relocate for this role?', required: true, type: 'select', options: [{ label: 'Yes', value: 'Yes' }, { label: 'No', value: 'No' }] },
     { id: 'pay2', label: 'Desired annual compensation', required: true, type: 'text' },
-    { id: 'notice2', label: 'How soon can you start?', required: true, type: 'text' },
+    { id: 'notice2', label: 'What is your notice period?', required: true, type: 'text' },
+    { id: 'start2', label: 'How soon can you start?', required: true, type: 'text' },
+    { id: 'office2', label: 'How many days per week in the office?', required: true, type: 'number' },
     { id: 'heard2', label: 'Where did you hear about this position?', required: true, type: 'text' },
     { id: 'custom', label: 'Which programming languages do you use?', required: true, type: 'text' },
   ];
@@ -79,6 +87,8 @@ test('one saved category answer covers other wordings of the same question', () 
   assert.strictEqual(byKey.relocation, 'Yes');
   assert.strictEqual(byKey.salary_expectation, '120000');
   assert.strictEqual(byKey.notice_period, '2 weeks');
+  assert.strictEqual(byKey.start_date, '2026-12-28');
+  assert.strictEqual(byKey.office_days_per_week, '3');
   assert.strictEqual(byKey.how_heard, 'A friend');
   assert.deepStrictEqual(mapped.unknownRequired.map((q) => q.key), ['q:which_programming_languages_do_you_use']);
 

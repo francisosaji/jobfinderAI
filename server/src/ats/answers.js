@@ -100,12 +100,34 @@ function verificationOnly(key) {
 function validAnswer(key, value) {
   if (verificationOnly(key) || !require('./contact').validContact(key, value)) return false;
   if (!value || /^(how are my applications doing|what should i do next|find me fresh jobs|apply all jobs|tailor my resume|upload my resume)\??$/i.test(value.trim())) return false;
+  // Screening answers with a shape of their own: office days is a
+  // whole number of days a week (0–7); a start date is a real calendar
+  // date (YYYY-MM-DD), never a number of days of notice.
+  if (key === 'office_days_per_week' && !/^[0-7]$/.test(value.trim())) return false;
+  if (key === 'start_date') {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
+    if (!m) return false;
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    if (d.getFullYear() !== Number(m[1]) || d.getMonth() !== Number(m[2]) - 1 || d.getDate() !== Number(m[3])) return false;
+  }
   return !['sponsorship', 'work_authorization'].includes(key) || /^(yes|no)$/i.test(value.trim());
+}
+
+function screeningError(key, value) {
+  if (key === 'office_days_per_week' && !/^[0-7]$/.test(String(value || '').trim())) {
+    return 'Office days per week must be a whole number from 0 to 7.';
+  }
+  if (key === 'start_date' && !validAnswer(key, value)) {
+    return 'Start date must be a real date, for example 2026-12-28.';
+  }
+  return null;
 }
 
 function saveAnswer(userId, key, answer) {
   const k = String(key || '').trim().slice(0, 120);
   const v = String(answer || '').trim().slice(0, 4000);
+  const specific = screeningError(k, v);
+  if (specific) throw Object.assign(new Error(specific), { status: 400 });
   if (!validAnswer(k, v)) throw Object.assign(new Error('Please provide a valid screening answer.'), { status: 400 });
   if (!userId || !k || !v) throw Object.assign(new Error('question and answer are required'), { status: 400 });
   getDb().prepare(`INSERT INTO application_answers (user_id, question_key, answer, updated_at)
@@ -165,5 +187,5 @@ function takePendingAnswer(state, message) {
 
 module.exports = {
   scopedKey, listAnswers, answersMap, saveAnswer, saveAnswers, requireAnswers, isAnswerableQuestion,
-  takePendingAnswer, looksLikeNewRequest, listFlaggedAnswers, validateProfileEntries,
+  takePendingAnswer, looksLikeNewRequest, listFlaggedAnswers, validateProfileEntries, screeningError,
 };

@@ -712,6 +712,12 @@ th { color: var(--navy); font-size: 0.88rem; text-transform: uppercase; letter-s
   --green:#7ce4ae; --amber:#ffd185; --red:#ffa9a4;
   --shadow:0 6px 24px #0003;
 }
+/* Brand wordmark — theme-aware. Light theme keeps the navy wordmark;
+   dark theme uses the near-white --navy so "Jobfinda" stays readable
+   on the dark background (it was hardcoded dark-on-dark before). */
+.brand-wordmark { color: var(--navy); }
+.brand-wordmark-ai { color: var(--blue); }
+.brand-tagline { color: var(--muted); }
 [data-theme=dark] :is(.jh-row,.guided-form,.guided-controls footer,.letter-editor textarea,.jh-tools select,.jh-tools input:not([type=checkbox]),.agent-overview button:not(:first-child),.guided-controls textarea) {
   background:var(--card); color:var(--ink); border-color:var(--border);
 }

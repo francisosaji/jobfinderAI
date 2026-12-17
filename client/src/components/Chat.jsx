@@ -310,7 +310,10 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
                               <span className="small">Auto-apply unavailable. Finish on the employer site.</span>
                             )}
                             {job.url && (
-                              <a className="btn btn-outline btn-sm" href={job.url} target="_blank" rel="noopener noreferrer">View posting</a>
+                              <a className="btn btn-outline btn-sm" href={job.listingUrl || job.url} target="_blank" rel="noopener noreferrer">View posting</a>
+                            )}
+                            {job.applyUrl && job.applyUrl !== (job.listingUrl || job.url) && (
+                              <a className="btn btn-outline btn-sm" href={job.applyUrl} target="_blank" rel="noopener noreferrer">Open application form</a>
                             )}
                           </div>
                         </article>

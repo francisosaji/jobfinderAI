@@ -69,6 +69,7 @@ function buildCoverLetter(profile, job, resumeText) {
 }
 
 function buildPacket(userId, job, profile, resume) {
+  const saved = require('./ats/answers').answersMap(userId, job.id);
   return {
     resumeId: resume?.id || null,
     steps: STEPS,
@@ -78,9 +79,13 @@ function buildPacket(userId, job, profile, resume) {
     coverLetter: buildCoverLetter(profile || {}, job, resume?.text_content),
     fields: {
       fullName: profile?.name || '',
-      location: require('./ats/answers').answersMap(userId, job.id).location || '',
+      location: saved.location || '',
       workType: profile?.work_type || profile?.workType || '',
       experienceYears: profile?.experience_years ?? null,
+      // Reusable screening answers from Settings — a start date is a
+      // date, never a "notice period in days".
+      startDate: saved.start_date || '',
+      officeDaysPerWeek: saved.office_days_per_week || '',
     },
     status: 'ready_for_review',
   };
@@ -173,6 +178,14 @@ function prepareApplication(userId, jobId, origin = 'manual') {
 /** Prepare the packet, then attach ATS questions and mapped answers when the posting is on a company board. */
 async function prepareApplicationAsync(userId, jobId, origin = 'manual') {
   const prepared = prepareApplication(userId, jobId, origin);
+  // A board posting may link out to a live ATS form. Resolve it now so
+  // the packet (and the submit that follows) routes through the ATS
+  // adapter instead of stopping at "needs your board account".
+  try {
+    const d = getDb();
+    const jobRow = d.prepare('SELECT * FROM jobs WHERE id=?').get(jobId);
+    await require('./jobs').resolveJobAts(jobRow);
+  } catch { /* lookup failure keeps the honest board path */ }
   const extra = await attachAtsToPacket(userId, prepared);
   if (!extra) return prepared;
   const d = getDb();
@@ -257,7 +270,7 @@ async function submitApplication(userId, jobId, { reviewFirst = false } = {}) {
 
 async function sendApplication(userId, jobId, reviewFirst) {
   const d = getDb();
-  const job = d.prepare('SELECT * FROM jobs WHERE id=?').get(jobId);
+  let job = d.prepare('SELECT * FROM jobs WHERE id=?').get(jobId);
   if (!job) throw Object.assign(new Error('job not found'), { status: 404 });
   const existing = getApplication(userId, jobId);
   if (existing && existing.status === 'submitted') throw Object.assign(new Error('already applied to this job'), { status: 409 });
@@ -274,6 +287,17 @@ async function sendApplication(userId, jobId, reviewFirst) {
 
   let raw = {};
   try { raw = JSON.parse(job.raw_json || '{}'); } catch { /* ignore */ }
+
+  // Direct submits (bulk retry, reopen) may skip prepare: resolve a
+  // board posting's ATS form here too, so the routing decision below
+  // sees it. A failed lookup leaves the job on the board path.
+  try {
+    const resolved = await require('./jobs').resolveJobAts(job);
+    if (resolved) {
+      job = getDb().prepare('SELECT * FROM jobs WHERE id=?').get(jobId);
+      raw = JSON.parse(job.raw_json || '{}');
+    }
+  } catch { /* keep the board path */ }
 
   if (reviewFirst && !isAtsJob(job)) throw Object.assign(new Error('Browser review unavailable for this posting.'), { status: 409 });
   let atsConfirmation = null;
@@ -440,6 +464,67 @@ async function verifyApplication(userId, applicationId, confirmed) {
   return { application: serializeApplication(d.prepare('SELECT * FROM applications WHERE id=?').get(row.id)) };
 }
 
+/**
+ * The applicant submitted the application themselves on the employer /
+ * board site (e.g. the Dec 17 OpenAI role, submitted by hand while the
+ * Jobfinda row sat under "Needs your attention" at 0 credits). Record
+ * it as Submitted with the employer's confirmation, exactly as the
+ * applicant reports it — without charging credits: Jobfinda did not
+ * submit it, so there is nothing to charge, and charging here would
+ * double-charge if the row is ever confirmed again. Exactly one
+ * application_submitted email is sent, deduped by ref_id, since none
+ * was sent for this row before.
+ * Allowed only for rows that never submitted through Jobfinda
+ * (in_review / needs_click / needs_account). A row awaiting
+ * verification uses POST /applications/:id/verify instead, and an open
+ * live session must finish first.
+ */
+async function markManualSubmitted(userId, applicationId, confirmationText) {
+  const d = getDb();
+  const row = d.prepare('SELECT * FROM applications WHERE id=? AND user_id=?').get(applicationId, userId);
+  if (!row) throw Object.assign(new Error('application not found'), { status: 404 });
+  if (row.status === 'submitted') throw Object.assign(new Error('already applied to this job'), { status: 409 });
+  if (row.status === 'needs_verification') {
+    throw Object.assign(new Error('This application is awaiting confirmation — use the “Did the employer receive it?” check instead.'), { status: 409 });
+  }
+  if (['needs_live', 'needs_captcha'].includes(row.status)) {
+    throw Object.assign(new Error('Finish the open application in Job History first.'), { status: 409 });
+  }
+  if (!['in_review', 'needs_click', 'needs_account'].includes(row.status)) {
+    throw Object.assign(new Error('Only an application that was never submitted can be marked as submitted by you.'), { status: 409 });
+  }
+  const claim = d.prepare('SELECT 1 FROM submission_claims WHERE user_id=? AND job_id=?').get(userId, row.job_id);
+  if (claim) throw Object.assign(new Error('Another submission is pending verification.'), { status: 409 });
+  const job = d.prepare('SELECT * FROM jobs WHERE id=?').get(row.job_id);
+  const user = d.prepare('SELECT * FROM users WHERE id=?').get(userId);
+  if (!job || !user) throw Object.assign(new Error('application not found'), { status: 404 });
+  const text = String(confirmationText || '').trim().slice(0, 500) || 'Submitted on the employer site by the applicant';
+  const submittedAt = nowIso();
+  const confirmation = { text, attestedBy: 'user', at: submittedAt };
+  let stored = {};
+  try { stored = JSON.parse(row.packet_json || '{}'); } catch { stored = {}; }
+  stored.confirmation = { ...confirmation };
+  d.prepare(`UPDATE applications SET status='submitted', submitted_at=?, failure_reason=NULL, reason_code='manual_submitted',
+    confirmation_json=?, packet_json=? WHERE id=?`)
+    .run(submittedAt, JSON.stringify(confirmation), JSON.stringify(stored), row.id);
+  recordAttempt(d, {
+    applicationId: row.id, userId, jobId: row.job_id,
+    stage: 'confirmation', reasonCode: 'manual_submitted', diagnostics: null,
+    confirmation, creditsCharged: 0,
+  });
+  const t = TEMPLATES.applicationSubmitted(user.name, {
+    title: job.title, company: job.company, location: job.location || 'Not listed',
+    source: sourceLabel(job.source), url: job.url, submittedAt: formatWhen(new Date(submittedAt)),
+    creditsUsed: 0, balance: user.credits, applicationsUrl: `${publicBase()}/dashboard/history`,
+  });
+  await sendEmail({
+    userId: user.id, to: user.email, subject: t.subject, text: t.text, html: t.html,
+    kind: 'application_submitted', refId: row.id,
+  });
+  notify(d, user.id, 'application_submitted', `Application submitted: ${job.title}`, `${job.title} at ${job.company} — submitted by you on the employer site.`);
+  return { application: serializeApplication(d.prepare('SELECT * FROM applications WHERE id=?').get(row.id)) };
+}
+
 async function settleLiveSession(session, result) {
   const d = getDb();
   const row = d.prepare('SELECT * FROM applications WHERE id=? AND user_id=?').get(session.applicationId, session.userId);
@@ -572,7 +657,14 @@ function listJobHistory(userId, { limit = 50, offset = 0 } = {}) {
     `SELECT a.*, j.title AS job_title, j.company AS job_company, j.source AS job_source, j.url AS job_url, j.raw_json AS job_raw
      FROM applications a JOIN jobs j ON j.id = a.job_id
      WHERE a.user_id=? ORDER BY a.created_at DESC, a.id DESC LIMIT ? OFFSET ?`).all(userId, limit, offset);
-  const serialized = rows.map((r) => ({ ...serializeApplication(r), reviewState: historyReview(r, {source:r.job_source,raw_json:r.job_raw}), job: { title: r.job_title, company: r.job_company, source: r.job_source, url: r.job_url } }));
+  const serialized = rows.map((r) => {
+    // The posting link is the board URL when the job was routed to an
+    // ATS form; the raw row URL is the ATS form itself for scan-time
+    // ATS jobs, so prefer the stored board URL when one exists.
+    let listingUrl = null;
+    try { listingUrl = JSON.parse(r.job_raw || '{}').listingUrl || null; } catch { listingUrl = null; }
+    return { ...serializeApplication(r), reviewState: historyReview(r, {source:r.job_source,raw_json:r.job_raw}), job: { title: r.job_title, company: r.job_company, source: r.job_source, url: listingUrl || r.job_url } };
+  });
   // Same posting re-scanned under a new job id must not appear twice.
   return require('./history').dedupeHistoryRows(serialized);
 }
@@ -580,6 +672,6 @@ function listJobHistory(userId, { limit = 50, offset = 0 } = {}) {
 const liveSessions = require('./ats/live');
 liveSessions.setSettleHook(settleLiveSession);
 
-module.exports = { historyReview, STEPS, buildCoverLetter, buildPacket, prepareApplication, prepareApplicationAsync, submitApplication, submitWithBoardLogin, submitViaBoardLogin, getApplication, listJobHistory, serializeApplication, submitViaChannel, settleLiveSession, verifyApplication, recordAttempt, clearExpiredClaims };
+module.exports = { historyReview, STEPS, buildCoverLetter, buildPacket, prepareApplication, prepareApplicationAsync, submitApplication, submitWithBoardLogin, submitViaBoardLogin, getApplication, listJobHistory, serializeApplication, submitViaChannel, settleLiveSession, verifyApplication, markManualSubmitted, recordAttempt, clearExpiredClaims };
 
 

@@ -76,6 +76,8 @@ export default function Applications({ refreshUser, onHistoryChange }) {
   const [error, setError] = useState('');
   const [openCover, setOpenCover] = useState({});
   const [answering, setAnswering] = useState('');
+  // Confirmation text for "I submitted this on the employer site".
+  const [manualNote, setManualNote] = useState('');
 
   const load = async (focusId) => {
     const seq = ++requestId.current;
@@ -147,6 +149,21 @@ export default function Applications({ refreshUser, onHistoryChange }) {
       await api.verifyApplication(a.id, confirmed);
       await load(a.id);
       announce(confirmed ? 'Marked as submitted with your confirmation.' : 'Marked as not received. You can prepare it again.');
+    } catch (err) { setError(err.message); }
+    finally { setAnswering(''); }
+  };
+
+  // The applicant submitted this one themselves on the employer / board
+  // site. Record it as Submitted with their confirmation — 0 credits,
+  // since Jobfinda did not submit it. Only for rows that never
+  // submitted through Jobfinda; awaiting-confirmation rows use verify().
+  const markSubmitted = async (a) => {
+    setAnswering(a.id); setError('');
+    try {
+      await api.markSubmitted(a.id, manualNote);
+      setManualNote('');
+      await load(a.id);
+      announce('Marked as submitted with your confirmation. No credits were charged.');
     } catch (err) { setError(err.message); }
     finally { setAnswering(''); }
   };
@@ -298,6 +315,19 @@ export default function Applications({ refreshUser, onHistoryChange }) {
                   <button type="button" className="btn btn-sm" disabled={!!answering} onClick={()=>verify(a, true)}>{answering===a.id?'Saving…':'Yes — the employer received it'}</button>
                   <button type="button" className="btn btn-outline btn-sm" disabled={!!answering} onClick={()=>verify(a, false)}>No — it was not received</button>
                 </div>
+              </div>}
+              {!archived && !pending(a) && ['in_review','needs_click','needs_account'].includes(a.status) && <div style={{background:'var(--blue-soft)',padding:14,borderRadius:12,marginBottom:12}}>
+                <strong>Did you submit this yourself on the employer site?</strong>
+                <p style={{margin:'6px 0 10px'}}>If you finished this application on the employer or job-board site yourself, record it here with the employer&apos;s confirmation so it shows as Submitted instead of sitting under “Needs your attention”. No credits are charged — Jobfinda did not submit it.</p>
+                <div className="field" style={{marginBottom:8}}>
+                  <label htmlFor={`manual-confirm-${a.id}`}>Employer confirmation (optional)</label>
+                  <input id={`manual-confirm-${a.id}`} type="text" maxLength={500} value={manualNote} disabled={!!answering}
+                    placeholder="e.g. Confirmation email from the employer, ref 12345"
+                    onChange={(e) => setManualNote(e.target.value)} />
+                </div>
+                <button type="button" className="btn btn-sm" disabled={!!answering} onClick={()=>markSubmitted(a)}>
+                  {answering===a.id?'Saving…':'I submitted this — mark as submitted'}
+                </button>
               </div>}
               {!archived && !held && ['failed','cancelled'].includes(a.status) && <button className="btn btn-sm" disabled={!!answering} onClick={()=>retry(a)}>Retry preparation only</button>}
               {!archived && !held && <>

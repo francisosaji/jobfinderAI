@@ -54,6 +54,18 @@ function findAtsLink(text) {
   return null;
 }
 
+/**
+ * An ATS apply link hiding inside a board posting page (LinkedIn / Dice /
+ * SimplyHired job pages often link out to the employer's Greenhouse,
+ * Lever, or Ashby form). Returns the classified ATS info, or null when
+ * the page has no ATS link — the job then stays on the board path.
+ */
+function atsInfoFromText(text) {
+  const link = findAtsLink(text);
+  if (!link) return null;
+  return classifyAtsUrl(link);
+}
+
 function annotateJob(job, extraText) {
   if (!job || typeof job !== 'object') return job;
   const link = findAtsLink(`${job.applyUrl || ''} ${job.url || ''} ${extraText || ''}`);
@@ -78,4 +90,4 @@ function annotateJob(job, extraText) {
   return next;
 }
 
-module.exports = { classifyAtsUrl, findAtsLink, annotateJob };
+module.exports = { classifyAtsUrl, findAtsLink, annotateJob, atsInfoFromText };

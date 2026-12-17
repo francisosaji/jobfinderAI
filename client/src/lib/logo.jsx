@@ -23,11 +23,14 @@ export function BrandLogo({ size = 40, showWordmark = true, showTagline = false,
       </svg>
       {showWordmark && (
         <span style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.15, whiteSpace: 'nowrap' }}>
-          <span style={{ fontWeight: 800, fontSize: size * 0.5, color: '#16233F', letterSpacing: '-0.02em', fontFamily: "'Plus Jakarta Sans', 'Public Sans', sans-serif" }}>
-            Jobfinda <span style={{ color: '#3C65F5' }}>AI</span>
+          {/* Wordmark colours come from .brand-wordmark in index.css, not
+              hardcoded hex: the old navy value was dark-on-dark in dark
+              theme and the "Jobfinda" word was barely visible. */}
+          <span className="brand-wordmark" style={{ fontWeight: 800, fontSize: size * 0.5, letterSpacing: '-0.02em', fontFamily: "'Plus Jakarta Sans', 'Public Sans', sans-serif" }}>
+            Jobfinda <span className="brand-wordmark-ai">AI</span>
           </span>
           {showTagline && (
-            <span style={{ fontSize: size * 0.28, color: '#5b6b8c', fontWeight: 500 }}>
+            <span className="brand-tagline" style={{ fontSize: size * 0.28, fontWeight: 500 }}>
               Your AI agent for job applications
             </span>
           )}

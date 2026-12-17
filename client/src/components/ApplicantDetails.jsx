@@ -8,6 +8,10 @@ const fields = [
   ['reuse_salary_usd', 'Desired annual base salary in USD (whole dollars)', 'text'],
   ['reuse_years', 'Total years of professional experience (whole years)', 'text'],
   ['reuse_notice', 'Availability · notice period in days (0 if immediate)', 'text'],
+  // Screening answers the agent reuses on matching forms. A start date
+  // is a date — it is never stored as, or mapped to, a notice period.
+  ['office_days_per_week', 'Office days per week (0 if fully remote)', 'number'],
+  ['start_date', 'Earliest start date', 'date'],
   ['reuse_education', 'Highest degree earned', 'text'],
   ['reuse_certifications', 'Professional certifications', 'text'],
   ['website', 'Portfolio URL', 'url'],
@@ -97,6 +101,17 @@ export default function ApplicantDetails() {
       setMessage('That city looks like an answer to a consent question, not a place. Enter a city and region, or leave it blank.');
       return;
     }
+    if (values.office_days_per_week?.trim() && !/^[0-7]$/.test(values.office_days_per_week.trim())) {
+      setMessage('Office days per week must be a whole number from 0 to 7, or leave it blank.');
+      return;
+    }
+    if (values.start_date?.trim()) {
+      const d = new Date(values.start_date.trim() + 'T00:00:00Z');
+      if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== values.start_date.trim()) {
+        setMessage('Start date must be a real date, or leave it blank.');
+        return;
+      }
+    }
     const entryError = entriesValid(education, 'Education') || entriesValid(employment, 'Employment');
     if (entryError) {
       setMessage(entryError);
@@ -143,6 +158,7 @@ export default function ApplicantDetails() {
         {fields.map(([key, label, type]) => <div key={key} className="field">
           <label htmlFor={'detail-' + key}>{label}</label>
           <input id={'detail-' + key} type={type} maxLength={500} value={values[key]} disabled={busy}
+            min={key === 'office_days_per_week' ? 0 : undefined} max={key === 'office_days_per_week' ? 7 : undefined} step={key === 'office_days_per_week' ? 1 : undefined}
             onChange={e => { setMessage(''); setValues({ ...values, [key]: e.target.value }); }} />
         </div>)}
       </div>
