@@ -17,6 +17,8 @@ function cleanLabel(label) {
 function standardKey(label) {
   const s = cleanLabel(label).toLowerCase();
   if (!s) return null;
+  // Acknowledgements often mention a name, mobile phone or confidentiality.
+  if (/\b(?:signature|sign here|please sign|i certify|consent|arbitration|acknowledg(?:e|ment)|text messages?|sms|how we interview|i agree)\b/.test(s)) return null;
   // Reuse only a matching profile attribute. Verification belongs to the live employer form.
   if (/\b(?:verification code|security code|one.time code|otp|passcode|password|captcha)\b/i.test(s)) return null;
   if (/^(?:given name|forename|legal first name)$/.test(s)) return 'first_name';
@@ -28,10 +30,10 @@ function standardKey(label) {
   if (/last name/.test(s)) return 'last_name';
   if (/full name|^name$/.test(s)) return 'full_name';
   if (/e-?mail/.test(s)) return 'email';
-  if (/phone|mobile/.test(s)) return 'phone';
+  if (/^(?:(?:your|primary|personal|contact|home|cell|mobile|work) )?(?:phone|mobile|telephone)(?: number)?(?: \(.*\)| with country code)?[:]?$/i.test(s)) return 'phone';
   if (/linkedin/.test(s)) return 'linkedin';
   if (/portfolio|website|github|^other$|other website/.test(s)) return 'website';
-  if (/^location$|current location|city/.test(s) && !/company/.test(s)) return 'location';
+  if (/^(?:(?:your|current|home|residential) )?(?:location|city|city of residence)(?: \(city\)|,? (?:and )?(?:state|region|country)(?:,? country)?)?:?$/.test(s)) return 'location';
   if (/resume|\bcv\b/.test(s)) return 'resume';
   if (/cover letter/.test(s)) return 'cover_letter';
   if (/sponsor/.test(s)) return 'sponsorship';
@@ -121,6 +123,9 @@ function questionKey(q) {
 
 function answerText(key, ctx) {
   const direct = valueFor(key, ctx);
+  if (key === 'phone' || key === 'location') {
+    return [direct, ctx.savedAnswers?.[key]].find(v => v && require('./contact').validContact(key, v)) || '';
+  }
   if (direct) return direct;
   const bag = (ctx && ctx.savedAnswers) || {};
   const extra = bag[key];

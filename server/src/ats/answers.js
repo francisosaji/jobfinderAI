@@ -10,7 +10,7 @@ function listAnswers(userId) {
   if (!userId) return [];
   return getDb().prepare(
     'SELECT question_key AS key, answer, updated_at AS updatedAt FROM application_answers WHERE user_id=? ORDER BY question_key'
-  ).all(userId);
+  ).all(userId).filter(row => require("./contact").validContact(row.key, row.answer));
 }
 
 function scopedKey(key, jobId) {
@@ -35,7 +35,7 @@ function verificationOnly(key) {
 }
 
 function validAnswer(key, value) {
-  if (verificationOnly(key)) return false;
+  if (verificationOnly(key) || !require('./contact').validContact(key, value)) return false;
   if (!value || /^(how are my applications doing|what should i do next|find me fresh jobs|apply all jobs|tailor my resume|upload my resume)\??$/i.test(value.trim())) return false;
   return !['sponsorship', 'work_authorization'].includes(key) || /^(yes|no)$/i.test(value.trim());
 }
@@ -104,4 +104,3 @@ module.exports = {
   scopedKey, listAnswers, answersMap, saveAnswer, saveAnswers, requireAnswers, isAnswerableQuestion,
   takePendingAnswer, looksLikeNewRequest,
 };
-

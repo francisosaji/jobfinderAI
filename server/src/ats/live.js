@@ -474,6 +474,9 @@ async function applyInput(userId, applicationId, body) {
           if (!el.matches(':required,[aria-required=true]') || el.matches(':disabled') ||
               el.readOnly || el.value.trim() || !el.getClientRects().length ||
               el.closest('[inert],[aria-hidden=true]') || getComputedStyle(el).visibility!=='visible') continue;
+          // A searchable select has an empty input even after a choice is displayed.
+          if (el.matches('[role=combobox]') && el.parentElement?.parentElement
+              ?.querySelector('[class*="singleValue"],[class*="multiValue"]')?.textContent.trim()) continue;
           el.scrollIntoView({block:'center',behavior:'instant'});
           el.focus({preventScroll:true});
           if (el === document.activeElement) return true;
@@ -652,6 +655,3 @@ module.exports = {
   awaitingReceipt: (userId, id) => !!ownedOpen(userId, id)?.checkOnly?.(),
   activeCount: () => activeSessions().length,
 };
-
-
-
