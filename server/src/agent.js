@@ -773,6 +773,9 @@ async function runSubmit(ctx, slots) {
       intent: 'submit_applications', done: true, jobs: [], jobsPage: null,
     };
   }
+  if (jobs.length > 1 && !slots.indexes?.length && !/\bfirst\b/i.test(ctx.message)) {
+    return { reply: 'Which job? Type “submit job” followed by the listing number. Nothing sent.', intent: 'clarify', done: true };
+  }
   let picked;
   if (Array.isArray(slots.indexes) && slots.indexes.length) {
     picked = slots.indexes.map((i) => jobs[Number(i) - 1]).filter(Boolean).slice(0, 10);
@@ -833,14 +836,14 @@ async function runSubmit(ctx, slots) {
       const after = getApplication(ctx.userId, job.id);
       if (after && after.status === 'submitted') {
         submitted += 1;
-        charged += after.creditsCharged || 0;
-        lines.push(`• ${job.title} at ${job.company}: submitted ✓ (${after.creditsCharged || 5} credits).`);
+        charged += after.credits_charged ?? 0;
+        lines.push(`• ${job.title} at ${job.company}: submitted ✓ (${after.credits_charged ?? 0} credits).`);
       } else if (after && after.status === 'needs_verification') {
         lines.push(`• ${job.title} at ${job.company}: the form may have been submitted, but the employer did not show a confirmation. Check your email or the employer portal before doing anything else — do not submit again. No credits were charged.`);
       } else if (after && ['needs_live', 'needs_captcha'].includes(after.status)) {
         lines.push(`• ${job.title} at ${job.company}: needs you in the live browser — open Job History to finish it. Nothing was submitted and no credits were charged.`);
       } else {
-        lines.push(`• ${job.title} at ${job.company}: not submitted — ${after?.failureReason || 'the employer form needs your input'}. No credits were charged.`);
+        lines.push(`• ${job.title} at ${job.company}: not submitted — ${after?.failure_reason || 'the employer form needs your input'}. No credits were charged.`);
       }
     } catch (err) {
       const already = /already applied/i.test(err.message || '');
@@ -861,20 +864,38 @@ function runStatus(ctx) {
       intent: 'applications', done: false,
     };
   }
-  const rows = getDb().prepare('SELECT status FROM applications WHERE user_id=?').all(ctx.userId);
-  const submitted = rows.filter((r) => r.status === 'submitted').length;
-  const waiting = rows.filter(r => r.status === 'needs_captcha').length;
-  const needsClick = rows.filter((r) => r.status === 'needs_click').length;
-  const needsLive = rows.filter((r) => r.status === 'needs_captcha' || r.status === 'needs_live').length;
-  const tracking = rows.length - submitted;
-  let reply = pick(String(submitted) + tracking, [
-    `You have ${submitted} submitted application${submitted === 1 ? '' : 's'} and ${tracking} still in tracking. Submitted means it was actually sent. Open Job History to review them.`,
-    `${submitted} sent, ${tracking} still in tracking. I only count a job as submitted after you approve it, and I won’t send the same one twice.`,
-  ]);
-  if (waiting) reply += ' Open Job History to complete the employer CAPTCHA for ' + waiting + ' application(s).';
-  if (needsLive) reply += ` ${needsLive} ${needsLive === 1 ? 'form is' : 'forms are'} open in JobFinda waiting for you to finish. Nothing is submitted until the company site confirms.`;
-  if (needsClick) reply += ` ${needsClick} ${needsClick === 1 ? 'is' : 'are'} ready and need your click — the application and apply link are in Job History, and no credits were charged.`;
-  return { reply, intent: 'applications', done: true, tool: { submitted, tracking, needsClick, needsLive } };
+  // Count the same deduplicated records and stages as Applications.jsx.
+  const rows = require('./apply').listJobHistory(ctx.userId);
+  const counts = { submitted: 0, ready: 0, attention: 0, pending: 0, archived: 0 };
+  for (const a of rows) {
+    if (a.status === 'submitted') counts.submitted++;
+    else if (a.status === 'needs_verification' || a.reviewState === 'verify' || a.awaitingReceipt ||
+        /unconfirmed|check for a receipt/i.test(a.failureReason || '')) counts.pending++;
+    else if (a.archived) counts.archived++;
+    else if (a.status === 'in_review' && !a.failureReason && !a.packet?.unknownQuestions?.length &&
+        a.packet?.job?.autoSubmitEnabled && a.packet.job.canAutoSubmit && (!a.stage || a.stage === 'Ready')) counts.ready++;
+    else counts.attention++;
+  }
+  const { submitted, ready, attention, pending, archived } = counts;
+  let reply = `Job History shows ${submitted} submitted, ${ready} ready to submit, ${attention} needing your attention, ${pending} awaiting confirmation and ${archived} archived.`;
+  if (pending) reply += ' Check for employer receipts before retrying any unconfirmed application.';
+  if (attention) reply += ' Open Needs your attention in Job History for the next step.';
+  return { reply, intent: 'applications', done: true, tool: counts };
+}
+
+async function supportedMatches(ctx) {
+  const thread = threadOf(ctx.state);
+  const matches = viewJobs(thread).map((job, i) => ({ ...job, listIndex: i + 1 }))
+    .filter(job => job.canAutoSubmit && !job.isSample &&
+      (!ctx.userId || !getApplication(ctx.userId, job.id)));
+  let reply = !thread.allIds.length ? 'Search for jobs in this chat first so I can check the results.'
+    : !matches.length ? 'No new supported roles in this chat search. Try a fresh search.'
+    : `I found ${matches.length} supported listing(s) in this chat search with no application on file. Employer questions or verification may still require you.`;
+  if (!ctx.userId) reply += ' Sign in to check your history and apply.';
+  else if (!autoSubmitEnabled()) reply += ' Automatic submission is off.';
+  else if (!stagingVerified()) reply += ' Automatic submission is paused until the controlled staging test passes. You can still prepare a draft.';
+  else if (matches.length && !await require('./ats/submit').autosubmitReady()) reply += ' The application browser is unavailable.';
+  return { reply, intent: 'supported_matches', done: true, jobs: matches, profile: publicProfile(ctx.profile) };
 }
 
 function runTailor(ctx, slots) {
@@ -1236,7 +1257,12 @@ async function runLlmTurn(ctx) {
       if (!mapped) result = { reply: 'That action is not available.', intent: 'clarify', tool: { error: 'unknown tool' } };
       else {
         ctx.profile = reloadProfile(ctx.profile.id);
+        // The model cannot choose a different target or repeat a submission.
+        if (mapped.intent === 'submit_applications') {
+          return { intent: 'clarify', done: true, reply: 'Nothing sent. To approve a specific listing, type “submit job” followed by its number.' };
+        }
         result = await handleIntent(ctx, mapped);
+        if (result?.intent === 'applications') return result;
       }
       if (result && (result.jobs || result.intent)) last = result;
       const toolBody = {
@@ -1269,6 +1295,11 @@ async function chatTurn({ userId = null, guestId = null, message }) {
     const result = runStatus(ctx);
     return { ...result, jobs: [], profile: publicProfile(profile) };
   }
+  // Informational requests must never become screening answers or submit calls.
+  if (/^(?:which|what|show|list|can|do|does|are|is|how)\b/i.test(text) &&
+      /\b(?:auto(?:matic(?:ally)?)?[ -]?(?:apply|submi(?:t|ssion))|(?:apply|submit)\b.*\bautomatically|apply for me)\b/i.test(text)) {
+    return supportedMatches(ctx);
+  }
   const pendingQ = takePendingAnswer(state, message);
   if (pendingQ && userId) {
     saveAnswer(userId, scopedKey(pendingQ.key, pendingQ.jobId), text.replace(/^answer:\s*/i, ''));
@@ -1292,8 +1323,10 @@ async function chatTurn({ userId = null, guestId = null, message }) {
     return { reply: 'No answer saved. Pending question: ' + waiting.label + ' Reply Yes or No, or type “Answer: …” for a written response.',
       intent: 'ats_pending', done: false, jobs: [], profile: publicProfile(profile) };
   }
-  let result = null;
-  if (llmEnabled()) {
+  const command = interpretLocally(text);
+  let result = command.intent === 'submit_applications'
+    ? await runSubmit(ctx, command.slots || {}) : null;
+  if (!result && llmEnabled()) {
     try {
       result = await runLlmTurn(ctx);
     } catch (err) {
