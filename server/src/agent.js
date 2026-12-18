@@ -559,6 +559,7 @@ async function runSearch(ctx, slots) {
     rememberFact(ctx.userId, 'last_search', { query, location, workType, salaryMin, at: nowIso() });
   }
   const view = viewJobs(thread);
+  delete ctx.state.supportView;
   thread.resultIds = view.map((j) => j.id);
   thread.page = 0;
   const page = slicePage(view, 0);
@@ -578,6 +579,7 @@ async function runSearch(ctx, slots) {
 }
 
 function runShow(ctx, slots) {
+  delete ctx.state.supportView;
   const thread = threadOf(ctx.state);
   const ids = thread.resultIds || [];
   if (!ids.length) {
@@ -687,6 +689,7 @@ function runRefine(ctx, slots) {
   }
   if (slots.salaryMin) thread.salaryMin = slots.salaryMin;
   const view = viewJobs(thread);
+  delete ctx.state.supportView;
   thread.resultIds = view.map((j) => j.id);
   thread.page = 0;
   const page = slicePage(view, 0);
@@ -793,6 +796,9 @@ async function runSubmit(ctx, slots) {
       reply: `That job number isn’t in this list. Ask for a job from 1 to ${jobs.length}, for example “submit job 1”.`,
       intent: 'submit_applications', done: true, jobs: [], jobsPage: null,
     };
+  }
+  if (!ctx.resuming && ctx.state.supportView && picked.some(job=>!ctx.state.supportView.includes(job.id))) {
+    return {intent:'clarify',done:true,reply:'Use the original job number shown on a supported card or start a fresh search. Nothing sent.'};
   }
   if (picked.some(job => job.closed || job.isSample)) {
     return {intent:'clarify',done:true,reply:'This selection contains a closed or sample listing. Choose an open listing. Nothing sent.'};
@@ -946,6 +952,10 @@ async function supportedMatches(ctx) {
   else if (!autoSubmitEnabled()) reply += ' Automatic submission is off.';
   else if (!stagingVerified()) reply += ' Automatic submission is paused until the controlled staging test passes. You can still prepare a draft.';
   else if (matches.length && !await require('./ats/submit').autosubmitReady()) reply += ' The application browser is unavailable.';
+  if (ctx.userId) {
+    ctx.state.supportView = matches.map(j => j.id);
+    saveState(ctx.profile.id, ctx.state);
+  }
   return { reply, intent: 'supported_matches', done: true, jobs: matches, profile: publicProfile(ctx.profile) };
 }
 
@@ -1369,7 +1379,14 @@ async function chatTurn({ userId = null, guestId = null, message }) {
   // A stray yes/no after a side discussion is not a screening answer.
   const pendingQ = approval && !/^answer:\s*\S/i.test(text) ? null : takePendingAnswer(state, message);
   if (approval && !pendingQ) {
-    return {intent:'ats_pending',done:false,jobs:[],reply:'Nothing sent. '+questionPrompt(state.pendingAts.questions[state.pendingAts.index])+' Or type “cancel”.'};
+    const q = state.pendingAts.questions[state.pendingAts.index];
+    const explain = /\b(?:mean|explain|help|what do|why|how do)\b/i.test(text);
+    const guidance = !explain ? '' : /sponsor/i.test(q.label)
+      ? 'The employer is asking whether you need them to sponsor your right to work. Check whether the question includes future sponsorship. '
+      : /authoriz/i.test(q.label) ? 'The employer wants to know whether you have permission to work in the country named in the question. '
+      : q.options?.length ? 'Choose the exact option that describes your situation. '
+      : 'Use a short factual answer specific to this employer. ';
+    return {intent:'ats_pending',done:false,jobs:[],reply:`Nothing sent. ${guidance}${questionPrompt(q)} The last answer resumes submission automatically. Type “cancel” to stop.`};
   }
   if (pendingQ && userId) {
     const answerKey = approval && pendingQ.key === 'work_authorization' && require('./ats/mapFields').preferenceKey?.(pendingQ.label)==='reuse_us_authorized'
@@ -1472,7 +1489,10 @@ function startChat({ userId = null, guestId = null }) {
       : 'Welcome back — your profile is complete. Ask me to search for jobs, or tell me a new role to look for.')
     : `Hi, I'm your Jobfinda AI agent.${remembered ? ` I have you down for ${remembered} so far.` : ''} I'll ask a few quick questions so I can find the right jobs for you.\n\n${QUESTIONS[step].prompt}`;
   return {
-    pending: pending ? (job ? job.title + ' at ' + job.company + ' — ' : '') + pending.label + ' Reply Yes or No, or type “Answer: …”.' : null,
+    pending: pending ? (job ? job.title + ' at ' + job.company + ' — ' : '') + (state.pendingAts.approval
+      ? (state.pendingAts.approval.expires <= Date.now() ? 'Approval expired. Type “cancel” to close this request.'
+        : questionPrompt(pending) + ' The last answer resumes submission automatically for 5 credits on confirmation. Type “cancel” to stop.')
+      : pending.label + ' Reply Yes or No, or type “Answer: …”.') : null,
     reply: greeting,
     done: step >= QUESTIONS.length, profile: publicProfile(profile),
   };
