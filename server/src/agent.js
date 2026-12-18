@@ -733,7 +733,7 @@ async function runPrepare(ctx, slots) {
     try {
       const prepared = await prepareApplicationAsync(ctx.userId, job.id, 'manual');
       unknown = prepared.unknownQuestions || [];
-      ready.push({ ...job, listIndex: jobs.indexOf(job) + 1, unknownQuestions: unknown, canAutoSubmit: job.canAutoSubmit });
+      ready.push({ ...job, ...prepared.packet?.job, listIndex: jobs.indexOf(job) + 1, unknownQuestions: unknown });
     } catch (err) {
       skipped.push(`${job.title}: ${err.message || 'could not prepare'}`);
     }
