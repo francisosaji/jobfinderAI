@@ -182,6 +182,13 @@ test('in-chat submit, dedupe across chat, Jobs bulk, direct submit and automatio
   setScanJobsForTests(stubScanFor(jobRow));
   await chatTurn({ userId: user.id, message: 'find support analyst jobs' });
 
+  const eligible = await chatTurn({userId:user.id, message:'Which of my current job matches support automatic submission? Show details only.'});
+  assert.equal(eligible.intent, 'supported_matches');
+  assert.equal(eligible.jobs[0].id, jobRow.id);
+  assert.equal(eligible.jobs[0].listIndex, 1);
+  assert.equal(received.length, 0);
+  assert.equal(getBalance(user.id), 15);
+
   // 1) Chat submit: one confirmed submission, 5 credits, one employer POST.
   const submitted = await chatTurn({ userId: user.id, message: 'submit job 1' });
   assert.match(submitted.reply, /submitted ✓/);
@@ -226,4 +233,51 @@ test('in-chat submit, dedupe across chat, Jobs bulk, direct submit and automatio
   assert.equal(received.length, 1);
   automation.setScanJobsForTests(null);
   setScanJobsForTests(null);
+});
+
+test('history distinguishes incomplete forms and uncertain receipts from ready drafts', async () => {
+  const user = await makeUser('history-counts@example.test');
+  for (const status of ['needs_click','needs_verification','in_review']) {
+    const job = seedJob('history_' + status, {title:status});
+    getDb().prepare('INSERT INTO applications(id,user_id,job_id,status,origin,packet_json) VALUES (?,?,?,?,?,?)')
+      .run('app_' + status,user.id,job.id,status,'manual',JSON.stringify({job:{canAutoSubmit:true, autoSubmitEnabled:true}}));
+  }
+  const result = await chatTurn({userId:user.id,message:'How are my applications doing?'});
+  assert.match(result.reply,/0 submitted, 1 ready to submit, 1 needing your attention, 1 awaiting confirmation/);
+  assert.equal(getBalance(user.id),15);
+});
+
+test('discussion, cancellation and one-shot continuation after a missing answer', async t => {
+  const user = await makeUser('continue@example.test');
+  seedResume(user.id, 'Support analyst with five years of experience.');
+  const ats = require('../src/ats/submit');
+  const calls = [];
+  ats.setBrowserSubmitter(async ({answers}) => {
+    calls.push(answers);
+    return {ok:true,confirmed:true,confirmationNumber:'LOCAL-ONE'};
+  });
+  t.after(() => { ats.setBrowserSubmitter(null); setScanJobsForTests(null); });
+  const row = seedJob('job_continue',{title:'Support Analyst',raw:{
+    atsType:'greenhouse',canAutoSubmit:true,applyUrl:'http://127.0.0.1/continue',
+    atsQuestions:[{name:'project',label:'Describe a project you enjoyed',required:true,type:'text'}]
+  }});
+  setScanJobsForTests(stubScanFor(row));
+  const say = message => chatTurn({userId:user.id,message});
+  await say('find support analyst jobs');
+  assert.match((await say('Which job should I apply for?')).reply,/Support Analyst/);
+  assert.match((await say('Why that one?')).reply,/Support Analyst/);
+  assert.match((await say('Apply for me job 1')).reply,/resume automatically/);
+  assert.match((await say("Can you explain this question?")).reply,/Nothing sent/);
+  assert.match((await say("Yes")).reply,/Nothing sent/);
+  assert.equal(calls.length,0);
+  assert.match((await say('cancel')).reply,/stopped/);
+  assert.equal(calls.length,0);
+  assert.equal(getBalance(user.id),15);
+  assert.match((await say('submit job 1')).reply,/Describe a project/);
+  assert.match((await say('Answer: Improving the help desk')).reply,/submitted ✓/);
+  assert.equal(calls.length,1);
+  assert.ok(calls[0].some(a=>a.value==='Improving the help desk'));
+  assert.equal(getBalance(user.id),10);
+  assert.match((await say('submit job 1')).reply,/already submitted/);
+  assert.equal(calls.length,1);
 });
