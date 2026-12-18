@@ -803,8 +803,8 @@ async function runSubmit(ctx, slots) {
   if (!autoSubmitEnabled() || !stagingVerified()) {
     const prepared = await runPrepare(ctx, slots);
     const gate = !autoSubmitEnabled()
-      ? 'Automatic submission is off, so I prepared drafts instead of sending anything.'
-      : 'Automatic submission is held until the controlled staging test passes, so I prepared drafts instead of sending anything.';
+      ? 'Automatic submission is off.'
+      : 'Automatic submission is held until the controlled staging test passes.';
     return { ...prepared, reply: `${gate} ${prepared.reply}` };
   }
   if (picked.length > 3) {
@@ -835,6 +835,10 @@ async function runSubmit(ctx, slots) {
   let charged = 0;
   for (const job of picked) {
     const existing = getApplication(ctx.userId, job.id);
+    if (existing && require('./apply').historyReview(existing, getDb().prepare('SELECT * FROM jobs WHERE id=?').get(job.id)) === 'verify') {
+      lines.push(`• ${job.title} at ${job.company}: check your receipt before trying again. Nothing resent.`);
+      continue;
+    }
     if (existing && existing.status === 'submitted') {
       lines.push(`• ${job.title} at ${job.company}: already submitted — no charge, no second application.`);
       continue;
@@ -1362,12 +1366,13 @@ async function chatTurn({ userId = null, guestId = null, message }) {
     saveState(profile.id, state);
     return {intent:'clarify', done:true, jobs:[], reply:'Automatic continuation stopped. Nothing sent. Review the draft in Job History.'};
   }
-  const pendingQ = takePendingAnswer(state, message);
+  // A stray yes/no after a side discussion is not a screening answer.
+  const pendingQ = approval && !/^answer:\s*\S/i.test(text) ? null : takePendingAnswer(state, message);
   if (approval && !pendingQ) {
     return {intent:'ats_pending',done:false,jobs:[],reply:'Nothing sent. '+questionPrompt(state.pendingAts.questions[state.pendingAts.index])+' Or type “cancel”.'};
   }
   if (pendingQ && userId) {
-    const answerKey = pendingQ.key === 'work_authorization' && require('./ats/mapFields').preferenceKey?.(pendingQ.label)==='reuse_us_authorized'
+    const answerKey = approval && pendingQ.key === 'work_authorization' && require('./ats/mapFields').preferenceKey?.(pendingQ.label)==='reuse_us_authorized'
       ? 'q:us_authorization_reply' : pendingQ.key;
     saveAnswer(userId, scopedKey(answerKey, pendingQ.jobId), text.replace(/^answer:\s*/i, ''));
     const questions = state.pendingAts.questions;
@@ -1411,10 +1416,17 @@ async function chatTurn({ userId = null, guestId = null, message }) {
   }
   const automatic = text.match(/^(?:please\s+)?(?:auto[- ]?apply|apply for me|apply automatically)(?:\s+(?:to|for))?\s+job\s*#?(\d+)[.!]?$/i);
   const command = automatic ? {intent:'submit_applications',slots:{indexes:[Number(automatic[1])]}} : interpretLocally(text);
-  if (command.intent === 'submit_applications' && text.includes('?')) {
+  if (command.intent === 'submit_applications' && (text.includes('?') || !/^(?:please\s+)?(?:submit|send|auto[- ]?apply|apply)\b/i.test(text))) {
     return {intent:'clarify',done:true,jobs:[],reply:'Nothing sent. To approve a listing, type “submit job” followed by its number.'};
   }
-  let result = command.intent === 'submit_applications'
+  const draftFollowup = /^(?:please )?(?:prepare|draft)(?: (?:the|a|my))? (?:application|draft|it|that one)(?: for (?:me|that one|it))?[.!]?$/i.test(text);
+  if (draftFollowup && state.discussedJob) {
+    const index = viewJobs(threadOf(state)).findIndex(j=>j.id===state.discussedJob);
+    if (index < 0) return {intent:'clarify',done:true,jobs:[],reply:'That job is no longer in the search results. Which listing should I prepare?'};
+    command.intent = 'prepare_applications';
+    command.slots = {indexes:[index+1]};
+  }
+  let result = draftFollowup && state.discussedJob ? await runPrepare(ctx,command.slots) : command.intent === 'submit_applications'
     ? await runSubmit(ctx, command.slots || {}) : null;
   if (!result && llmEnabled()) {
     try {
