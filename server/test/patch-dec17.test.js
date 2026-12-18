@@ -202,3 +202,24 @@ test('markManualSubmitted refuses rows that need the verify flow or a live sessi
   await assert.rejects(() => markManualSubmitted('u-man2', 'am3', 'x'), /open application/);
   await assert.rejects(() => markManualSubmitted('u-man2', 'missing', 'x'), /not found/);
 });
+
+test('SimplyHired draft and history use the employer form discovered during preparation', async t => {
+  const jobs = require('../src/jobs');
+  const { prepareApplicationAsync, listJobHistory } = require('../src/apply');
+  db.exec("INSERT INTO users(id,name,email,password_hash,credits) VALUES ('u-sh','Test Applicant','sh@example.invalid','x',15)");
+  const form = 'https://jobs.ashbyhq.com/example/abc-123/application';
+  db.prepare("INSERT INTO jobs(id,external_id,source,title,company,url,apply_type,raw_json) VALUES ('j-sh','sh','simplyhired','Analyst','Example','https://www.simplyhired.com/job/abc','board',?)")
+    .run(JSON.stringify({atsQuestions:[]}));
+  t.mock.method(jobs,'resolveJobAts',row=>resolveJobAts(row,{fetchFn:async()=>'<a href="'+form+'">Apply</a>'}));
+  const { packet, application } = await prepareApplicationAsync('u-sh','j-sh');
+  assert.equal(packet.job.canAutoSubmit,true);
+  assert.equal(application.packet.job.applyUrl,form);
+  assert.equal(application.status,'in_review');
+  packet.job.canAutoSubmit=false;
+  db.prepare('UPDATE applications SET packet_json=? WHERE id=?').run(JSON.stringify(packet),application.id);
+  assert.equal(listJobHistory('u-sh')[0].packet.job.canAutoSubmit,true);
+  packet.applyUrl=form+'-different';
+  db.prepare('UPDATE applications SET packet_json=? WHERE id=?').run(JSON.stringify(packet),application.id);
+  assert.equal(listJobHistory('u-sh')[0].packet.job.canAutoSubmit,false);
+  assert.equal(db.prepare("SELECT credits FROM users WHERE id='u-sh'").get().credits,15);
+});

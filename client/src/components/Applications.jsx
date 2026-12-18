@@ -340,7 +340,7 @@ export default function Applications({ refreshUser, onHistoryChange }) {
                     <summary style={{ cursor: 'pointer', fontWeight: 600 }}>Review application</summary>
                     <p style={{whiteSpace:'pre-wrap'}}>{a.packet?.resumeTailored}</p>
                     <AnswerCopies fields={a.packet?.fields} resumeId={a.resumeId} />
-                    {!direct && a.origin !== 'scheduled' && <p>Auto-apply unavailable. Use the posting link to finish on the employer site.</p>}
+                    {!direct && a.origin !== 'scheduled' && <p>{a.packet?.job?.canAutoSubmit ? 'Automatic submission is turned off.' : 'Jobfinda couldn’t confirm a supported application form for this posting.'} Use the posting link below to finish on the employer site.</p>}
                     {!a.packet?.unknownQuestions?.length && (direct || a.origin === 'scheduled') && <button type="button" className="btn btn-sm" disabled={!!answering || dirty[a.id]} onClick={() => submitDraft(a)}>Submit my application · 5 credits</button>}
                   </details>
                 )}

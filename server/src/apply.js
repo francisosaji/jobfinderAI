@@ -184,7 +184,8 @@ async function prepareApplicationAsync(userId, jobId, origin = 'manual') {
   try {
     const d = getDb();
     const jobRow = d.prepare('SELECT * FROM jobs WHERE id=?').get(jobId);
-    await require('./jobs').resolveJobAts(jobRow);
+    const resolved = await require('./jobs').resolveJobAts(jobRow);
+    if (resolved) prepared.packet.job = resolved;
   } catch { /* lookup failure keeps the honest board path */ }
   const extra = await attachAtsToPacket(userId, prepared);
   if (!extra) return prepared;
@@ -663,7 +664,19 @@ function listJobHistory(userId, { limit = 50, offset = 0 } = {}) {
     // ATS jobs, so prefer the stored board URL when one exists.
     let listingUrl = null;
     try { listingUrl = JSON.parse(r.job_raw || '{}').listingUrl || null; } catch { listingUrl = null; }
-    return { ...serializeApplication(r), reviewState: historyReview(r, {source:r.job_source,raw_json:r.job_raw}), job: { title: r.job_title, company: r.job_company, source: r.job_source, url: listingUrl || r.job_url } };
+    const app = serializeApplication(r);
+    // Older board drafts can contain a resolved form and an earlier board snapshot.
+    // Only reconcile when the saved form and current job still agree.
+    if (app.status === 'in_review' && app.packet?.job && app.packet.canAutoSubmit === true) {
+      const { readAts, autoSubmitEnabled } = require('./ats/submit');
+      const ats = readAts({source:r.job_source,raw_json:r.job_raw,url:r.job_url});
+      if (ats?.canAutoSubmit && ats.applyUrl && ats.applyUrl === app.packet.applyUrl &&
+          ats.atsType === app.packet.atsType) {
+        Object.assign(app.packet.job, {canAutoSubmit:true, autoSubmitEnabled:autoSubmitEnabled(),
+          applyUrl:ats.applyUrl, atsType:ats.atsType});
+      }
+    }
+    return { ...app, reviewState: historyReview(r, {source:r.job_source,raw_json:r.job_raw}), job: { title: r.job_title, company: r.job_company, source: r.job_source, url: listingUrl || r.job_url } };
   });
   // Same posting re-scanned under a new job id must not appear twice.
   return require('./history').dedupeHistoryRows(serialized);
