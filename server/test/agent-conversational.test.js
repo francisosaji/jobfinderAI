@@ -267,6 +267,9 @@ test('discussion, cancellation and one-shot continuation after a missing answer'
   assert.match((await say('Which job should I apply for?')).reply,/Support Analyst/);
   assert.match((await say('Why that one?')).reply,/Support Analyst/);
   assert.match((await say('Apply for me job 1')).reply,/resume automatically/);
+  assert.match((await say("Can you explain this question?")).reply,/Nothing sent/);
+  assert.match((await say("Yes")).reply,/Nothing sent/);
+  assert.equal(calls.length,0);
   assert.match((await say('cancel')).reply,/stopped/);
   assert.equal(calls.length,0);
   assert.equal(getBalance(user.id),15);
