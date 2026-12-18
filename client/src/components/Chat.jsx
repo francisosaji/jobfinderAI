@@ -219,6 +219,8 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
     ...(user ? [{ label: 'Check for new jobs', icon: <SearchIcon />, action: refreshJobs }] : []),
     { label: cleanRole ? `Tailor my resume for ${cleanRole}` : 'Tailor my resume', icon: <SparkleIcon />, action: () => sendText(cleanRole ? `Tailor my resume for ${cleanRole}` : 'Tailor my resume') },
     { label: 'Apply all jobs', icon: <PlayIcon />, action: () => sendText('apply all jobs') },
+    { label: "Recommend a match", icon: <HistoryIcon />, action: () => sendText("Which job should I apply for?") },
+    { label: "Show auto-apply matches", icon: <PlayIcon />, action: () => sendText("Which jobs support automatic submission?") },
     { label: 'How are my applications doing?', icon: <HistoryIcon />, action: () => sendText('How are my applications doing?') },
     { label: 'What should I do next?', icon: <CompassIcon />, action: () => sendText('What should I do next?') },
   ];
@@ -280,7 +282,7 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
                             {job.isSample ? 'Sample · ' : ''}{job.company}{place ? ` · ${place}` : ''}
                             {pay ? ` · ${pay}` : ''}
                             {' · '}{sourceLabel(job.source)}
-                            {job.autoSubmitEnabled && job.canAutoSubmit ? <span className="pill pill-green" style={{ marginLeft: 6 }}>Auto-apply</span> : null}
+                            {job.autoSubmitEnabled && job.canAutoSubmit ? <span className="pill pill-green" style={{ marginLeft: 6 }}>Supported form</span> : null}
                           </div>
                           <div className="chat-job-actions" style={{ flexWrap: 'wrap' }}>
                             {!m.summary && <>
