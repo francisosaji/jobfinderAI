@@ -150,10 +150,10 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
     ...(Array.isArray(p.dealbreakers) && p.dealbreakers.length ? { dealbreakers: p.dealbreakers.join(', ') } : {}),
   });
 
-  const sendText = async (text) => {
+  const sendText = async (text, label) => {
     const clean = text.trim();
     if (!clean || busy) return;
-    push('user', clean);
+    push('user', label || clean);
     setBusy(true);
     try {
       const data = await api.chatMessage({ message: clean });
@@ -169,7 +169,7 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
       push('agent', data.reply || data.message || 'Got it.', jobs.length || data.bulkRunId ? { jobs, bulkRunId: data.bulkRunId || null, prepared: data.intent === 'prepare_applications', summary: ['prepare_applications', 'job_details'].includes(data.intent), jobsPage: data.jobsPage || null } : null);
       if (data.intent === 'upload_resume' || /drop your resume|upload your resume/i.test(data.reply || '')) setShowUpload(true);
     } catch {
-      push('agent', 'I could not reach the agent just now. Try that again in a moment.');
+      push('agent', 'I lost the connection. If you requested submission, check Job History and your email before trying again.');
     } finally {
       setBusy(false);
     }
@@ -285,6 +285,12 @@ export default function Chat({ user, onSelectTab, guestQuery }) {
                             {job.autoSubmitEnabled && job.canAutoSubmit ? <span className="pill pill-green" style={{ marginLeft: 6 }}>Supported form</span> : null}
                           </div>
                           <div className="chat-job-actions" style={{ flexWrap: 'wrap' }}>
+                            {user && job.autoSubmitEnabled && job.canAutoSubmit && !job.closed && !job.isSample && job.id && (
+                              <button type="button" className="btn btn-sm" disabled={busy}
+                                onClick={() => sendText(`Apply for me [${job.id}]`, `Apply for me — ${job.title} at ${job.company}`)}>
+                                Apply for me · 5 credits on confirmation
+                              </button>
+                            )}
                             {!m.summary && <>
                             <button
                               type="button"
