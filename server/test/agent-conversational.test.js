@@ -273,7 +273,9 @@ test('discussion, cancellation and one-shot continuation after a missing answer'
   assert.match((await say('cancel')).reply,/stopped/);
   assert.equal(calls.length,0);
   assert.equal(getBalance(user.id),15);
-  assert.match((await say('submit job 1')).reply,/Describe a project/);
+  assert.match((await say('Apply for me [job_stale]')).reply,/Nothing sent/);
+  assert.equal(calls.length,0);
+  assert.match((await say('Apply for me [job_continue]')).reply,/Describe a project/);
   assert.match((await say('Answer: Improving the help desk')).reply,/submitted ✓/);
   assert.equal(calls.length,1);
   assert.ok(calls[0].some(a=>a.value==='Improving the help desk'));

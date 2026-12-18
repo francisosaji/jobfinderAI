@@ -781,6 +781,11 @@ async function runSubmit(ctx, slots) {
       intent: 'submit_applications', done: true, jobs: [], jobsPage: null,
     };
   }
+  if (slots.cardId) {
+    const index = jobs.findIndex(job => job.id === slots.cardId);
+    if (index < 0) return {intent:'clarify',done:true,jobs:[],reply:'That listing is no longer in your current results. Refresh your search. Nothing sent.'};
+    slots = {indexes:[index + 1]};
+  }
   if (jobs.length > 1 && !slots.indexes?.length && !/\bfirst\b/i.test(ctx.message)) {
     return { reply: 'Which job? Type “submit job” followed by the listing number. Nothing sent.', intent: 'clarify', done: true };
   }
@@ -1431,8 +1436,13 @@ async function chatTurn({ userId = null, guestId = null, message }) {
     return { reply: 'No answer saved. Pending question: ' + waiting.label + ' Reply Yes or No, or type “Answer: …” for a written response.',
       intent: 'ats_pending', done: false, jobs: [], profile: publicProfile(profile) };
   }
+  // Card actions carry the immutable listing ID. Never infer a position from an old card.
+  const card = text.match(/^Apply for me \[([a-zA-Z0-9_-]{1,128})\]$/);
+  if (/^Apply for me \[/i.test(text) && !card) {
+    return {intent:'clarify',done:true,jobs:[],reply:'Invalid listing. Refresh your search. Nothing sent.'};
+  }
   const automatic = text.match(/^(?:please\s+)?(?:auto[- ]?apply|apply for me|apply automatically)(?:\s+(?:to|for))?\s+job\s*#?(\d+)[.!]?$/i);
-  const command = automatic ? {intent:'submit_applications',slots:{indexes:[Number(automatic[1])]}} : interpretLocally(text);
+  const command = card ? {intent:'submit_applications',slots:{cardId:card[1]}} : automatic ? {intent:'submit_applications',slots:{indexes:[Number(automatic[1])]}} : interpretLocally(text);
   if (command.intent === 'submit_applications' && (text.includes('?') || !/^(?:please\s+)?(?:submit|send|auto[- ]?apply|apply)\b/i.test(text))) {
     return {intent:'clarify',done:true,jobs:[],reply:'Nothing sent. To approve a listing, type “submit job” followed by its number.'};
   }
