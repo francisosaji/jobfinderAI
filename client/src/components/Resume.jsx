@@ -1,3 +1,4 @@
+import ResumePreview from './ResumePreview.jsx';
 import React, { useEffect, useRef, useState } from 'react';
 import { CheckIcon } from '../lib/icons.jsx';
 import { api } from '../lib/api.js';
@@ -19,7 +20,6 @@ export default function Resume({ user }) {
   const [saving, setSaving] = useState(false);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState('');
-  const [previewId, setPreviewId] = useState(null);
   const fileRef = useRef(null);
 
   const load = () => {
@@ -31,7 +31,7 @@ export default function Resume({ user }) {
           id: r.id,
           name: r.tailored_label || r.original_name || r.originalName,
           label: r.tailored_label,
-          text: r.tailored_text || '',
+          text: r.tailored_text || r.tailoredText || '',
         })));
       })
       .catch(err => setError(err.message || 'Could not load resumes.'));
@@ -98,7 +98,6 @@ export default function Resume({ user }) {
       const data = await api.tailorResume(latest.id, { role: targetRole.trim(), emphasis: emphasis.trim() });
       const label = data.resume?.label || targetRole.trim();
       setTailored((t) => [{ id: data.resume?.id || latest.id, name: label, label, text: data.resume?.tailoredText || '' }, ...t]);
-      setPreviewId(data.resume?.id || null);
       setNotice(`Resume tailored for ${label}.`);
       load();
     } catch (err) {
@@ -218,12 +217,9 @@ export default function Resume({ user }) {
                 <p className="small muted" style={{ margin: '2px 0 8px' }}>Named for the role you entered</p>
                 {t.text && (
                   <>
-                    <button type="button" className="btn btn-outline btn-sm" onClick={() => setPreviewId(previewId === t.id ? null : t.id)}>
-                      {previewId === t.id ? 'Hide preview' : 'Preview'}
-                    </button>
+                    <ResumePreview text={t.text} />
                     <button type="button" className="btn-ghost btn-sm" onClick={() => download('pdf', t.id)}>Download PDF</button>
                     <button type="button" className="btn-ghost btn-sm" onClick={() => download('docx', t.id)}>Download Word</button>
-                    {previewId === t.id && <pre className="resume-preview">{t.text}</pre>}
                   </>
                 )}
               </div>
