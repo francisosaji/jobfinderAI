@@ -1,3 +1,4 @@
+import ResumePreview from './ResumePreview.jsx';
 import React, { useEffect, useState } from 'react';
 import { api } from '../lib/api.js';
 import { sourceLabel, statusLabel, formatHistoryDate, parseHistoryDate } from '../lib/jobLabels.js';
@@ -338,7 +339,7 @@ export default function Applications({ refreshUser, onHistoryChange }) {
                 {a.status === 'in_review' && (
                   <details open={selected || group(a)===groups[1]} style={{ padding: 12, background: 'var(--blue-soft)', borderRadius: 12 }}>
                     <summary style={{ cursor: 'pointer', fontWeight: 600 }}>Review application</summary>
-                    <p style={{whiteSpace:'pre-wrap'}}>{a.packet?.resumeTailored}</p>
+                    <ResumePreview text={a.packet?.resumeTailored} />
                     <AnswerCopies fields={a.packet?.fields} resumeId={a.resumeId} />
                     {!direct && a.origin !== 'scheduled' && <p>{a.packet?.job?.canAutoSubmit ? 'Automatic submission is turned off.' : 'Jobfinda couldn’t confirm a supported application form for this posting.'} Use the posting link below to finish on the employer site.</p>}
                     {!a.packet?.unknownQuestions?.length && (direct || a.origin === 'scheduled') && <button type="button" className="btn btn-sm" disabled={!!answering || dirty[a.id]} onClick={() => submitDraft(a)}>Submit my application · 5 credits</button>}
